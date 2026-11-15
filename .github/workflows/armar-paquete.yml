@@ -46,7 +46,9 @@ jobs:
           $dest = "$env:GITHUB_WORKSPACE\tesseract_portable"
           $p = Start-Process -FilePath .\tesseract-setup.exe -ArgumentList "/S", "/D=$dest" -Wait -PassThru
           "codigo del instalador: $($p.ExitCode)"
-          for ($i = 0; $i -lt 36 -and -not (Test-Path "$dest\tesseract.exe"); $i++) { Start-Sleep 5 }
+          # el instalador suele ignorar /D y queda en Program Files: se espera a que aparezca en cualquiera
+          for ($i = 0; $i -lt 36 -and -not (Test-Path "$dest\tesseract.exe") -and -not (Test-Path "$env:ProgramFiles\Tesseract-OCR\tesseract.exe"); $i++) { Start-Sleep 5 }
+          Start-Sleep 10
           if (-not (Test-Path "$dest\tesseract.exe")) {
             foreach ($c in "$env:ProgramFiles\Tesseract-OCR", "${env:ProgramFiles(x86)}\Tesseract-OCR") {
               if (Test-Path "$c\tesseract.exe") { "copiando desde $c"; Copy-Item "$c\*" $dest -Recurse -Force }
