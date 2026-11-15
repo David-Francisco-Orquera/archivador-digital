@@ -9,19 +9,20 @@ def _datos_temporales(tmp_path, monkeypatch):
     monkeypatch.setattr(herramientas_comun, "carpeta_base", lambda: tmp_path / "_base")
 
 
-# En los equipos de GitHub (Windows sin pantalla) Qt a veces falla al cerrar Python DESPUES de
-# terminar todas las pruebas. Se sale directo con el resultado real de las pruebas.
-_resultado = {"codigo": 0}
-
 
 def pytest_sessionfinish(session, exitstatus):
-    _resultado["codigo"] = int(exitstatus)
-
-
-def pytest_unconfigure(config):
-    import os
+    """Destruye las ventanas de Qt antes de que Python cierre: si quedan vivas, Qt puede
+    fallar al salir (pasaba en los equipos de GitHub aunque todas las pruebas pasaran)."""
     import sys
-    if os.environ.get("GITHUB_ACTIONS") == "true":
-        sys.stdout.flush()
-        sys.stderr.flush()
-        os._exit(_resultado["codigo"])
+    if "PySide6.QtWidgets" not in sys.modules:
+        return
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance()
+    if app is None:
+        return
+    for w in app.topLevelWidgets():
+        w.close()
+        w.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    app.processEvents()
