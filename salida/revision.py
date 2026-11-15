@@ -1,0 +1,398 @@
+"""Revision y correccion manual de un lote (Fase 6), sin interfaz.
+
+Opera sobre <lote>/lote.json y los PDF buscables de <lote>/_trabajo/:
+- corregir tipo / numero / fecha de un documento,
+- unir un documento con el siguiente,
+- dividir un documento en una pagina,
+- pasar una pagina al documento anterior o al siguiente.
+Tras cada operacion se regeneran los PDF afectados con su nombre correcto
+(documentos/ si esta revisado u OK, revision_manual/ si sigue pendiente),
+se reescriben indice.xlsx y lote.json, y la correccion se guarda en SQLite
+(datos/correcciones.sqlite, dentro de la carpeta de la app) para mejorar
+las reglas en el futuro. Los PDF originales nunca se tocan.
+"""
+from __future__ import annotations
+
+import datetime as _dt
+import json
+import re
+import sqlite3
+import uuid
+from pathlib import Path
+
+import pymupdf as fitz
+
+from extraccion.metadatos import ExtractorMetadatos, aprenderTipo, construirNombreArchivo
+from salida.indice_excel import escribirIndice
+from salida.lote import CARPETA_OK, CARPETA_REVISION, confianzaGlobal, exportarDocumento
+from salida.pdf_capa_texto import nombreUnico
+from segmentacion.segmentador import textoPaginas
+from utilidades.comunes import resolver_ruta
+
+TIPOS = ["Oficio", "Memorando", "Informe", "Acta", "Circular", "Otro"]
+_PLACEHOLDERS = {"SIN_NUMERO", "SIN_FECHA", ""}
+
+
+class ErrorRevision(ValueError):
+    """Operacion no valida (se muestra tal cual al usuario)."""
+
+
+# ---------------------------------------------------------------- SQLite
+def rutaBaseCorrecciones() -> Path:
+    return resolver_ruta("datos") / "correcciones.sqlite"
+
+
+def _conexion(ruta: Path | None = None) -> sqlite3.Connection:
+    ruta = ruta or rutaBaseCorrecciones()
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(str(ruta))
+    con.execute("""CREATE TABLE IF NOT EXISTS correcciones (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        momento TEXT NOT NULL,
+        lote TEXT NOT NULL,
+        pdf_origen TEXT,
+        paginas TEXT,
+        accion TEXT NOT NULL,          -- corregir / unir / dividir / mover_pagina
+        campo TEXT,                    -- tipo / numero / fecha (si accion = corregir)
+        valor_anterior TEXT,
+        valor_nuevo TEXT,
+        texto_encabezado TEXT          -- primeras lineas OCR: sirve para crear reglas nuevas
+    )""")
+    return con
+
+
+def correccionesGuardadas(ruta: Path | None = None) -> list[dict]:
+    con = _conexion(ruta)
+    try:
+        con.row_factory = sqlite3.Row
+        return [dict(r) for r in con.execute("SELECT * FROM correcciones ORDER BY id")]
+    finally:
+        con.close()
+
+
+# ---------------------------------------------------------------- validaciones
+def validarFecha(texto: str) -> str | None:
+    """'' -> None (SIN_FECHA). Acepta AAAA-MM-DD o DD/MM/AAAA; la fecha debe existir."""
+    texto = (texto or "").strip()
+    if texto in _PLACEHOLDERS:
+        return None
+    m = re.fullmatch(r"(\d{4})-(\d{1,2})-(\d{1,2})", texto)
+    if m:
+        a, me, d = map(int, m.groups())
+    else:
+        m = re.fullmatch(r"(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})", texto)
+        if not m:
+            raise ErrorRevision("La fecha debe escribirse como AAAA-MM-DD (por ejemplo 2021-04-20) "
+                                "o DD/MM/AAAA, o dejarse vacía.")
+        d, me, a = map(int, m.groups())
+    try:
+        return _dt.date(a, me, d).isoformat()
+    except ValueError:
+        raise ErrorRevision(f"La fecha {texto} no existe en el calendario.") from None
+
+
+class LoteRevision:
+    """Carga un lote y aplica correcciones sobre el."""
+
+    def __init__(self, carpeta: str | Path, ruta_bd: Path | None = None):
+        self.carpeta = Path(carpeta)
+        self.ruta_bd = ruta_bd
+        with open(self.carpeta / "lote.json", encoding="utf-8") as fh:
+            self.datos = json.load(fh)
+        for d in self.datos["documentos"]:
+            d.setdefault("id", uuid.uuid4().hex)
+        self._textos: dict[str, list[str]] = {}
+        self._extractor: ExtractorMetadatos | None = None
+        self.tipo_aprendido: str | None = None
+
+    # ------------------------------------------------------------ consultas
+    @property
+    def documentos(self) -> list[dict]:
+        return self.datos["documentos"]
+
+    def indice(self, doc_id: str) -> int:
+        for i, d in enumerate(self.documentos):
+            if d["id"] == doc_id:
+                return i
+        raise ErrorRevision("El documento ya no existe en el lote.")
+
+    def doc(self, doc_id: str) -> dict:
+        return self.documentos[self.indice(doc_id)]
+
+    def rutaDocumento(self, d: dict) -> Path:
+        return self.carpeta / d["carpeta"] / d["archivo"]
+
+    def rutaBuscable(self, d: dict) -> Path:
+        return self.carpeta / d["pdf_buscable"]
+
+    def textoPagina(self, d: dict, pagina: int) -> str:
+        """Texto OCR de una pagina (indice 0-based del PDF de origen)."""
+        clave = d["pdf_buscable"]
+        if clave not in self._textos:
+            ruta = self.rutaBuscable(d)
+            ruta_json = ruta.with_name(ruta.stem + "_resultados.json")
+            with open(ruta_json, encoding="utf-8") as fh:
+                paginas = json.load(fh)["paginas"]
+            self._textos[clave] = [p.get("texto", "") for p in paginas]
+        textos = self._textos[clave]
+        return textos[pagina] if 0 <= pagina < len(textos) else ""
+
+    # ------------------------------------------------------------ operaciones
+    def corregir(self, doc_id: str, tipo: str, numero: str, fecha: str) -> dict:
+        """Guarda los datos que escribio la persona y marca el documento como revisado."""
+        d = self.doc(doc_id)
+        tipo = (tipo or "").strip() or "Otro"
+        numero = re.sub(r"\s+", "", numero or "")
+        fecha_ok = validarFecha(fecha)
+        nuevos = {"tipo": tipo, "numero": numero or "SIN_NUMERO", "fecha": fecha_ok or "SIN_FECHA"}
+        for campo, valor in nuevos.items():
+            if d[campo] != valor:
+                self._registrar("corregir", d, campo, d[campo], valor)
+        # aprender el tipo si la persona lo escribio o confirmo uno dudoso
+        self.tipo_aprendido = None
+        if tipo != "Otro" and (tipo != d["tipo"] or d.get("confianza_tipo") in ("baja", "")):
+            if aprenderTipo(tipo, self.textoPagina(d, d["paginas_lista"][0])):
+                self.tipo_aprendido = tipo
+                self._extractor = None  # que el proximo documento use lo aprendido
+        d.update(nuevos)
+        d.update(estado="revisado", motivos=[], confianza="revisado",
+                 confianza_tipo="revisado", confianza_numero="revisado", confianza_fecha="revisado")
+        self._regenerar(d)
+        self.guardar()
+        return d
+
+    def unirConSiguiente(self, doc_id: str) -> dict:
+        i = self.indice(doc_id)
+        if i + 1 >= len(self.documentos):
+            raise ErrorRevision("No hay un documento siguiente para unir.")
+        d, sig = self.documentos[i], self.documentos[i + 1]
+        if d["pdf_buscable"] != sig["pdf_buscable"]:
+            raise ErrorRevision("Solo se pueden unir documentos que vienen del mismo PDF de origen.")
+        self._registrar("unir", d, None, f"{d['paginas']} + {sig['paginas']}", sig["archivo"])
+        # se respeta el orden que ya tenian las paginas (pudo ordenarse por numeracion)
+        d["paginas_lista"] = d["paginas_lista"] + [p for p in sig["paginas_lista"]
+                                                   if p not in d["paginas_lista"]]
+        self._borrarArchivo(sig)
+        del self.documentos[i + 1]
+        self._marcarPendienteSiOk(d, "documento unido: confirme los datos")
+        self._regenerar(d)
+        self.guardar()
+        return d
+
+    def dividir(self, doc_id: str, pagina: int) -> tuple[dict, dict]:
+        """La pagina indicada (0-based del origen) pasa a ser la primera de un
+        documento nuevo; sus datos se proponen leyendo esa pagina."""
+        i = self.indice(doc_id)
+        d = self.documentos[i]
+        if pagina not in d["paginas_lista"] or pagina == d["paginas_lista"][0]:
+            raise ErrorRevision("Elija una página que no sea la primera del documento.")
+        corte = d["paginas_lista"].index(pagina)  # posicion en el documento, no numero de pagina
+        antes, despues = d["paginas_lista"][:corte], d["paginas_lista"][corte:]
+        self._registrar("dividir", d, None, d["paginas"], f"desde la pagina {pagina + 1}")
+        d["paginas_lista"] = antes
+        self._marcarPendienteSiOk(d, "documento dividido: confirme los datos")
+        nuevo = self._docNuevoDesdePaginas(d, despues)
+        self.documentos.insert(i + 1, nuevo)
+        self._regenerar(d)
+        self._regenerar(nuevo)
+        self.guardar()
+        return d, nuevo
+
+    def moverPagina(self, doc_id: str, pagina: int, hacia: str) -> dict:
+        """hacia = 'anterior' | 'siguiente' (documento vecino del mismo PDF)."""
+        i = self.indice(doc_id)
+        d = self.documentos[i]
+        j = i - 1 if hacia == "anterior" else i + 1
+        if not 0 <= j < len(self.documentos):
+            raise ErrorRevision(f"No hay documento {hacia}.")
+        destino = self.documentos[j]
+        if destino["pdf_buscable"] != d["pdf_buscable"]:
+            raise ErrorRevision("El documento vecino viene de otro PDF de origen.")
+        if pagina not in d["paginas_lista"]:
+            raise ErrorRevision("Esa página no pertenece al documento.")
+        if len(d["paginas_lista"]) == 1:
+            raise ErrorRevision("El documento tiene una sola página: use «Unir» en su lugar.")
+        self._registrar("mover_pagina", d, None, str(pagina + 1), destino["archivo"])
+        d["paginas_lista"] = [p for p in d["paginas_lista"] if p != pagina]
+        # al anterior va al final; al siguiente, al principio
+        if hacia == "anterior":
+            destino["paginas_lista"] = destino["paginas_lista"] + [pagina]
+        else:
+            destino["paginas_lista"] = [pagina] + destino["paginas_lista"]
+        for x in (d, destino):
+            self._marcarPendienteSiOk(x, "se movieron páginas: confirme los datos")
+            self._regenerar(x)
+        self.guardar()
+        return destino
+
+    def moverDentro(self, doc_id: str, pagina: int, paso: int) -> dict:
+        """Cambia el orden de una pagina dentro del documento (paso -1 = antes, +1 = despues)."""
+        d = self.doc(doc_id)
+        lista = d["paginas_lista"]
+        if pagina not in lista:
+            raise ErrorRevision("Esa página no pertenece al documento.")
+        i = lista.index(pagina)
+        j = i + paso
+        if not 0 <= j < len(lista):
+            raise ErrorRevision("La página ya está " + ("al principio." if paso < 0 else "al final."))
+        lista[i], lista[j] = lista[j], lista[i]
+        self._registrar("ordenar", d, None, textoPaginas([p for p in lista]), f"pagina {pagina + 1} "
+                        + ("antes" if paso < 0 else "despues"))
+        self._marcarPendienteSiOk(d, "se cambió el orden de las páginas: confirme los datos")
+        self._regenerar(d)
+        self.guardar()
+        return d
+
+    # ------------------------------------------------------------ paginas quitadas
+    @property
+    def quitadas(self) -> list[dict]:
+        return self.datos.setdefault("paginas_quitadas", [])
+
+    def quitadasDe(self, d: dict) -> list[dict]:
+        """Paginas quitadas (y no restauradas) del mismo PDF de origen que `d`."""
+        return [q for q in self.quitadas
+                if q.get("pdf_buscable") == d["pdf_buscable"] and q.get("estado") == "quitada"]
+
+    def quitarPagina(self, doc_id: str, pagina: int, motivo: str = "quitada en Revisión") -> dict:
+        """Saca una pagina (p.ej. repetida) del documento. No se borra del PDF de
+        trabajo: queda en la lista de paginas quitadas y se puede restaurar."""
+        d = self.doc(doc_id)
+        if pagina not in d["paginas_lista"]:
+            raise ErrorRevision("Esa página no pertenece al documento.")
+        if len(d["paginas_lista"]) == 1:
+            raise ErrorRevision("Es la única página del documento: use «Quitar el documento».")
+        self._registrar("quitar_pagina", d, None, str(pagina + 1), motivo)
+        d["paginas_lista"] = [p for p in d["paginas_lista"] if p != pagina]
+        self.quitadas.append({"pdf_origen": d["pdf_origen"], "pdf_buscable": d["pdf_buscable"],
+                              "pagina": pagina, "igual_a": pagina, "similitud": 0,
+                              "confianza": "manual", "estado": "quitada", "motivo": motivo})
+        d["motivos"] = [m for m in d["motivos"] if f"la página {pagina + 1} parece repetida" not in m]
+        d.setdefault("notas", []).append(f"se quitó la página {pagina + 1} en Revisión")
+        self._regenerar(d)
+        self.guardar()
+        return d
+
+    def quitarDocumento(self, doc_id: str, motivo: str = "documento repetido, quitado en Revisión"
+                        ) -> None:
+        """Quita un documento entero (p.ej. repetido de otro PDF). Sus paginas
+        quedan en la lista de quitadas: se pueden restaurar en otro documento."""
+        i = self.indice(doc_id)
+        d = self.documentos[i]
+        self._registrar("quitar_documento", d, None, d["paginas"], motivo)
+        for p in d["paginas_lista"]:
+            self.quitadas.append({"pdf_origen": d["pdf_origen"], "pdf_buscable": d["pdf_buscable"],
+                                  "pagina": p, "igual_a": p, "similitud": 0, "confianza": "manual",
+                                  "estado": "quitada", "motivo": motivo})
+        self._borrarArchivo(d)
+        del self.documentos[i]
+        self.guardar()
+
+    def restaurarPagina(self, doc_id: str, pagina: int) -> dict:
+        """Vuelve a poner en el documento una pagina quitada (de su mismo PDF)."""
+        d = self.doc(doc_id)
+        entrada = next((q for q in self.quitadasDe(d) if q["pagina"] == pagina), None)
+        if entrada is None:
+            raise ErrorRevision("Esa página no está entre las quitadas de este PDF.")
+        lista = d["paginas_lista"]
+        # junto a la pagina de la que era copia, o en su lugar segun el numero de pagina
+        if entrada.get("igual_a") in lista and entrada["igual_a"] != pagina:
+            pos = lista.index(entrada["igual_a"]) + 1
+        else:
+            pos = next((k for k, p in enumerate(lista) if p > pagina), len(lista))
+        lista.insert(pos, pagina)
+        entrada["estado"] = "restaurada"
+        self._registrar("restaurar_pagina", d, None, str(pagina + 1), d["archivo"])
+        self._marcarPendienteSiOk(d, f"se restauró la página {pagina + 1}: confirme el orden")
+        self._regenerar(d)
+        self.guardar()
+        return d
+
+    # ------------------------------------------------------------ internos
+    def _docNuevoDesdePaginas(self, base: dict, paginas: list[int]) -> dict:
+        if self._extractor is None:
+            self._extractor = ExtractorMetadatos()
+        m = self._extractor.extraerMetadatos(self.textoPagina(base, paginas[0]),
+                                             texto_final=self.textoPagina(base, paginas[-1]))
+        motivos = list(m["motivos"]) + ["documento creado al dividir: confirme los datos"]
+        return {
+            "id": uuid.uuid4().hex, "archivo": "", "carpeta": CARPETA_REVISION,
+            "tipo": m["tipo"]["valor"] or "Otro", "numero": m["numero"]["valor"] or "SIN_NUMERO",
+            "fecha": m["fecha"]["valor"] or "SIN_FECHA", "pdf_origen": base["pdf_origen"],
+            "paginas": "", "paginas_lista": paginas, "confianza": confianzaGlobal(m),
+            "estado": "pendiente", "motivos": motivos,
+            "confianza_tipo": m["tipo"]["confianza"] if m["tipo"]["valor"] else "",
+            "confianza_numero": m["numero"]["confianza"] if m["numero"]["valor"] else "",
+            "confianza_fecha": m["fecha"]["confianza"] if m["fecha"]["valor"] else "",
+            "fragmento_numero": m["numero"].get("fragmento", ""),
+            "fragmento_fecha": m["fecha"].get("fragmento", ""),
+            "pdf_buscable": base["pdf_buscable"], "senales_inicio": [],
+        }
+
+    @staticmethod
+    def _marcarPendienteSiOk(d: dict, motivo: str) -> None:
+        if d["estado"] in ("OK", "revisado"):
+            d["estado"] = "pendiente"
+        if motivo not in d["motivos"]:
+            d["motivos"].append(motivo)
+
+    def _borrarArchivo(self, d: dict) -> None:
+        """Borra SOLO el PDF que este programa genero para ese documento."""
+        if d.get("archivo"):
+            ruta = self.rutaDocumento(d)
+            if ruta.exists() and ruta.resolve().is_relative_to(self.carpeta.resolve()):
+                ruta.unlink()
+
+    def _regenerar(self, d: dict) -> None:
+        """Vuelve a crear el PDF del documento con el nombre que le corresponde."""
+        self._borrarArchivo(d)
+        meta = {k: {"valor": None if d[k] in _PLACEHOLDERS else d[k]} for k in ("tipo", "numero", "fecha")}
+        if meta["tipo"]["valor"] == "Otro":
+            meta["tipo"]["valor"] = None
+        sub = CARPETA_OK if d["estado"] in ("OK", "revisado") else CARPETA_REVISION
+        destino = nombreUnico(self.carpeta / sub, construirNombreArchivo(meta)[:-4], ".pdf")
+        doc = fitz.open(str(self.rutaBuscable(d)))
+        try:
+            exportarDocumento(doc, d["paginas_lista"], destino, meta, d["pdf_origen"])
+        finally:
+            doc.close()
+        d.update(archivo=destino.name, carpeta=sub, paginas=textoPaginas(d["paginas_lista"]))
+
+    def _registrar(self, accion: str, d: dict, campo, anterior, nuevo) -> None:
+        texto = self.textoPagina(d, d["paginas_lista"][0]) if d.get("paginas_lista") else ""
+        encabezado = "\n".join([x for x in texto.splitlines() if x.strip()][:15])
+        con = _conexion(self.ruta_bd)
+        try:
+            con.execute(
+                "INSERT INTO correcciones (momento, lote, pdf_origen, paginas, accion, campo, "
+                "valor_anterior, valor_nuevo, texto_encabezado) VALUES (?,?,?,?,?,?,?,?,?)",
+                (_dt.datetime.now().isoformat(timespec="seconds"), self.carpeta.name,
+                 d.get("pdf_origen"), d.get("paginas"), accion, campo,
+                 None if anterior is None else str(anterior),
+                 None if nuevo is None else str(nuevo), encabezado))
+            con.commit()
+        finally:
+            con.close()
+
+    def guardar(self) -> None:
+        """Reescribe lote.json e indice.xlsx con el estado actual."""
+        docs = self.documentos
+        resumen = dict(self.datos.get("resumen", {}))
+        resumen.update({
+            "Documentos generados": len(docs),
+            "Documentos OK": sum(d["estado"] == "OK" for d in docs),
+            "Documentos revisados": sum(d["estado"] == "revisado" for d in docs),
+            "Documentos para revisión": sum(d["estado"] == "pendiente" for d in docs),
+            "Páginas repetidas quitadas": sum(q.get("estado") == "quitada" for q in self.quitadas),
+            "Última revisión": f"{_dt.datetime.now():%Y-%m-%d %H:%M:%S}",
+        })
+        self.datos["resumen"] = resumen
+        temporal = self.carpeta / "lote.json.tmp"
+        with open(temporal, "w", encoding="utf-8") as fh:
+            json.dump(self.datos, fh, ensure_ascii=False, indent=2)
+        temporal.replace(self.carpeta / "lote.json")
+        try:
+            escribirIndice(self.carpeta / "indice.xlsx", docs, self.datos.get("errores", []), resumen,
+                           [q for q in self.quitadas if q.get("estado") == "quitada"])
+        except PermissionError:
+            raise ErrorRevision("El cambio se guardó, pero no se pudo actualizar indice.xlsx porque "
+                                "está abierto en Excel. Ciérrelo y pulse «Actualizar índice».") from None

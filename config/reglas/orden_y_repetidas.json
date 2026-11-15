@@ -1,0 +1,33 @@
+{
+  "repetidas": {
+    "activado": true,
+    "quitar_automaticamente": true,
+    "min_palabras": 25,
+    "similitud_alta": 0.85,
+    "similitud_media": 0.75,
+    "max_diferencia_numeros_alta": 0.15,
+    "max_diferencia_numeros_media": 0.3,
+    "max_distancia_imagen_alta": 0.15,
+    "max_distancia_imagen_media": 0.3,
+    "comparar_entre_pdfs": true
+  },
+  "orden": {
+    "activado": true,
+    "por_numero_quipux": true,
+    "por_numeracion_de_pagina": true,
+    "por_contexto_firma": true
+  },
+  "frases_cierre": [
+    "^\\W{0,3}Atentamente",
+    "^\\W{0,3}Cordialmente",
+    "Documento firmado electr[oó]nicamente",
+    "Firmado electr[oó]nicamente por",
+    "^\\W{0,3}Con sentimientos de distinguida consideraci"
+  ],
+  "notas": {
+    "general": "Se aplica despues del OCR y antes/despues de separar los documentos. Lo de confianza ALTA se hace solo (y queda anotado); lo de confianza MEDIA se hace pero el documento queda para revision; lo de confianza BAJA no se hace: solo se avisa en los motivos de revision.",
+    "repetidas": "Dos paginas son repetidas si su texto OCR es casi igual (similitud de palabras), tienen los mismos numeros (montos, cedulas, fechas) y la imagen se parece. ALTA: se quita la copia (se conserva la primera) y se anota en la hoja 'Paginas quitadas' del indice; se puede restaurar en la pantalla Revision. MEDIA: no se quita, el documento queda para revision. Las paginas con menos de min_palabras no se comparan (paginas en blanco, sellos). quitar_automaticamente=false: nunca se quita nada, todo va a revision. comparar_entre_pdfs: avisa (sin quitar) si un documento parece el mismo que otro de otro PDF del lote.",
+    "orden": "por_numero_quipux: una pagina cuyo encabezado repite el numero Quipux de OTRO documento del mismo PDF se pasa a ese documento. por_numeracion_de_pagina: 'Pagina 3 de 4', '3/4'... ordena las paginas del documento. por_contexto_firma: si la pagina con la despedida/firma quedo antes que otras paginas del mismo oficio, se pasa al final (confianza media: queda para revision).",
+    "frases_cierre": "frases que indican la ultima pagina del cuerpo de un oficio o memorando (despedida, firma electronica)."
+  }
+}

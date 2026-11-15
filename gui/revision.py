@@ -1,0 +1,384 @@
+"""Pantalla de Revision (Fase 6): ver, corregir, unir, dividir y mover paginas.
+
+Izquierda: documentos del lote (los pendientes en naranja).
+Centro: miniaturas de las paginas del documento y vista grande de la elegida.
+Derecha: datos editables (tipo, numero, fecha), motivos y texto de origen,
+y los botones de cada operacion. La logica vive en salida/revision.py.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pymupdf as fitz
+from PySide6.QtCore import QSize, Qt, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QImage, QPixmap
+from PySide6.QtWidgets import (
+    QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
+    QHeaderView, QInputDialog, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
+    QMessageBox,
+    QPushButton, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+)
+
+from salida.revision import ErrorRevision, LoteRevision
+
+FONDO_PENDIENTE = QColor("#FFE0B2")
+FONDO_REVISADO = QColor("#D6E4F5")
+
+
+def _imagenPagina(doc: "fitz.Document", indice: int, dpi: int) -> QPixmap:
+    pix = doc[indice].get_pixmap(dpi=dpi, colorspace=fitz.csRGB, alpha=False)
+    img = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format_RGB888)
+    return QPixmap.fromImage(img.copy())
+
+
+def _boton(texto: str, principal: bool = False) -> QPushButton:
+    b = QPushButton(texto)
+    b.setMinimumHeight(34)
+    if principal:
+        b.setObjectName("principal")
+    return b
+
+
+class PantallaRevision(QWidget):
+    def __init__(self, carpeta_salida_inicial=None):
+        super().__init__()
+        self.lote: LoteRevision | None = None
+        self._pdfs: dict[str, fitz.Document] = {}
+        self._doc_id: str | None = None
+        self._carpeta_inicial = carpeta_salida_inicial
+
+        v = QVBoxLayout(self)
+        titulo = QLabel("Revisión y corrección")
+        titulo.setObjectName("titulo")
+        v.addWidget(titulo)
+        arriba = QHBoxLayout()
+        self.lbl_lote = QLabel("Ningún lote abierto.")
+        arriba.addWidget(self.lbl_lote, 1)
+        self.solo_pendientes = QCheckBox("Ver solo pendientes")
+        self.solo_pendientes.toggled.connect(self._llenarTabla)
+        arriba.addWidget(self.solo_pendientes)
+        b_indice = _boton("Actualizar índice")
+        b_indice.clicked.connect(self._actualizarIndice)
+        b_abrir = _boton("Abrir otro lote…")
+        b_abrir.clicked.connect(self._elegirLote)
+        arriba.addWidget(b_indice)
+        arriba.addWidget(b_abrir)
+        v.addLayout(arriba)
+
+        divisor = QSplitter(Qt.Horizontal)
+        # --- documentos
+        self.tabla = QTableWidget(0, 6)
+        self.tabla.setHorizontalHeaderLabels(["Tipo", "Número", "Fecha", "Páginas", "Estado", "Archivo"])
+        self.tabla.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        self.tabla.horizontalHeader().setStretchLastSection(True)
+        self.tabla.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.tabla.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.tabla.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.tabla.verticalHeader().setVisible(False)
+        self.tabla.itemSelectionChanged.connect(self._alElegirDocumento)
+        divisor.addWidget(self.tabla)
+        # --- paginas
+        centro = QWidget()
+        vc = QVBoxLayout(centro)
+        vc.setContentsMargins(0, 0, 0, 0)
+        self.miniaturas = QListWidget()
+        self.miniaturas.setViewMode(QListView.IconMode)
+        self.miniaturas.setFlow(QListView.LeftToRight)
+        self.miniaturas.setWrapping(False)
+        self.miniaturas.setIconSize(QSize(90, 120))
+        self.miniaturas.setFixedHeight(165)
+        self.miniaturas.currentRowChanged.connect(self._alElegirPagina)
+        vc.addWidget(self.miniaturas)
+        self.vista = QLabel("Elija un documento de la lista.")
+        self.vista.setAlignment(Qt.AlignCenter)
+        self.desplazable = QScrollArea()
+        self.desplazable.setWidget(self.vista)
+        self.desplazable.setWidgetResizable(True)
+        vc.addWidget(self.desplazable, 1)
+        divisor.addWidget(centro)
+        # --- datos y acciones
+        derecha = QWidget()
+        vd = QVBoxLayout(derecha)
+        vd.setContentsMargins(0, 0, 0, 0)
+        g_datos = QGroupBox("Datos del documento")
+        f = QFormLayout(g_datos)
+        self.e_tipo = QComboBox()
+        self.e_tipo.setEditable(True)
+        self._llenarTipos()
+        self.e_numero = QLineEdit()
+        self.e_numero.setPlaceholderText("vacío = SIN_NUMERO")
+        self.e_fecha = QLineEdit()
+        self.e_fecha.setPlaceholderText("AAAA-MM-DD   (vacío = SIN_FECHA)")
+        f.addRow("Tipo:", self.e_tipo)
+        f.addRow("Número:", self.e_numero)
+        f.addRow("Fecha:", self.e_fecha)
+        self.b_guardar = _boton("Guardar y marcar como revisado", principal=True)
+        self.b_guardar.clicked.connect(self._guardar)
+        f.addRow(self.b_guardar)
+        vd.addWidget(g_datos)
+        self.lbl_info = QLabel("")
+        self.lbl_info.setWordWrap(True)
+        self.lbl_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        vd.addWidget(self.lbl_info)
+        g_acc = QGroupBox("Separación de documentos")
+        va = QVBoxLayout(g_acc)
+        self.b_unir = _boton("Unir con el documento siguiente")
+        self.b_dividir = _boton("Dividir: la página elegida empieza otro documento")
+        self.b_anterior = _boton("Pasar la página elegida al documento anterior")
+        self.b_siguiente = _boton("Pasar la página elegida al documento siguiente")
+        self.b_pdf = _boton("Abrir el PDF")
+        self.b_unir.clicked.connect(lambda: self._operar("unir"))
+        self.b_dividir.clicked.connect(lambda: self._operar("dividir"))
+        self.b_anterior.clicked.connect(lambda: self._operar("anterior"))
+        self.b_siguiente.clicked.connect(lambda: self._operar("siguiente"))
+        self.b_pdf.clicked.connect(self._abrirPdf)
+        for b in (self.b_unir, self.b_dividir, self.b_anterior, self.b_siguiente, self.b_pdf):
+            va.addWidget(b)
+        vd.addWidget(g_acc)
+        g_orden = QGroupBox("Orden y páginas repetidas")
+        vo = QVBoxLayout(g_orden)
+        fila_orden = QHBoxLayout()
+        self.b_antes = _boton("◀ Mover la página antes")
+        self.b_despues = _boton("Mover la página después ▶")
+        fila_orden.addWidget(self.b_antes)
+        fila_orden.addWidget(self.b_despues)
+        vo.addLayout(fila_orden)
+        self.b_quitar = _boton("Quitar la página elegida (repetida)")
+        self.b_restaurar = _boton("Restaurar una página quitada…")
+        self.b_quitar_doc = _boton("Quitar el documento entero (repetido)")
+        self.b_antes.clicked.connect(lambda: self._operar("antes"))
+        self.b_despues.clicked.connect(lambda: self._operar("despues"))
+        self.b_quitar.clicked.connect(lambda: self._operar("quitar"))
+        self.b_restaurar.clicked.connect(lambda: self._operar("restaurar"))
+        self.b_quitar_doc.clicked.connect(lambda: self._operar("quitar_doc"))
+        for b in (self.b_quitar, self.b_restaurar, self.b_quitar_doc):
+            vo.addWidget(b)
+        vd.addWidget(g_orden)
+        vd.addStretch()
+        divisor.addWidget(derecha)
+        divisor.setSizes([380, 520, 360])
+        v.addWidget(divisor, 1)
+        self._habilitar(False)
+
+    # ------------------------------------------------------------ carga
+    def cargarLote(self, carpeta: Path) -> None:
+        self._cerrarPdfs()
+        self.lote = LoteRevision(carpeta)
+        self.lbl_lote.setText(f"Lote: {carpeta}")
+        self._doc_id = None
+        self._llenarTabla()
+
+    def _elegirLote(self):
+        ruta = QFileDialog.getExistingDirectory(self, "Elegir la carpeta de un lote",
+                                                str(self._carpeta_inicial or ""))
+        if not ruta:
+            return
+        if not (Path(ruta) / "lote.json").exists():
+            QMessageBox.warning(self, "No es un lote", "Esa carpeta no tiene lote.json.")
+            return
+        self.cargarLote(Path(ruta))
+
+    def _llenarTabla(self):
+        self.tabla.blockSignals(True)
+        self.tabla.setRowCount(0)
+        fila_elegida = None
+        if self.lote:
+            for d in self.lote.documentos:
+                if self.solo_pendientes.isChecked() and d["estado"] != "pendiente":
+                    continue
+                r = self.tabla.rowCount()
+                self.tabla.insertRow(r)
+                valores = [d["tipo"], d["numero"], d["fecha"], f"{d['paginas']}", d["estado"], d["archivo"]]
+                for c, val in enumerate(valores):
+                    item = QTableWidgetItem(str(val))
+                    item.setData(Qt.UserRole, d["id"])
+                    if d["estado"] == "pendiente":
+                        item.setBackground(FONDO_PENDIENTE)
+                    elif d["estado"] == "revisado":
+                        item.setBackground(FONDO_REVISADO)
+                    item.setForeground(QColor("#1A1A1A"))
+                    self.tabla.setItem(r, c, item)
+                if d["id"] == self._doc_id:
+                    fila_elegida = r
+        self.tabla.blockSignals(False)
+        if fila_elegida is not None:
+            self.tabla.selectRow(fila_elegida)
+        elif self.tabla.rowCount():
+            self.tabla.selectRow(0)
+        else:
+            self._mostrarDocumento(None)
+
+    def _alElegirDocumento(self):
+        filas = self.tabla.selectionModel().selectedRows() if self.tabla.selectionModel() else []
+        doc_id = self.tabla.item(filas[0].row(), 0).data(Qt.UserRole) if filas else None
+        self._mostrarDocumento(doc_id)
+
+    def _pdf(self, d: dict) -> "fitz.Document":
+        clave = d["pdf_buscable"]
+        if clave not in self._pdfs:
+            self._pdfs[clave] = fitz.open(str(self.lote.rutaBuscable(d)))
+        return self._pdfs[clave]
+
+    def _mostrarDocumento(self, doc_id: str | None):
+        self._doc_id = doc_id
+        self.miniaturas.clear()
+        if not doc_id or not self.lote:
+            self.vista.setText("Elija un documento de la lista.")
+            self.vista.setPixmap(QPixmap())
+            self._habilitar(False)
+            return
+        d = self.lote.doc(doc_id)
+        pdf = self._pdf(d)
+        for p in d["paginas_lista"]:
+            item = QListWidgetItem(_imagenPagina(pdf, p, 22), f"pág. {p + 1}")
+            item.setData(Qt.UserRole, p)
+            self.miniaturas.addItem(item)
+        self.miniaturas.setCurrentRow(0)
+        self.e_tipo.setCurrentText(d["tipo"])
+        self.e_numero.setText("" if d["numero"] == "SIN_NUMERO" else d["numero"])
+        self.e_fecha.setText("" if d["fecha"] == "SIN_FECHA" else d["fecha"])
+        partes = [f"<b>Estado:</b> {d['estado']} &nbsp; <b>Confianza:</b> {d['confianza']}",
+                  f"<b>Origen:</b> {d['pdf_origen']}, páginas {d['paginas']}"]
+        if d["motivos"]:
+            partes.append("<b>Por qué revisar:</b><br>• " + "<br>• ".join(d["motivos"]))
+        if d.get("notas"):
+            partes.append("<b>Orden y repetidas (hecho automáticamente):</b><br>• "
+                          + "<br>• ".join(d["notas"]))
+        n_quitadas = len(self.lote.quitadasDe(d))
+        if n_quitadas:
+            partes.append(f"<b>Páginas quitadas de este PDF:</b> {n_quitadas} "
+                          "(se pueden restaurar)")
+        if d.get("fragmento_numero"):
+            partes.append(f"<b>Texto del número:</b> «{d['fragmento_numero']}»")
+        if d.get("fragmento_fecha"):
+            partes.append(f"<b>Texto de la fecha:</b> «{d['fragmento_fecha']}»")
+        self.lbl_info.setText("<br>".join(partes))
+        self._habilitar(True)
+
+    def _alElegirPagina(self, fila: int):
+        if fila < 0 or not self._doc_id:
+            return
+        d = self.lote.doc(self._doc_id)
+        pagina = self.miniaturas.item(fila).data(Qt.UserRole)
+        imagen = _imagenPagina(self._pdf(d), pagina, 110)
+        ancho = self.desplazable.viewport().width() - 12
+        if ancho > 150:  # la pagina entra a lo ancho; se desplaza hacia abajo
+            imagen = imagen.scaledToWidth(ancho, Qt.SmoothTransformation)
+        self.vista.setPixmap(imagen)
+
+    def _paginaElegida(self) -> int | None:
+        item = self.miniaturas.currentItem()
+        return item.data(Qt.UserRole) if item else None
+
+    def _habilitar(self, si: bool):
+        for w in (self.b_guardar, self.b_unir, self.b_dividir, self.b_anterior, self.b_siguiente,
+                  self.b_pdf, self.e_tipo, self.e_numero, self.e_fecha, self.b_antes,
+                  self.b_despues, self.b_quitar, self.b_restaurar, self.b_quitar_doc):
+            w.setEnabled(si)
+
+    # ------------------------------------------------------------ acciones
+    def _ejecutar(self, funcion, *args, mensaje: str):
+        try:
+            resultado = funcion(*args)
+        except ErrorRevision as e:
+            QMessageBox.warning(self, "No se pudo", str(e))
+            self._llenarTabla()
+            return None
+        self._llenarTabla()
+        self.window().statusBar().showMessage(mensaje)
+        return resultado
+
+    def _guardar(self):
+        if not self._doc_id:
+            return
+        hecho = self._ejecutar(self.lote.corregir, self._doc_id, self.e_tipo.currentText(),
+                               self.e_numero.text(), self.e_fecha.text(),
+                               mensaje="Datos guardados: el PDF se renombró y el índice se actualizó.")
+        if hecho and self.lote.tipo_aprendido:
+            self._llenarTipos()
+            self.window().statusBar().showMessage(
+                f"Datos guardados. Aprendí el tipo «{self.lote.tipo_aprendido}»: en los próximos "
+                "lotes se reconocerá solo.")
+
+    def _llenarTipos(self):
+        """Lista de tipos: aprendidos + catalogo de config/reglas/extraccion.json."""
+        from extraccion.metadatos import ExtractorMetadatos
+        actual = self.e_tipo.currentText()
+        self.e_tipo.blockSignals(True)
+        self.e_tipo.clear()
+        self.e_tipo.addItems(sorted(ExtractorMetadatos().tipos) + ["Otro"])
+        self.e_tipo.setCurrentText(actual)
+        self.e_tipo.blockSignals(False)
+
+    def _operar(self, accion: str):
+        if not self._doc_id:
+            return
+        pagina = self._paginaElegida()
+        if accion == "unir":
+            if QMessageBox.question(self, "Unir", "¿Unir este documento con el siguiente de la lista?") \
+                    != QMessageBox.Yes:
+                return
+            self._ejecutar(self.lote.unirConSiguiente, self._doc_id,
+                           mensaje="Documentos unidos. Revise y guarde los datos.")
+        elif accion == "dividir":
+            res = self._ejecutar(self.lote.dividir, self._doc_id, pagina,
+                                 mensaje="Documento dividido. El nuevo documento queda pendiente.")
+            if res:
+                self._doc_id = res[1]["id"]
+                self._llenarTabla()
+        elif accion in ("anterior", "siguiente"):
+            self._ejecutar(self.lote.moverPagina, self._doc_id, pagina, accion,
+                           mensaje=f"Página {pagina + 1} pasada al documento {accion}.")
+        elif accion in ("antes", "despues"):
+            fila = self.miniaturas.currentRow()
+            if self._ejecutar(self.lote.moverDentro, self._doc_id, pagina,
+                              -1 if accion == "antes" else 1,
+                              mensaje=f"Página {pagina + 1} movida {accion}."):
+                # la miniatura sigue elegida en su nuevo lugar (para moverla varias veces)
+                nueva = fila + (-1 if accion == "antes" else 1)
+                if 0 <= nueva < self.miniaturas.count():
+                    self.miniaturas.setCurrentRow(nueva)
+        elif accion == "quitar":
+            if QMessageBox.question(
+                    self, "Quitar página",
+                    f"¿Quitar la página {pagina + 1} de este documento?\n\nNo se borra: queda en la "
+                    "hoja «Páginas quitadas» del índice y se puede restaurar.") != QMessageBox.Yes:
+                return
+            self._ejecutar(self.lote.quitarPagina, self._doc_id, pagina,
+                           mensaje=f"Página {pagina + 1} quitada (se puede restaurar).")
+        elif accion == "restaurar":
+            d = self.lote.doc(self._doc_id)
+            opciones = {f"Página {q['pagina'] + 1} ({q.get('motivo', '')})": q["pagina"]
+                        for q in self.lote.quitadasDe(d)}
+            if not opciones:
+                QMessageBox.information(self, "Restaurar", "No hay páginas quitadas de este PDF.")
+                return
+            elegida, ok = QInputDialog.getItem(self, "Restaurar una página quitada",
+                                               "Página que vuelve a este documento:",
+                                               list(opciones), 0, False)
+            if ok and elegida:
+                self._ejecutar(self.lote.restaurarPagina, self._doc_id, opciones[elegida],
+                               mensaje="Página restaurada. Revise el orden y guarde los datos.")
+        elif accion == "quitar_doc":
+            d = self.lote.doc(self._doc_id)
+            if QMessageBox.question(
+                    self, "Quitar documento",
+                    f"¿Quitar el documento «{d['archivo']}» del lote?\n\nSe borra su PDF de salida, "
+                    "pero sus páginas quedan en «Páginas quitadas» y se pueden restaurar en otro "
+                    "documento del mismo PDF.") != QMessageBox.Yes:
+                return
+            self._doc_id = None
+            self._ejecutar(self.lote.quitarDocumento, d["id"], mensaje="Documento quitado.")
+
+    def _abrirPdf(self):
+        if self._doc_id:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.lote.rutaDocumento(self.lote.doc(self._doc_id)))))
+
+    def _actualizarIndice(self):
+        if self.lote:
+            self._ejecutar(self.lote.guardar, mensaje="Índice actualizado.")
+
+    def _cerrarPdfs(self):
+        for d in self._pdfs.values():
+            d.close()
+        self._pdfs.clear()

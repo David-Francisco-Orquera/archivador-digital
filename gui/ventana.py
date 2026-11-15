@@ -1,0 +1,510 @@
+"""Ventana principal del Archivador (Fase 5).
+
+Pantallas: (1) Cargar archivos, (2) Progreso, (3) Revision (gui/revision.py),
+(4) Carpeta de entrega (gui/entrega.py), (5) Configuracion. Pensada para personal administrativo: textos en español,
+botones grandes y sin terminos tecnicos. El procesamiento corre en un hilo
+aparte (gui/trabajador.py) para que la ventana no se congele.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QThread, QUrl
+from PySide6.QtGui import QColor, QDesktopServices
+from PySide6.QtWidgets import (
+    QAbstractItemView, QCheckBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
+    QHeaderView, QLabel, QLineEdit, QListWidget, QMainWindow, QMessageBox, QPlainTextEdit,
+    QProgressBar, QPushButton, QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem,
+    QVBoxLayout, QWidget,
+)
+
+from config.cargador import VALORES_DEFECTO, _copiaProfunda, cargarConfig, guardarConfig
+from gui.entrega import PantallaEntrega
+from gui.revision import PantallaRevision
+from gui.trabajador import TrabajadorLote
+from salida.lote import listarPdfs
+from utilidades.comunes import carpeta_base, resolver_ruta
+
+COLOR_ESTADO = {
+    "pendiente": "#9E9E9E", "procesando": "#1565C0", "terminado": "#2E7D32",
+    "requiere revisión": "#EF6C00", "error": "#C62828", "cancelado": "#6D4C41",
+    "OK": "#2E7D32",
+}
+
+
+def _abrir(ruta: Path) -> None:
+    QDesktopServices.openUrl(QUrl.fromLocalFile(str(ruta)))
+
+
+def _boton(texto: str, principal: bool = False) -> QPushButton:
+    b = QPushButton(texto)
+    b.setMinimumHeight(38)
+    if principal:
+        b.setObjectName("principal")
+    return b
+
+
+class VentanaPrincipal(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Archivador Digital - oficios y memorandos")
+        self.resize(1100, 720)
+        self.setAcceptDrops(True)
+        self.config = cargarConfig()
+        self.hilo: QThread | None = None
+        self.trabajador: TrabajadorLote | None = None
+        self.ultimo_lote: Path | None = None
+
+        self.menu = QListWidget()
+        self.menu.setFixedWidth(235)
+        self.menu.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        for t in ("1. Cargar archivos", "2. Progreso", "3. Revisión", "4. Carpeta de entrega",
+                  "5. Configuración"):
+            self.menu.addItem(t)
+        self.paginas = QStackedWidget()
+        self.paginas.addWidget(self._pantallaCargar())
+        self.paginas.addWidget(self._pantallaProgreso())
+        self.paginas.addWidget(self._pantallaResultados())
+        self.entrega = PantallaEntrega()
+        self.paginas.addWidget(self.entrega)
+        self.paginas.addWidget(self._pantallaConfig())
+        self.menu.currentRowChanged.connect(self.paginas.setCurrentIndex)
+        self.menu.setCurrentRow(0)
+
+        central = QWidget()
+        capa = QHBoxLayout(central)
+        capa.addWidget(self.menu)
+        capa.addWidget(self.paginas, 1)
+        self.setCentralWidget(central)
+        self.statusBar().showMessage("Listo. Arrastre PDFs o carpetas a la ventana.")
+
+    # ================================================================ 1. Cargar
+    def _pantallaCargar(self) -> QWidget:
+        w = QWidget()
+        v = QVBoxLayout(w)
+        titulo = QLabel("Cargar archivos")
+        titulo.setObjectName("titulo")
+        v.addWidget(titulo)
+        self.zona = QLabel("Arrastre aquí uno o varios PDF, o una carpeta completa\n"
+                           "(o use los botones de abajo)")
+        self.zona.setAlignment(Qt.AlignCenter)
+        self.zona.setObjectName("zona")
+        self.zona.setMinimumHeight(110)
+        v.addWidget(self.zona)
+
+        botones = QHBoxLayout()
+        b_pdf, b_carpeta = _boton("Agregar PDF…"), _boton("Agregar carpeta…")
+        b_quitar, b_vaciar = _boton("Quitar seleccionados"), _boton("Vaciar lista")
+        b_pdf.clicked.connect(self._elegirPdfs)
+        b_carpeta.clicked.connect(self._elegirCarpeta)
+        b_quitar.clicked.connect(self._quitarSeleccionados)
+        b_vaciar.clicked.connect(lambda: self.cola.setRowCount(0))
+        for b in (b_pdf, b_carpeta, b_quitar, b_vaciar):
+            botones.addWidget(b)
+        botones.addStretch()
+        v.addLayout(botones)
+
+        self.cola = QTableWidget(0, 3)
+        self.cola.setHorizontalHeaderLabels(["Archivo", "Carpeta", "Estado"])
+        self.cola.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.cola.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        self.cola.setColumnWidth(2, 160)
+        self.cola.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.cola.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.cola.verticalHeader().setVisible(False)
+        v.addWidget(self.cola, 1)
+
+        abajo = QHBoxLayout()
+        abajo.addWidget(QLabel("Nombre del lote:"))
+        self.nombre_lote = QLineEdit()
+        self.nombre_lote.setPlaceholderText("automático (lote_fecha_hora)")
+        abajo.addWidget(self.nombre_lote, 1)
+        self.b_procesar = _boton("Procesar", principal=True)
+        self.b_procesar.setMinimumWidth(180)
+        self.b_procesar.clicked.connect(self._iniciar)
+        abajo.addWidget(self.b_procesar)
+        v.addLayout(abajo)
+        return w
+
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        rutas = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
+        self._agregar(rutas)
+        self.menu.setCurrentRow(0)
+
+    def _elegirPdfs(self):
+        rutas, _ = QFileDialog.getOpenFileNames(self, "Elegir PDF", "", "Documentos PDF (*.pdf)")
+        self._agregar(rutas)
+
+    def _elegirCarpeta(self):
+        ruta = QFileDialog.getExistingDirectory(self, "Elegir carpeta con PDF")
+        if ruta:
+            self._agregar([ruta])
+
+    def _agregar(self, rutas: list[str]):
+        if self._procesando():
+            QMessageBox.information(self, "Procesando", "Espere a que termine el lote actual.")
+            return
+        ya = {self.cola.item(r, 0).data(Qt.UserRole).lower() for r in range(self.cola.rowCount())}
+        nuevos = 0
+        for pdf in listarPdfs(rutas):
+            if pdf.suffix.lower() != ".pdf" or str(pdf).lower() in ya:
+                continue
+            fila = self.cola.rowCount()
+            self.cola.insertRow(fila)
+            item = QTableWidgetItem(pdf.name)
+            item.setData(Qt.UserRole, str(pdf))
+            self.cola.setItem(fila, 0, item)
+            self.cola.setItem(fila, 1, QTableWidgetItem(str(pdf.parent)))
+            self._ponerEstado(fila, "pendiente")
+            nuevos += 1
+        self.statusBar().showMessage(f"{nuevos} PDF agregado(s). Total en la lista: {self.cola.rowCount()}")
+
+    def _quitarSeleccionados(self):
+        for fila in sorted({i.row() for i in self.cola.selectedIndexes()}, reverse=True):
+            self.cola.removeRow(fila)
+
+    def _ponerEstado(self, fila: int, estado: str):
+        item = QTableWidgetItem(estado)
+        item.setForeground(QColor(COLOR_ESTADO.get(estado, "#000000")))
+        f = item.font()
+        f.setBold(True)
+        item.setFont(f)
+        self.cola.setItem(fila, 2, item)
+
+    # ================================================================ 2. Progreso
+    def _pantallaProgreso(self) -> QWidget:
+        w = QWidget()
+        v = QVBoxLayout(w)
+        titulo = QLabel("Progreso")
+        titulo.setObjectName("titulo")
+        v.addWidget(titulo)
+        self.lbl_archivo = QLabel("Sin procesos en curso.")
+        v.addWidget(self.lbl_archivo)
+        v.addWidget(QLabel("Archivo actual (páginas):"))
+        self.barra_archivo = QProgressBar()
+        v.addWidget(self.barra_archivo)
+        v.addWidget(QLabel("Lote completo:"))
+        self.barra_global = QProgressBar()
+        self.barra_global.setRange(0, 1000)
+        self.barra_global.setFormat("%p%")
+        v.addWidget(self.barra_global)
+        self.registro = QPlainTextEdit()
+        self.registro.setReadOnly(True)
+        self.registro.setMaximumBlockCount(5000)
+        v.addWidget(self.registro, 1)
+        self.lbl_resumen = QLabel("")
+        self.lbl_resumen.setWordWrap(True)
+        self.lbl_resumen.setObjectName("resumen")
+        v.addWidget(self.lbl_resumen)
+        fila = QHBoxLayout()
+        self.b_cancelar = _boton("Cancelar")
+        self.b_cancelar.setEnabled(False)
+        self.b_cancelar.clicked.connect(self._cancelar)
+        self.b_abrir_lote = _boton("Abrir carpeta del lote")
+        self.b_abrir_indice = _boton("Abrir índice Excel")
+        self.b_ver = _boton("Revisar documentos", principal=True)
+        for b in (self.b_abrir_lote, self.b_abrir_indice, self.b_ver):
+            b.setEnabled(False)
+        self.b_abrir_lote.clicked.connect(lambda: self.ultimo_lote and _abrir(self.ultimo_lote))
+        self.b_abrir_indice.clicked.connect(
+            lambda: self.ultimo_lote and _abrir(self.ultimo_lote / "indice.xlsx"))
+        self.b_ver.clicked.connect(lambda: self.menu.setCurrentRow(2))
+        fila.addWidget(self.b_cancelar)
+        fila.addStretch()
+        for b in (self.b_abrir_lote, self.b_abrir_indice, self.b_ver):
+            fila.addWidget(b)
+        v.addLayout(fila)
+        return w
+
+    def _procesando(self) -> bool:
+        return self.hilo is not None and self.hilo.isRunning()
+
+    def _iniciar(self):
+        if self._procesando():
+            return
+        archivos = [self.cola.item(r, 0).data(Qt.UserRole) for r in range(self.cola.rowCount())]
+        if not archivos:
+            QMessageBox.information(self, "Sin archivos", "Agregue primero uno o varios PDF.")
+            return
+        for r in range(self.cola.rowCount()):
+            self._ponerEstado(r, "pendiente")
+        self.registro.clear()
+        self.lbl_resumen.setText("")
+        self.barra_archivo.setValue(0)
+        self.barra_global.setValue(0)
+        for b in (self.b_abrir_lote, self.b_abrir_indice, self.b_ver):
+            b.setEnabled(False)
+        self.b_procesar.setEnabled(False)
+        self.b_cancelar.setEnabled(True)
+        self.menu.setCurrentRow(1)
+
+        self.hilo = QThread(self)
+        self.trabajador = TrabajadorLote(archivos, cargarConfig(),
+                                         self.nombre_lote.text().strip() or None)
+        self.trabajador.moveToThread(self.hilo)
+        self.hilo.started.connect(self.trabajador.ejecutar)
+        self.trabajador.progreso.connect(self._alProgresar)
+        self.trabajador.mensaje.connect(self.registro.appendPlainText)
+        self.trabajador.terminado.connect(self._alTerminar)
+        self.trabajador.fallo.connect(self._alFallar)
+        self.trabajador.terminado.connect(self.hilo.quit)
+        self.trabajador.fallo.connect(self.hilo.quit)
+        self.hilo.finished.connect(self.trabajador.deleteLater)
+        self.hilo.start()
+        self.statusBar().showMessage("Procesando… puede seguir usando la computadora.")
+
+    def _alProgresar(self, ev: dict):
+        fila = ev["n_archivo"] - 1
+        if 0 <= fila < self.cola.rowCount():
+            self._ponerEstado(fila, ev["estado"])
+        self.lbl_archivo.setText(f"Archivo {ev['n_archivo']} de {ev['total_archivos']}: {ev['archivo']}")
+        tot = max(ev.get("total_paginas") or 0, 0)
+        if tot:
+            self.barra_archivo.setRange(0, tot)
+            self.barra_archivo.setValue(ev.get("pagina") or 0)
+            self.barra_archivo.setFormat(f"página %v de {tot}")
+        fraccion = (ev.get("pagina") or 0) / tot if tot else 0
+        if ev["estado"] != "procesando":
+            fraccion = 1
+        hecho = (ev["n_archivo"] - 1 + fraccion) / max(ev["total_archivos"], 1)
+        self.barra_global.setValue(int(hecho * 1000))
+
+    def _cancelar(self):
+        if self.trabajador and self._procesando():
+            self.trabajador.cancelar()
+            self.b_cancelar.setEnabled(False)
+            self.statusBar().showMessage("Cancelando: se detiene al terminar la página actual…")
+
+    def _finProceso(self):
+        self.b_procesar.setEnabled(True)
+        self.b_cancelar.setEnabled(False)
+
+    def _alTerminar(self, r: dict):
+        self._finProceso()
+        self.ultimo_lote = Path(r["carpeta"])
+        s = r["resumen"]
+        texto = (f"Lote «{s['Lote']}»: {s['Documentos generados']} documento(s) generados, "
+                 f"{s['Documentos OK']} correctos y {s['Documentos para revisión']} para revisión.")
+        if r["errores"]:
+            texto += f" {len(r['errores'])} PDF no se pudieron leer (ver hoja Errores del índice)."
+        if r.get("cancelado"):
+            texto = "Proceso CANCELADO. " + texto
+        self.lbl_resumen.setText(texto)
+        self.barra_global.setValue(1000 if not r.get("cancelado") else self.barra_global.value())
+        for b in (self.b_abrir_lote, self.b_abrir_indice, self.b_ver):
+            b.setEnabled(True)
+        self._cargarResultados(self.ultimo_lote)
+        self.statusBar().showMessage("Terminado. " + texto)
+
+    def _alFallar(self, msg: str):
+        self._finProceso()
+        QMessageBox.critical(self, "Error", "Ocurrió un error inesperado y el lote se detuvo:\n\n"
+                             + msg + "\n\nRevise el archivo logs/archivador.log.")
+
+    # ================================================================ 3. Revision
+    def _pantallaResultados(self) -> QWidget:
+        self.revision = PantallaRevision(resolver_ruta(self.config["salida"]["carpeta"]))
+        return self.revision
+
+    def _cargarResultados(self, carpeta: Path):
+        self.ultimo_lote = carpeta
+        self.revision.cargarLote(carpeta)
+
+    # ================================================================ 4. Configuracion
+    def _pantallaConfig(self) -> QWidget:
+        w = QWidget()
+        v = QVBoxLayout(w)
+        titulo = QLabel("Configuración")
+        titulo.setObjectName("titulo")
+        v.addWidget(titulo)
+
+        g_ocr = QGroupBox("Calidad del reconocimiento de texto (OCR)")
+        f = QFormLayout(g_ocr)
+        self.c_dpi = QSpinBox()
+        self.c_dpi.setRange(300, 400)
+        self.c_dpi.setSingleStep(50)
+        self.c_dpi.setSuffix(" dpi")
+        self.c_conf_min = QSpinBox()
+        self.c_conf_min.setRange(0, 100)
+        self.c_conf_min.setSuffix(" %")
+        self.c_conf_reint = QSpinBox()
+        self.c_conf_reint.setRange(0, 100)
+        self.c_conf_reint.setSuffix(" %")
+        f.addRow("Resolución de lectura (más = más lento y preciso):", self.c_dpi)
+        f.addRow("Marcar para revisión si la página baja de:", self.c_conf_min)
+        f.addRow("Reintentar con otros ajustes si baja de:", self.c_conf_reint)
+        self.c_rot = QCheckBox("Enderezar páginas giradas (90°, 180°)")
+        self.c_desk = QCheckBox("Corregir páginas inclinadas")
+        self.c_ruido = QCheckBox("Quitar manchas y ruido del escaneo")
+        self.c_bin = QCheckBox("Mejorar contraste del texto")
+        for c in (self.c_rot, self.c_desk, self.c_ruido, self.c_bin):
+            f.addRow(c)
+        v.addWidget(g_ocr)
+
+        g_sal = QGroupBox("Salida")
+        f2 = QFormLayout(g_sal)
+        fila = QHBoxLayout()
+        self.c_salida = QLineEdit()
+        b_sal = QPushButton("Elegir…")
+        b_sal.clicked.connect(self._elegirSalida)
+        fila.addWidget(self.c_salida, 1)
+        fila.addWidget(b_sal)
+        f2.addRow("Carpeta de resultados:", fila)
+        self.c_jpeg = QSpinBox()
+        self.c_jpeg.setRange(60, 95)
+        f2.addRow("Calidad de imagen de los PDF (60-95):", self.c_jpeg)
+        v.addWidget(g_sal)
+
+        g_ia = QGroupBox("IA en la nube (opcional, desactivada)")
+        f3 = QFormLayout(g_ia)
+        aviso = QLabel("⚠ Si se activa, las páginas de baja calidad SALEN DEL EQUIPO hacia un "
+                       "servicio externo por internet. Úselo solo si su institución lo permite.\n"
+                       "Por ahora solo se guarda la preferencia: el envío todavía no está "
+                       "implementado y nada sale del equipo.")
+        aviso.setWordWrap(True)
+        aviso.setObjectName("aviso")
+        f3.addRow(aviso)
+        self.c_ia = QCheckBox("Enviar a la nube solo las páginas de baja confianza")
+        self.c_ia.toggled.connect(self._confirmarIa)
+        f3.addRow(self.c_ia)
+        self.c_clave = QLineEdit()
+        self.c_clave.setEchoMode(QLineEdit.Password)
+        self.c_clave.setPlaceholderText("clave de API (se guarda en config/clave_api.txt)")
+        f3.addRow("Clave de API:", self.c_clave)
+        v.addWidget(g_ia)
+
+        fila_b = QHBoxLayout()
+        b_def = _boton("Restaurar valores por defecto")
+        b_def.clicked.connect(self._restaurarConfig)
+        b_guardar = _boton("Guardar", principal=True)
+        b_guardar.clicked.connect(self._guardarConfig)
+        fila_b.addStretch()
+        fila_b.addWidget(b_def)
+        fila_b.addWidget(b_guardar)
+        v.addLayout(fila_b)
+        v.addStretch()
+        self._mostrarConfig(self.config)
+        return w
+
+    def _mostrarConfig(self, c: dict):
+        pre = c["preprocesado"]
+        self.c_dpi.setValue(int(c["dpi_renderizado"]))
+        self.c_conf_min.setValue(int(c["confianza_minima_pagina"]))
+        self.c_conf_reint.setValue(int(c["confianza_umbral_reintento"]))
+        self.c_rot.setChecked(bool(pre["rotacion_osd"]))
+        self.c_desk.setChecked(bool(pre["deskew"]))
+        self.c_ruido.setChecked(bool(pre["eliminar_ruido"]))
+        self.c_bin.setChecked(bool(pre["binarizacion_adaptativa"]))
+        self.c_salida.setText(str(c["salida"]["carpeta"]))
+        self.c_jpeg.setValue(int(c["salida"].get("calidad_jpeg", 80)))
+        self.c_ia.blockSignals(True)
+        self.c_ia.setChecked(bool(c.get("ia_nube", {}).get("activada", False)))
+        self.c_ia.blockSignals(False)
+        ruta_clave = resolver_ruta(c.get("ia_nube", {}).get("archivo_clave", "config/clave_api.txt"))
+        self.c_clave.setText(ruta_clave.read_text(encoding="utf-8").strip() if ruta_clave.exists() else "")
+
+    def _confirmarIa(self, activada: bool):
+        if not activada:
+            return
+        r = QMessageBox.warning(
+            self, "Los documentos saldrán del equipo",
+            "Al activar esta opción, las páginas de baja confianza se enviarán por internet a un "
+            "servicio externo de inteligencia artificial.\n\n¿Está seguro de activarla?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if r != QMessageBox.Yes:
+            self.c_ia.setChecked(False)
+
+    def _elegirSalida(self):
+        ruta = QFileDialog.getExistingDirectory(self, "Carpeta de resultados",
+                                                str(resolver_ruta(self.c_salida.text() or "salida")))
+        if ruta:
+            p = Path(ruta)
+            try:  # dentro de la app se guarda relativa (portable en la USB)
+                p = p.resolve().relative_to(carpeta_base())
+            except ValueError:
+                pass
+            self.c_salida.setText(str(p))
+
+    def _guardarConfig(self):
+        c = cargarConfig()
+        c["dpi_renderizado"] = self.c_dpi.value()
+        c["confianza_minima_pagina"] = self.c_conf_min.value()
+        c["confianza_umbral_reintento"] = self.c_conf_reint.value()
+        c["preprocesado"].update(rotacion_osd=self.c_rot.isChecked(), deskew=self.c_desk.isChecked(),
+                                 eliminar_ruido=self.c_ruido.isChecked(),
+                                 binarizacion_adaptativa=self.c_bin.isChecked())
+        c["salida"]["carpeta"] = self.c_salida.text().strip() or "salida"
+        c["salida"]["calidad_jpeg"] = self.c_jpeg.value()
+        c.setdefault("ia_nube", {})["activada"] = self.c_ia.isChecked()
+        ruta_clave = resolver_ruta(c["ia_nube"].get("archivo_clave", "config/clave_api.txt"))
+        clave = self.c_clave.text().strip()
+        if clave:
+            ruta_clave.write_text(clave, encoding="utf-8")
+        elif ruta_clave.exists():
+            ruta_clave.unlink()
+        guardarConfig(c)
+        self.config = c
+        self.statusBar().showMessage("Configuración guardada.")
+
+    def _restaurarConfig(self):
+        defecto = _copiaProfunda(VALORES_DEFECTO)
+        self._mostrarConfig(defecto)
+        self.statusBar().showMessage("Valores por defecto cargados: pulse Guardar para aplicarlos.")
+
+    # ================================================================ cierre
+    def closeEvent(self, e):
+        if self.entrega.ocupado():
+            QMessageBox.information(self, "Copiando archivos",
+                                    "Espere a que termine de crearse la carpeta de entrega.")
+            e.ignore()
+            return
+        if self._procesando():
+            r = QMessageBox.question(self, "Hay un proceso en curso",
+                                     "¿Cancelar el procesamiento y salir?")
+            if r != QMessageBox.Yes:
+                e.ignore()
+                return
+            self.trabajador.cancelar()
+            self.hilo.quit()
+            self.hilo.wait(120000)
+        e.accept()
+
+
+ESTILO = """
+QWidget { font-size: 11pt; }
+QLabel#titulo { font-size: 17pt; font-weight: bold; color: #1F3864; padding: 4px 0 8px 0; }
+QLabel#zona { border: 2px dashed #8EA9DB; border-radius: 10px; background: #F2F6FC;
+              color: #305496; font-size: 12pt; }
+QLabel#aviso { color: #B71C1C; font-weight: bold; }
+QLabel#resumen { font-size: 12pt; font-weight: bold; color: #1F3864; }
+QPushButton { padding: 6px 14px; }
+QPushButton#principal { background: #305496; color: white; font-weight: bold; border-radius: 5px; }
+QPushButton#principal:disabled { background: #9DB0D3; }
+QListWidget { font-size: 12pt; }
+QListWidget::item { padding: 12px 8px; }
+QListWidget::item:selected { background: #305496; color: white; }
+"""
+
+
+def aplicarTema(app) -> None:
+    """Tema claro fijo (estilo Fusion), igual en todos los equipos aunque
+    Windows este en modo oscuro: asi los colores de estado siempre se leen."""
+    from PySide6.QtGui import QPalette
+
+    app.setStyle("Fusion")
+    p = QPalette()
+    claro = {
+        QPalette.Window: "#F3F3F3", QPalette.WindowText: "#1A1A1A", QPalette.Base: "#FFFFFF",
+        QPalette.AlternateBase: "#F7F9FC", QPalette.Text: "#1A1A1A", QPalette.Button: "#E9EDF3",
+        QPalette.ButtonText: "#1A1A1A", QPalette.Highlight: "#305496",
+        QPalette.HighlightedText: "#FFFFFF", QPalette.ToolTipBase: "#FFFFE1",
+        QPalette.ToolTipText: "#1A1A1A", QPalette.PlaceholderText: "#7A7A7A",
+    }
+    for rol, color in claro.items():
+        p.setColor(rol, QColor(color))
+    app.setPalette(p)
+    app.setStyleSheet(ESTILO)

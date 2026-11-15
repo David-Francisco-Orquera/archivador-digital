@@ -1,0 +1,168 @@
+﻿# Archivador Digital Portable
+
+Aplicación de escritorio (Windows, portable desde USB, sin permisos de
+administrador) que hace OCR de PDFs escaneados, separa cada documento,
+extrae tipo / número / fecha y genera un PDF buscable por documento con un
+índice en Excel.
+
+## Estado por fases
+
+| Fase | Contenido | Estado |
+|------|-----------|--------|
+| 1 | Estructura + OCR con preprocesado + PDF con capa de texto | aprobada |
+| 2 | Extracción de tipo, número y fecha + pruebas | aprobada |
+| 3 | Segmentación de PDFs grandes | aprobada |
+| 4 | PDFs individuales + índice Excel | aprobada |
+| 5 | Interfaz gráfica (PySide6) + lotes | aprobada |
+| 6 | Revisión y corrección (unir / dividir / editar) | lista para revisión |
+| 7 | Empaquetado portable con PyInstaller | lista para revisión |
+| 8 | Páginas repetidas y orden automático de páginas | lista para revisión |
+
+## Estructura del proyecto
+```
+config/config.json             <- configuración editable (dpi, OCR, preprocesado)
+config/reglas/extraccion.json  <- reglas editables de tipo, número y fecha
+config/reglas/segmentacion.json <- puntajes y señales para separar documentos
+ocr/preprocesado.py            <- rotación OSD, deskew, limpieza, binarización
+ocr/motor_ocr.py               <- Tesseract portable con reintentos
+ocr/procesador.py              <- OCR de un PDF completo -> PDF buscable
+extraccion/metadatos.py        <- tipo / número / fecha con confianza y fragmento
+segmentacion/segmentador.py    <- separa un PDF grande en documentos
+salida/pdf_capa_texto.py       <- PDF con capa invisible + nombres seguros Windows
+salida/lote.py                 <- lote completo: OCR, separación, un PDF por documento
+salida/indice_excel.py         <- indice.xlsx (índice, errores, resumen)
+gui/ventana.py                 <- ventana: Cargar, Progreso, Resultados, Configuración
+gui/trabajador.py              <- procesa el lote en un hilo aparte (no se congela)
+gui/revision.py                <- pantalla Revisión (vista previa, editar, unir, dividir, mover)
+salida/revision.py             <- operaciones de corrección + registro en SQLite
+utilidades/diagnostico.py      <- comprueba si el equipo puede usar el programa
+empaquetar.py                  <- Fase 7: genera dist_usb/Archivador (portable)
+datos/correcciones.sqlite      <- se crea al corregir; sirve para mejorar reglas
+archivador.pyw                 <- programa con ventana
+Abrir Archivador.bat           <- ABRIR EL PROGRAMA (doble clic)
+utilidades/comunes.py          <- rutas relativas a la app (portable) y log
+pruebas/                       <- pytest + PDF de ejemplo + demos
+tesseract_portable/            <- tesseract.exe + tessdata (spa, eng, osd)
+respaldos/                     <- copias del código antes de cada revisión
+main.py                        <- línea de comandos (Fases 1 a 4)
+Procesar PDF.bat               <- arrastrar PDFs encima para procesarlos (provisional)
+```
+
+## Cómo ejecutar en desarrollo
+Para usar el programa: doble clic en `Abrir Archivador.bat`. Arrastre PDFs o carpetas a la
+ventana, pulse **Procesar** y al final use **Abrir índice Excel** o **Ver resultados**.
+
+```
+:: instalar dependencias (solo una vez, en el equipo de desarrollo)
+python -m pip install -r requirements.txt
+
+:: procesar un PDF (OCR + PDF buscable) y ver los metadatos detectados
+python main.py "datos_prueba\reales\oficio entrega estudios 2021.pdf" --metadatos
+
+:: LOTE COMPLETO (Fase 4): PDFs y/o carpetas -> salida\<nombre_lote>\
+python main.py datos_prueba\reales --lote --nombre mi_lote
+
+:: OCR + separar los documentos de un PDF grande
+python main.py "datos_prueba\reales\documentación cruzada 11032026_22062026.pdf" --segmentar
+
+:: volver a separar sin repetir el OCR (tras cambiar config\reglas\segmentacion.json)
+python main.py "salida\fase1\documentación cruzada 11032026_22062026_ocr_resultados.json"
+
+:: ver la extracción de un PDF ya procesado
+python pruebas\demo_fase2.py "salida\fase1\oficio entrega estudios 2021_ocr.pdf"
+
+:: correr las pruebas
+python -m pytest pruebas -q
+```
+Salida: `salida/fase1/<nombre>_ocr.pdf` (buscable con Ctrl+F) y
+`salida/fase1/<nombre>_ocr_resultados.json` (texto y confianza por página).
+Separación: `salida/fase3/<nombre>_segmentos.json` (documentos, páginas, señales y motivos de revisión).
+Log: `logs/archivador.log`.
+
+Estructura de un lote (Fase 4):
+```
+salida/<nombre_lote>/documentos/        <- un PDF buscable por documento, AAAA-MM-DD_Tipo_Numero.pdf
+salida/<nombre_lote>/revision_manual/   <- documentos con algún dato dudoso o faltante
+salida/<nombre_lote>/indice.xlsx        <- índice (con enlace a cada PDF), errores y resumen
+salida/<nombre_lote>/log.txt            <- registro del lote
+salida/<nombre_lote>/lote.json          <- datos para la pantalla de revisión (Fase 6)
+salida/<nombre_lote>/_trabajo/          <- PDF buscable completo de cada original + texto OCR
+```
+Si un PDF está dañado o protegido con contraseña se anota en la hoja Errores y se sigue con los demás.
+Los nombres repetidos reciben _(2), _(3); un lote con nombre repetido crea una carpeta nueva.
+
+## Cómo decide los datos (anti-alucinación)
+- Número: se busca "Nro./No./N°" + número Quipux en el encabezado. Los números
+  citados en el cuerpo ("en atención al Oficio Nro. ...") se guardan como
+  referencias y **nunca** se usan como número propio.
+- Fecha: gana "Lugar, DD de mes de AAAA" en el encabezado. Fechas de
+  recibido/sello/recepción quedan con confianza baja. Fechas imposibles o
+  futuras se descartan.
+- Si falta un dato o es dudoso: `SIN_NUMERO` / `SIN_FECHA`, el documento va a
+  revisión y se guarda el motivo en español.
+- Única corrección automática: el sufijo Quipux leído como número por el OCR
+  (`-0` -> `-O`). Queda registrado el valor original y la confianza baja a
+  media. Se desactiva vaciando `normalizar_sufijo` en `extraccion.json`.
+
+## Páginas repetidas y orden de páginas
+Módulo `segmentacion/ordenador.py`, reglas en `config/reglas/orden_y_repetidas.json`.
+- **Repetidas**: se compara el texto OCR (sin las palabras del membrete y el pie),
+  los números de la página (montos, cédulas, fechas) y una huella de la imagen.
+  Confianza alta: la copia se quita antes de separar (se conserva la primera) y queda
+  en la hoja *Páginas quitadas* del índice y en `lote.json`. Confianza media: no se
+  quita, el documento va a revisión. Un documento casi igual a otro de otro PDF del
+  lote va a revisión (no se quita).
+- **Orden**: (1) una página cuyo encabezado Quipux ("Oficio Nro. X" + "Lugar, fecha")
+  repite el número de otro documento del mismo PDF pasa a ese documento; (2) "Página
+  k de N" / "k/N" ordena las páginas; (3) la página con la despedida o firma va
+  después de las demás páginas del mismo oficio (queda para revisión).
+- Lo de confianza alta se anota en la columna *Orden y páginas repetidas*; lo de
+  confianza media se hace y queda para revisión; lo de confianza baja solo se avisa.
+- En **Revisión**: mover la página antes/después, quitar una página o un documento
+  repetido y restaurar páginas quitadas. Todo queda en `datos/correcciones.sqlite`.
+
+## Cómo separa los documentos (Fase 3)
+Cada página recibe un puntaje de "inicio de documento" (reglas en
+`config/reglas/segmentacion.json`): encabezado "Oficio Nro. X" (+4), lugar y
+fecha (+2), PARA/ASUNTO/Señor/De mi consideración (+1 c/u, máx. +2),
+"Página 1 de N" (+4) y "Página 2 de N" (-6), el mismo número que el documento
+en curso, que es el encabezado repetido de Quipux (-5), y página en blanco (-10).
+Con 4 o más empieza un documento; con 2 o 3 empieza pero queda para revisión.
+Lo demás (anexos, planillas, recortes) se une al documento anterior. Si una
+página repite el número pero trae destinatario, se separa como posible copia.
+
+## Revisión y corrección (Fase 6)
+En la pantalla **3. Revisión** se ve cada documento con sus páginas. Se puede:
+- corregir tipo, número y fecha (**Guardar y marcar como revisado**): el PDF se
+  renombra, pasa a `documentos/` y el índice queda con estado *revisado*;
+- **unir** un documento con el siguiente, **dividir** en la página elegida, o
+  **pasar una página** al documento anterior o siguiente.
+Cada cambio regenera los PDF afectados y el `indice.xlsx`, y se anota en
+`datos/correcciones.sqlite` (acción, valor anterior y nuevo, y el encabezado OCR)
+para crear reglas nuevas en el futuro. Si el índice está abierto en Excel, el
+cambio se guarda igual y se pide cerrarlo y pulsar **Actualizar índice**.
+
+## Cómo empaquetar (Fase 7)
+En el equipo de desarrollo, con las dependencias instaladas (`pip install -r requirements.txt pyinstaller`):
+```
+python empaquetar.py
+```
+Genera `dist_usb\Archivador\` (unos 500 MB) con `Archivador.exe` (PyInstaller
+`--onedir`, sin consola), `_internal\` (Python y librerías), `config\`,
+`tesseract_portable\` (solo español, OSD e inglés), carpetas vacías `salida\`,
+`logs\`, `datos\`, `LEEME.txt` y `Diagnostico.bat`.
+
+## Cómo copiarlo a la USB
+1. Copie la carpeta `dist_usb\Archivador` COMPLETA a la USB (recomendado 4 GB o más).
+2. En cualquier Windows 10/11 de 64 bits: doble clic en `Archivador.exe`.
+   No instala nada, no pide administrador, no usa internet, no escribe en el
+   registro ni fuera de su carpeta.
+3. En un equipo nuevo, primero `Diagnostico.bat` → `logs\diagnostico.txt`.
+4. Si aparece "Windows protegió su PC": *Más información* → *Ejecutar de todas formas*
+   (el .exe no está firmado digitalmente).
+También funciona sin ventana: `Archivador.exe <pdf o carpeta> --lote --nombre X`.
+
+## Reglas del proyecto
+- No modificar código de una fase aprobada sin permiso.
+- Los datos dudosos se marcan para revisión; nunca se inventan.
+- Los PDFs originales nunca se modifican ni se sobrescriben.

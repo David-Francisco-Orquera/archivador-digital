@@ -1,0 +1,385 @@
+{
+  "tipos": {
+    "Oficio": {
+      "patrones": [
+        "^\\W{0,3}[O0]F[I1l]C[I1l][O0]\\b",
+        "(?<!\\bal\\s)(?<!\\bel\\s)(?<!del\\s)(?<!con\\s)(?<!los\\s)\\b[O0]F[I1l]C[I1l][O0]\\s+N(?:o|ro|[°º*”\\\"])\\W"
+      ],
+      "sufijos": [
+        "O"
+      ]
+    },
+    "Memorando": {
+      "patrones": [
+        "^\\W{0,3}MEMORANDO\\b",
+        "^\\W{0,3}MEMOR[AÁ]NDUM\\b",
+        "(?<!\\bal\\s)(?<!\\bel\\s)(?<!del\\s)(?<!con\\s)(?<!los\\s)\\bMEMORANDO\\s+N(?:o|ro|[°º*”\\\"])\\W"
+      ],
+      "sufijos": [
+        "M"
+      ]
+    },
+    "Circular": {
+      "patrones": [
+        "^\\W{0,3}CIRCULAR\\b"
+      ],
+      "sufijos": [
+        "C"
+      ]
+    },
+    "Póliza de buen uso de anticipo": {
+      "patrones": [
+        "^\\W{0,3}(P[OÓ]LIZA|GARANT[IÍ]A|SEGURO|FIANZA)\\b.{0,40}BUEN\\s+USO\\s+(DEL?\\s+)?ANTICIPO",
+        "^\\W{0,3}BUEN\\s+USO\\s+(DEL?\\s+)?ANTICIPO"
+      ]
+    },
+    "Póliza de fiel cumplimiento": {
+      "patrones": [
+        "^\\W{0,3}(P[OÓ]LIZA|GARANT[IÍ]A|SEGURO|FIANZA)\\b.{0,40}FIEL\\s+CUMPLIMIENTO",
+        "^\\W{0,3}FIEL\\s+CUMPLIMIENTO\\b"
+      ]
+    },
+    "Póliza": {
+      "patrones": [
+        "^\\W{0,3}P[OÓ]LIZA\\b"
+      ]
+    },
+    "Garantía": {
+      "patrones": [
+        "^\\W{0,3}GARANT[IÍ]A\\b"
+      ]
+    },
+    "Contrato complementario": {
+      "patrones": [
+        "^\\W{0,3}CONTRATO\\s+COMPLEMENTARIO\\b"
+      ]
+    },
+    "Contrato": {
+      "patrones": [
+        "^\\W{0,3}CONTRATO\\s+(DE|PARA|DEL)\\b"
+      ]
+    },
+    "Convenio modificatorio": {
+      "patrones": [
+        "^\\W{0,3}(CONVENIO\\s+)?MODIFICATORIO\\b",
+        "^\\W{0,3}ADENDA\\b"
+      ]
+    },
+    "Convenio": {
+      "patrones": [
+        "^\\W{0,3}CONVENIO\\s+(DE|PARA|DEL|INTERINSTITUCIONAL|MARCO)\\b"
+      ]
+    },
+    "Acta de entrega recepción provisional": {
+      "patrones": [
+        "^\\W{0,3}ACTA\\b.{0,40}RECEPCI[OÓ]N\\s+PROVISIONAL"
+      ]
+    },
+    "Acta de entrega recepción definitiva": {
+      "patrones": [
+        "^\\W{0,3}ACTA\\b.{0,40}RECEPCI[OÓ]N\\s+DEFINITIVA"
+      ]
+    },
+    "Acta de entrega recepción": {
+      "patrones": [
+        "^\\W{0,3}ACTA\\s+(DE\\s+)?ENTREGA\\W{0,3}(Y\\s+)?RECEPCI[OÓ]N"
+      ]
+    },
+    "Acta": {
+      "patrones": [
+        "^\\W{0,3}ACTA\\b"
+      ],
+      "sufijos": [
+        "A"
+      ]
+    },
+    "Convocatoria": {
+      "patrones": [
+        "^\\W{0,3}CONVOCATORIA\\b"
+      ]
+    },
+    "Registro de asistencia": {
+      "patrones": [
+        "^\\W{0,3}REGISTRO\\s+DE\\s+ASISTENCIA\\b"
+      ],
+      "anexo": true
+    },
+    "Informe técnico": {
+      "patrones": [
+        "^\\W{0,3}INFORME\\s+T[EÉ]CNICO"
+      ]
+    },
+    "Informe de fiscalización": {
+      "patrones": [
+        "^\\W{0,3}INFORME\\s+(DE\\s+)?FISCALIZACI[OÓ]N"
+      ]
+    },
+    "Informe": {
+      "patrones": [
+        "^\\W{0,3}INFORME\\b"
+      ],
+      "sufijos": [
+        "I"
+      ]
+    },
+    "Resolución": {
+      "patrones": [
+        "^\\W{0,3}RESOLUCI[OÓ]N\\b"
+      ]
+    },
+    "Certificación presupuestaria": {
+      "patrones": [
+        "^\\W{0,3}CERTIFICACI[OÓ]N\\s+PRESUPUESTARIA"
+      ],
+      "anexo": true
+    },
+    "Certificado": {
+      "patrones": [
+        "^\\W{0,3}CERTIFICADO\\b",
+        "^\\W{0,3}CERTIFICACI[OÓ]N\\b"
+      ],
+      "anexo": true
+    },
+    "Planilla": {
+      "patrones": [
+        "^\\W{0,3}PLANILLA\\b"
+      ],
+      "anexo": true
+    },
+    "Factura": {
+      "patrones": [
+        "^\\W{0,3}FACTURA\\b"
+      ],
+      "anexo": true
+    },
+    "Orden de pago": {
+      "patrones": [
+        "^\\W{0,3}ORDEN\\s+DE\\s+PAGO\\b"
+      ]
+    },
+    "Comprobante": {
+      "patrones": [
+        "^\\W{0,3}COMPROBANTE\\b"
+      ],
+      "anexo": true
+    },
+    "Solicitud": {
+      "patrones": [
+        "^\\W{0,3}SOLICITUD\\b"
+      ]
+    },
+    "Cronograma": {
+      "patrones": [
+        "^\\W{0,3}CRONOGRAMA\\b"
+      ],
+      "anexo": true
+    },
+    "Presupuesto": {
+      "patrones": [
+        "^\\W{0,3}PRESUPUESTO\\b"
+      ],
+      "anexo": true
+    },
+    "Notificación": {
+      "patrones": [
+        "^\\W{0,3}NOTIFICACI[OÓ]N\\b"
+      ]
+    },
+    "Liquidación": {
+      "patrones": [
+        "^\\W{0,3}LIQUIDACI[OÓ]N\\b"
+      ]
+    },
+    "Declaración": {
+      "patrones": [
+        "^\\W{0,3}DECLARACI[OÓ]N\\b"
+      ]
+    },
+    "Pliego": {
+      "patrones": [
+        "^\\W{0,3}PLIEGOS?\\b"
+      ]
+    }
+  },
+  "lineas_encabezado": 15,
+  "etiquetas_numero": [
+    "N\\s*[º°”\\\"'*?]",
+    "Nro",
+    "No",
+    "N[úu]m",
+    "N[úu]mero",
+    "N\\."
+  ],
+  "numero": {
+    "quipux": "(?<![A-Za-z0-9])[A-Z0-9]{1,15}(?:{SEP}[A-Z0-9]{1,15}){0,3}{SEP}((?:19|20)\\d{2}){SEP}(\\d{1,6}){SEP}([A-Z0-9]{1,3})(?![A-Za-z0-9])",
+    "simple": "(\\d{1,6}){SEP}((?:19|20)\\d{2})(?!\\d)(?:{SEP}[A-Z][A-Z0-9]{0,10}){0,3}",
+    "normalizar_sufijo": {
+      "0": "O",
+      "1": "I",
+      "5": "S",
+      "8": "B"
+    },
+    "notas": "{SEP} es un guion (- _ o raya) con un espacio opcional a cada lado. En quipux los grupos son (año)(secuencial)(sufijo); en simple (secuencial)(año). normalizar_sufijo corrige letras que el OCR lee como numeros SOLO en el sufijo final; dejarlo en {} para desactivarlo. simple admite letras al final (012-2021-ERTC-AMB). prefijos_conocidos: si el primer bloque de un numero Quipux no esta en la lista se marca como dudoso (p.ej. '1M1' leido por OCR en vez de 'IMI'); dejar [] para no comprobar.",
+    "prefijos_conocidos": [
+      "IMI",
+      "GADMI"
+    ]
+  },
+  "mencion_referencia": [
+    "en atenci[oó]n a",
+    "en respuesta a",
+    "de conformidad (con|a)",
+    "conforme (a|al|lo)",
+    "mediante (el|la)? ?(oficio|memorando)",
+    "seg[uú]n (el |lo )?(oficio|memorando|dispuesto)",
+    "referencia",
+    "antecedente",
+    "remitid[oa]",
+    "dispuesto en",
+    "c[ií]tese",
+    "adjunt[oa]",
+    "en alcance a",
+    "atento a",
+    "con relaci[oó]n a",
+    "de acuerdo (a|al|con)",
+    "con (oficio|memorando)",
+    "mediante (oficio|memorando)"
+  ],
+  "sufijo_a_tipo": {
+    "O": "Oficio",
+    "M": "Memorando",
+    "I": "Informe",
+    "A": "Acta",
+    "C": "Circular"
+  },
+  "limite_caracteres_busqueda": 6000,
+  "fechas": {
+    "meses": [
+      "enero",
+      "febrero",
+      "marzo",
+      "abril",
+      "mayo",
+      "junio",
+      "julio",
+      "agosto",
+      "septiembre",
+      "octubre",
+      "noviembre",
+      "diciembre"
+    ],
+    "meses_alias": {
+      "setiembre": "septiembre"
+    },
+    "dias_semana": [
+      "lunes",
+      "martes",
+      "mi[eé]rcoles",
+      "jueves",
+      "viernes",
+      "s[aá]bado",
+      "domingo"
+    ],
+    "contexto_dudoso": [
+      "recibid[oa]",
+      "recepci[oó]n",
+      "sello",
+      "\\bhora\\b",
+      "fecha de ingreso",
+      "entrada",
+      "firmado electr[oó]nicamente",
+      "\\d{1,2}:\\d{2}"
+    ],
+    "notas": "Se prioriza 'Lugar, DD de mes de AAAA' al inicio de una linea del encabezado (lineas_encabezado = lineas no vacias). Fechas en lineas con contexto_dudoso bajan a confianza baja.",
+    "lineas_finales": 20,
+    "cerca_de_firma": [
+      "atentamente",
+      "firma",
+      "\\bf\\)",
+      "suscrib",
+      "para constancia",
+      "dado y firmado",
+      "lo certific",
+      "cordialmente",
+      "saludos"
+    ]
+  },
+  "ejemplos_reales": {
+    "numeros_quipux_vistos": [
+      "IMI-OC-2021-00732-M",
+      "IMI-OC-2021-00098-O",
+      "IMI-PCIS-2021-00091-O",
+      "IMI-OC-2021-00916-M",
+      "IMI-TH-2021-0868-M",
+      "IMI-AC-2021-06799-E"
+    ],
+    "numeros_locales_vistos": [
+      "012-2021-ERTC-AMB (Oficio No.)",
+      "288-2021 GAD. AMBUQUI (Oficio N°)"
+    ],
+    "fechas_vistas": [
+      "Ibarra, 20 de abril de 2021",
+      "Ibarra, a 12 abril de 2021",
+      "Ambuquí, 18 de junio del 2021"
+    ],
+    "errores_ocr_observados": [
+      "-0 por -O en el sufijo",
+      "1M1 / 1IMI por IMI",
+      "000131 por 00131",
+      "N” por N°"
+    ],
+    "fuente": "datos_prueba/reales (110 + 16 + 1 paginas). Pendiente: ejemplos del usuario (seccion 8)"
+  },
+  "anio_minimo": 1990,
+  "notas": {
+    "lineas_encabezado": "cuantas lineas NO vacias del inicio se consideran encabezado del documento",
+    "mencion_referencia": "frases que indican que un numero es CITADO (de otro documento) y no el propio",
+    "ejemplos_reales": "Pendiente: completar con ejemplos reales del usuario (seccion 8 del plan)",
+    "inicio_cuerpo": "lineas que abren el cuerpo de la carta; desde ahi ya no es encabezado",
+    "tipos": "Catalogo de tipos: el primero que coincide al INICIO de una linea del encabezado gana; los especificos van antes que los generales. Puede agregar los suyos aqui, o corregir el tipo en la pantalla Revision: el programa lo aprende en config/reglas/tipos_aprendidos.json. La palabra encontrada debe empezar con MAYUSCULA (asi 'contrato con la finalidad...' del cuerpo no cuenta).",
+    "fechas_finales": "Si el encabezado no tiene una fecha clara, se busca en las ultimas lineas del documento (cerca de las firmas): 'Ibarra, 15 de marzo de 2021' o 'a los quince dias del mes de marzo de dos mil veintiuno'. Confianza media.",
+    "anexo": "tipos con \"anexo\": true se reconocen y se usan para el nombre, pero NO abren un documento nuevo al separar un PDF grande (suelen ir adjuntos a un oficio)"
+  },
+  "inicio_cuerpo": [
+    "^de (mi|nuestras?) (consideraci|estima)",
+    "^presente\\b",
+    "^en su despacho",
+    "^de mis consideraciones",
+    "^estimad[oa]s?\\b",
+    "^reciba un cordial"
+  ],
+  "lineas_titulo": 25,
+  "titulo_generico": {
+    "activado": true,
+    "min_caracteres": 12,
+    "max_caracteres": 70,
+    "min_palabras": 3,
+    "max_palabras": 10,
+    "excluir": [
+      "GOBIERNO",
+      "AUT[OÓ]NOMO",
+      "DESCENTRALIZADO",
+      "PARROQUIAL",
+      "ADMINISTRACI",
+      "MUNICIPAL",
+      "ALCALD",
+      "REP[UÚ]BLICA",
+      "ECUADOR",
+      "DIRECCI[OÓ]N\\s*:",
+      "TEL[EÉ]FONO",
+      "E-?MAIL",
+      "\\bRUC\\b",
+      "INGENIER",
+      "ARQUITECT",
+      "SE[ÑN]OR",
+      "PRESENTE",
+      "IMBABURA",
+      "AMBUQU",
+      "IBARRA",
+      "QUIPUX",
+      "P[AÁ]GINA",
+      "CIUDAD"
+    ],
+    "notas": "Si ningun tipo del catalogo coincide, se propone como tipo la primera linea en MAYUSCULAS que parezca un titulo (p.ej. 'PRORROGA DE PLAZO DE LA OBRA'), con confianza baja: el documento va a revision y usted solo confirma o corrige."
+  }
+}

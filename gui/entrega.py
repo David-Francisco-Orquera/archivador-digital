@@ -1,0 +1,261 @@
+"""Pantalla "Carpeta de entrega": arma una carpeta lista para grabar en USB o CD
+con los documentos que pide un indice (.docx/.xlsx), del mas reciente al mas
+antiguo. Solo COPIA archivos; los originales no se tocan (salida/entrega.py)."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import QObject, Qt, QThread, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices
+from PySide6.QtWidgets import (
+    QAbstractItemView, QCheckBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView,
+    QLabel, QLineEdit, QListWidget, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem,
+    QVBoxLayout, QWidget,
+)
+
+from salida.entrega import FISICO, crearEntrega, leerIndice, nombreSugerido
+
+COLOR = {"Copiado": "#2E7D32", "Copiado - revisar": "#EF6C00", "No encontrado": "#C62828",
+         FISICO: "#1565C0"}
+
+
+def _boton(texto: str, principal: bool = False) -> QPushButton:
+    b = QPushButton(texto)
+    b.setMinimumHeight(38)
+    if principal:
+        b.setObjectName("principal")
+    return b
+
+
+class _Trabajo(QObject):
+    avance = Signal(str)
+    terminado = Signal(object)
+    fallo = Signal(str)
+
+    def __init__(self, indice, carpetas, destino, incluir, escaneos):
+        super().__init__()
+        self.args = (indice, carpetas, destino, incluir, escaneos)
+
+    def ejecutar(self):
+        try:
+            indice, carpetas, destino, incluir, escaneos = self.args
+            r = crearEntrega(indice, carpetas, destino, incluir_indice=incluir,
+                             avance=self.avance.emit, incluir_escaneos_fisicos=escaneos)
+            self.terminado.emit(r)
+        except Exception as e:  # se muestra al usuario
+            self.fallo.emit(str(e))
+
+
+class PantallaEntrega(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.hilo: QThread | None = None
+        self.ultimo: dict | None = None
+        v = QVBoxLayout(self)
+        titulo = QLabel("Carpeta de entrega")
+        titulo.setObjectName("titulo")
+        v.addWidget(titulo)
+        ayuda = QLabel("Elija el índice de documentos del convenio y las carpetas donde están los "
+                       "archivos. Se crea una carpeta nueva con COPIAS de esos archivos, del más "
+                       "reciente al más antiguo, lista para grabar en USB o CD. Los originales no "
+                       "se mueven ni se borran.")
+        ayuda.setWordWrap(True)
+        v.addWidget(ayuda)
+
+        g = QGroupBox("Datos")
+        f = QFormLayout(g)
+        fila = QHBoxLayout()
+        self.e_indice = QLineEdit()
+        self.e_indice.setPlaceholderText("índice .docx o .xlsx con una columna ARCHIVO")
+        b = QPushButton("Elegir…")
+        b.clicked.connect(self._elegirIndice)
+        fila.addWidget(self.e_indice, 1)
+        fila.addWidget(b)
+        f.addRow("Índice de documentos:", fila)
+
+        self.l_carpetas = QListWidget()
+        self.l_carpetas.setMaximumHeight(90)
+        self.l_carpetas.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        col = QVBoxLayout()
+        b_add, b_del = QPushButton("Agregar carpeta…"), QPushButton("Quitar")
+        b_add.clicked.connect(self._agregarCarpeta)
+        b_del.clicked.connect(lambda: [self.l_carpetas.takeItem(self.l_carpetas.row(i))
+                                       for i in self.l_carpetas.selectedItems()])
+        col.addWidget(b_add)
+        col.addWidget(b_del)
+        col.addStretch()
+        fila2 = QHBoxLayout()
+        fila2.addWidget(self.l_carpetas, 1)
+        fila2.addLayout(col)
+        f.addRow("Buscar en (con subcarpetas):", fila2)
+
+        fila3 = QHBoxLayout()
+        self.e_destino = QLineEdit()
+        self.e_destino.setPlaceholderText("dónde crear la carpeta de entrega")
+        b3 = QPushButton("Elegir…")
+        b3.clicked.connect(self._elegirDestino)
+        fila3.addWidget(self.e_destino, 1)
+        fila3.addWidget(b3)
+        f.addRow("Crear dentro de:", fila3)
+        self.e_nombre = QLineEdit()
+        f.addRow("Nombre de la carpeta:", self.e_nombre)
+        self.c_indice = QCheckBox("Incluir también el índice dentro de la carpeta de entrega")
+        f.addRow(self.c_indice)
+        self.c_escaneos = QCheckBox("Si un documento FÍSICO ya tiene su escaneo en las carpetas, "
+                                    "copiarlo también")
+        f.addRow(self.c_escaneos)
+        v.addWidget(g)
+
+        fila4 = QHBoxLayout()
+        self.lbl = QLabel("")
+        self.lbl.setWordWrap(True)
+        self.lbl.setObjectName("resumen")
+        fila4.addWidget(self.lbl, 1)
+        self.b_crear = _boton("Crear carpeta de entrega", principal=True)
+        self.b_crear.clicked.connect(self._crear)
+        fila4.addWidget(self.b_crear)
+        v.addLayout(fila4)
+
+        self.tabla = QTableWidget(0, 5)
+        self.tabla.setHorizontalHeaderLabels(["N.º", "Documento", "Estado", "Nombre en la entrega",
+                                              "Observación"])
+        h = self.tabla.horizontalHeader()
+        h.setSectionResizeMode(1, QHeaderView.Stretch)
+        h.setSectionResizeMode(3, QHeaderView.Stretch)
+        h.setSectionResizeMode(4, QHeaderView.Stretch)
+        self.tabla.setColumnWidth(0, 50)
+        self.tabla.setColumnWidth(2, 200)
+        self.tabla.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.tabla.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.tabla.verticalHeader().setVisible(False)
+        v.addWidget(self.tabla, 1)
+
+        fila5 = QHBoxLayout()
+        fila5.addStretch()
+        self.b_carpeta = _boton("Abrir carpeta de entrega")
+        self.b_informe = _boton("Abrir informe")
+        for x in (self.b_carpeta, self.b_informe):
+            x.setEnabled(False)
+            fila5.addWidget(x)
+        self.b_carpeta.clicked.connect(lambda: self.ultimo and self._abrir(self.ultimo["carpeta"]))
+        self.b_informe.clicked.connect(lambda: self.ultimo and self._abrir(self.ultimo["informe"]))
+        v.addLayout(fila5)
+
+    # -------------------------------------------------------------- acciones
+    @staticmethod
+    def _abrir(ruta):
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(ruta)))
+
+    def _carpetas(self) -> list[str]:
+        return [self.l_carpetas.item(i).text() for i in range(self.l_carpetas.count())]
+
+    def _elegirIndice(self):
+        ruta, _ = QFileDialog.getOpenFileName(self, "Elegir índice de documentos",
+                                              self._carpetas()[0] if self._carpetas() else "",
+                                              "Índice (*.docx *.xlsx)")
+        if not ruta:
+            return
+        self.e_indice.setText(ruta)
+        try:
+            entradas, convenio = leerIndice(ruta)
+        except Exception as e:
+            QMessageBox.warning(self, "Índice", f"No se pudo leer el índice:\n{e}")
+            return
+        self.e_nombre.setText(nombreSugerido(convenio))
+        n = sum(len(x.pedidos) for x in entradas)
+        fis = sum(x.soporte == "fisico" for x in entradas)
+        self.lbl.setText(f"Índice leído: {len(entradas)} documento(s), {n} archivo(s)"
+                         + (f", convenio {convenio}" if convenio else "")
+                         + (f". {fis} documento(s) marcados como FÍSICO en la columna ORIGEN." if fis else "."))
+        # sugerencias: buscar en la carpeta del convenio (sobre la del indice)
+        if not self._carpetas():
+            p = Path(ruta).parent
+            if p.parent.name and any(k in p.name.upper() for k in ("INFORME", "CIERRE", "CONTROL")):
+                p = p.parent
+            self.l_carpetas.addItem(str(p))
+        if not self.e_destino.text():  # por defecto, dentro de la carpeta del convenio
+            self.e_destino.setText(self._carpetas()[0])
+
+    def _agregarCarpeta(self):
+        ruta = QFileDialog.getExistingDirectory(self, "Carpeta donde buscar los archivos")
+        if ruta and ruta not in self._carpetas():
+            self.l_carpetas.addItem(str(Path(ruta)))
+            if not self.e_destino.text():
+                self.e_destino.setText(str(Path(ruta)))
+
+    def _elegirDestino(self):
+        ruta = QFileDialog.getExistingDirectory(self, "Dónde crear la carpeta de entrega",
+                                                self.e_destino.text())
+        if ruta:
+            self.e_destino.setText(str(Path(ruta)))
+
+    def _crear(self):
+        indice, carpetas = self.e_indice.text().strip(), self._carpetas()
+        padre, nombre = self.e_destino.text().strip(), self.e_nombre.text().strip()
+        if not indice or not Path(indice).is_file():
+            QMessageBox.information(self, "Falta el índice", "Elija el índice de documentos.")
+            return
+        if not carpetas:
+            QMessageBox.information(self, "Faltan carpetas", "Agregue al menos una carpeta donde buscar.")
+            return
+        if not padre or not nombre:
+            QMessageBox.information(self, "Falta el destino",
+                                    "Indique dónde crear la carpeta y su nombre.")
+            return
+        if any(c in nombre for c in '\\/:*?"<>|'):
+            QMessageBox.information(self, "Nombre", 'El nombre no puede llevar \\ / : * ? " < > |')
+            return
+        self.b_crear.setEnabled(False)
+        self.tabla.setRowCount(0)
+        self.hilo = QThread(self)
+        self.trabajo = _Trabajo(indice, carpetas, str(Path(padre) / nombre),
+                              self.c_indice.isChecked(), self.c_escaneos.isChecked())
+        self.trabajo.moveToThread(self.hilo)
+        self.hilo.started.connect(self.trabajo.ejecutar)
+        self.trabajo.avance.connect(self.lbl.setText)
+        self.trabajo.terminado.connect(self._alTerminar)
+        self.trabajo.fallo.connect(self._alFallar)
+        self.trabajo.terminado.connect(self.hilo.quit)
+        self.trabajo.fallo.connect(self.hilo.quit)
+        self.hilo.finished.connect(self.trabajo.deleteLater)
+        self.hilo.start()
+
+    def _alFallar(self, msg: str):
+        self.b_crear.setEnabled(True)
+        self.lbl.setText("")
+        QMessageBox.critical(self, "No se pudo crear la entrega", msg)
+
+    def _alTerminar(self, r: dict):
+        self.b_crear.setEnabled(True)
+        self.ultimo = r
+        s = r["resumen"]
+        texto = (f"Listo: «{Path(r['carpeta']).name}». Copiados {s['Copiados']}, "
+                 f"para revisar {s['Copiados para revisar']}, no encontrados {s['No encontrados']}"
+                 + (f", físicos sin escanear {s['Físicos (falta escanear)']}"
+                    if s["Físicos (falta escanear)"] else "")
+                 + f" (de {s['Archivos pedidos']} archivos del índice).")
+        if s["No encontrados"] or s["Copiados para revisar"] or s["Físicos (falta escanear)"]:
+            texto += " Vea el informe."
+        self.lbl.setText(texto)
+        orden = {"No encontrado": 0, FISICO: 1, "Copiado - revisar": 2, "Copiado": 3}
+        filas = sorted(r["resultados"], key=lambda x: (orden[x.estado],
+                                                        x.destino.name if x.destino else ""))
+        for x in filas:
+            i = self.tabla.rowCount()
+            self.tabla.insertRow(i)
+            valores = [x.entrada.numero, x.entrada.documento, x.estado,
+                       x.destino.name if x.destino else x.pedido.nombre, x.observacion]
+            for c, val in enumerate(valores):
+                it = QTableWidgetItem(val)
+                it.setToolTip(val if c != 3 or not x.origen else f"Copiado desde: {x.origen}")
+                if c == 2:
+                    it.setForeground(QColor(COLOR[x.estado]))
+                    fnt = it.font()
+                    fnt.setBold(True)
+                    it.setFont(fnt)
+                self.tabla.setItem(i, c, it)
+        self.b_carpeta.setEnabled(True)
+        self.b_informe.setEnabled(True)
+
+    def ocupado(self) -> bool:
+        return self.hilo is not None and self.hilo.isRunning()

@@ -1,0 +1,604 @@
+"""Carpeta de entrega a partir de un indice de documentos (.docx o .xlsx).
+
+Flujo: se lee el indice (tablas con una columna ARCHIVO), se buscan esos
+archivos en una o varias carpetas (con subcarpetas) y se COPIAN a una carpeta
+nueva, ordenados del documento mas reciente al mas antiguo con un prefijo
+numerico ("01_", "02_"...). Los originales nunca se mueven ni se borran.
+Lo que no aparece o queda dudoso va al informe Excel que se guarda AL LADO de
+la carpeta de entrega (no dentro, para que no se grabe en el CD).
+
+Comparacion de nombres tolerante: sin tildes, sin mayusculas y sin importar
+espacios, guiones bajos o parentesis ("Certificaci_n" = "Certificación",
+"_2" = "_(2)"). Si no hay coincidencia se busca el nombre mas parecido y,
+si se copia, queda marcado para revisar.
+"""
+from __future__ import annotations
+
+import difflib
+import hashlib
+import os
+import re
+import shutil
+import unicodedata
+import zipfile
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+EXTENSIONES = ("pdf", "png", "jpg", "jpeg", "tif", "tiff", "doc", "docx", "xls", "xlsx",
+               "ppt", "pptx", "zip", "rar", "txt", "dwg", "kmz", "mp4", "odt", "ods")
+SUFIJO_INFORME = "_INFORME.xlsx"
+SIMILITUD_MINIMA = 0.88
+FISICO = "Físico - falta escanear"
+
+_W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+_RE_EXT = re.compile(r"\.(" + "|".join(EXTENSIONES) + r")$", re.IGNORECASE)
+_RE_FECHA_DMY = re.compile(r"(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})")
+_RE_FECHA_YMD = re.compile(r"^(\d{4})-(\d{2})-(\d{2})")
+_RE_PAGINAS = re.compile(r"(\d+)\s*p[aá]gina", re.IGNORECASE)
+_PALABRAS_NUM = {"dos": 2, "tres": 3, "cuatro": 4, "cinco": 5, "seis": 6}
+_RE_CANTIDAD = re.compile(r"\b(\d+|dos|tres|cuatro|cinco|seis)\s+archivos\b", re.IGNORECASE)
+_RE_CONVENIO = re.compile(r"\b(\d{1,4}-[A-Z]{2,5}(?:-[A-Z]{2,5})?-\d{4})\b")
+
+
+# ====================================================================== datos
+@dataclass
+class Pedido:
+    """Un archivo nombrado en la columna ARCHIVO del indice."""
+    nombre: str
+    nota: str = ""
+    paginas: int | None = None   # "(el de 3 páginas)"
+    cantidad: int = 1            # "(dos archivos)"
+
+
+@dataclass
+class EntradaIndice:
+    numero: str
+    documento: str
+    fecha_texto: str
+    fecha: date | None
+    seccion: str
+    pedidos: list[Pedido] = field(default_factory=list)
+    soporte: str = ""   # "digital", "fisico" o "" (columna ORIGEN del indice)
+
+
+@dataclass
+class Resultado:
+    entrada: EntradaIndice
+    pedido: Pedido
+    estado: str  # "Copiado", "Copiado - revisar", "No encontrado", FISICO
+    origen: Path | None = None
+    destino: Path | None = None
+    observacion: str = ""
+
+
+# ============================================================ utilidades nombre
+def normalizar(texto: str) -> str:
+    """Minusculas, sin tildes; todo lo que no sea letra o numero se vuelve '_'."""
+    t = unicodedata.normalize("NFKD", texto)
+    t = "".join(c for c in t if not unicodedata.combining(c)).lower()
+    return re.sub(r"[^a-z0-9]+", "_", t).strip("_")
+
+
+def _claveArchivo(nombre: str) -> tuple[str, str]:
+    p = Path(nombre)
+    return normalizar(p.stem), p.suffix.lower().lstrip(".")
+
+
+def _patronTolerante(stem_norm: str) -> re.Pattern:
+    """Cada separador del indice acepta '_' o una letra/numero sustituido
+    (p. ej. 'certificaci_n' = 'certificacion')."""
+    partes = [re.escape(p) for p in stem_norm.split("_")]
+    return re.compile("^" + "(?:_|[a-z0-9]|_[a-z0-9]_)".join(partes) + "$")
+
+
+def _fechaDe(texto: str) -> date | None:
+    m = _RE_FECHA_DMY.search(texto or "")
+    if m:
+        try:
+            return date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+        except ValueError:
+            return None
+    return None
+
+
+def _fechaDelNombre(nombre: str) -> date | None:
+    m = _RE_FECHA_YMD.match(nombre)
+    if m:
+        try:
+            return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            return None
+    return None
+
+
+def separarArchivos(celda: str) -> list[Pedido]:
+    """'a.pdf; b.pdf (el de 3 páginas; nota)' -> pedidos con su nota.
+    Los ';' dentro de parentesis no separan."""
+    piezas, actual, nota, nivel = [], [], [], 0
+    for c in celda + ";":
+        if c == "(":
+            nivel += 1
+            if nivel == 1:
+                continue
+        elif c == ")" and nivel:
+            nivel -= 1
+            if nivel == 0:
+                nota.append(" ")
+                continue
+        if c == ";" and nivel == 0:
+            piezas.append(("".join(actual).strip(), " ".join("".join(nota).split())))
+            actual, nota = [], []
+            continue
+        (nota if nivel else actual).append(c)
+    pedidos = []
+    for nombre, nt in piezas:
+        nombre = nombre.strip(" .,")
+        if nombre.lower().endswith(tuple("." + e for e in EXTENSIONES)) is False:
+            # puede venir con texto despues: "image.png capturas" -> buscar la extension
+            m = re.search(r"^(.*?\.(?:" + "|".join(EXTENSIONES) + r"))\b(.*)$", nombre, re.I)
+            if not m:
+                continue
+            nombre, resto = m.group(1).strip(), m.group(2).strip()
+            nt = (resto + " " + nt).strip()
+        p = Pedido(nombre=nombre, nota=nt)
+        m = _RE_PAGINAS.search(nt)
+        if m:
+            p.paginas = int(m.group(1))
+        m = _RE_CANTIDAD.search(nt)
+        if m:
+            v = m.group(1).lower()
+            p.cantidad = int(v) if v.isdigit() else _PALABRAS_NUM[v]
+        pedidos.append(p)
+    return pedidos
+
+
+def _soporte(texto: str) -> str:
+    """Valor de la columna ORIGEN: 'fisico' (solo en papel), 'digital' (incluye
+    'Digital y Físico': hay copia digital, se busca) o '' (sin columna)."""
+    t = normalizar(texto)
+    if any(k in t for k in ("digital", "electronic", "quipux", "escaneado", "sercop")):
+        return "digital"
+    if any(k in t for k in ("fisic", "papel", "impres")):
+        return "fisico"
+    return ""
+
+
+# ============================================================ lectura indice
+def _textoXml(e) -> str:
+    partes = []
+    for n in e.iter():
+        if n.tag == _W + "t":
+            partes.append(n.text or "")
+        elif n.tag in (_W + "tab",):
+            partes.append(" ")
+        elif n.tag in (_W + "br", _W + "p") and partes:
+            partes.append(" ")
+    return " ".join("".join(partes).split())
+
+
+def _filasDocx(ruta: Path) -> list[tuple[str, list[str] | None]]:
+    """Lista ordenada de ('p', texto) y ('fila', [celdas]) del documento."""
+    with zipfile.ZipFile(ruta) as z:
+        raiz = ET.fromstring(z.read("word/document.xml"))
+    cuerpo = raiz.find(_W + "body")
+    salida = []
+    for el in cuerpo:
+        if el.tag == _W + "p":
+            t = _textoXml(el)
+            if t:
+                salida.append(("p", t))
+        elif el.tag == _W + "tbl":
+            for tr in el.iter(_W + "tr"):
+                salida.append(("fila", [_textoXml(tc) for tc in tr.findall(_W + "tc")]))
+            salida.append(("fin_tabla", None))
+    return salida
+
+
+def _filasXlsx(ruta: Path) -> list[tuple[str, list[str] | None]]:
+    from openpyxl import load_workbook
+    wb = load_workbook(ruta, read_only=True, data_only=True)
+    salida = []
+    for ws in wb.worksheets:
+        for fila in ws.iter_rows(values_only=True):
+            celdas = []
+            for v in fila:
+                if isinstance(v, datetime):
+                    v = v.strftime("%d/%m/%Y")
+                celdas.append("" if v is None else " ".join(str(v).split()))
+            if any(celdas):
+                salida.append(("fila", celdas))
+        salida.append(("fin_tabla", None))
+    wb.close()
+    return salida
+
+
+def _columna(cabecera: list[str], *claves: str) -> int | None:
+    norm = [normalizar(c) for c in cabecera]
+    for clave in claves:
+        for i, c in enumerate(norm):
+            if c == clave or c.startswith(clave):
+                return i
+    return None
+
+
+def leerIndice(ruta: str | Path) -> tuple[list[EntradaIndice], str]:
+    """Devuelve (entradas, codigo_de_convenio_detectado)."""
+    ruta = Path(ruta)
+    filas = _filasXlsx(ruta) if ruta.suffix.lower() in (".xlsx", ".xlsm") else _filasDocx(ruta)
+    entradas: list[EntradaIndice] = []
+    seccion = ""
+    cols = None
+    textos = [ruta.stem]
+    for tipo, dato in filas:
+        if tipo == "p":
+            textos.append(dato)
+            if cols is None:
+                seccion = dato
+            continue
+        if tipo == "fin_tabla":
+            cols = None
+            continue
+        textos.append(" ".join(dato))
+        if cols is None:
+            i_arch = _columna(dato, "archivo", "nombre_del_archivo", "archivos")
+            if i_arch is not None:
+                cols = {"archivo": i_arch,
+                        "num": _columna(dato, "n", "no", "nro", "num", "numero", "item"),
+                        "doc": _columna(dato, "documento", "descripcion", "detalle"),
+                        "fecha": _columna(dato, "fecha"),
+                        "origen": _columna(dato, "origen", "soporte", "formato")}
+            elif len(dato) == 1 and dato[0]:
+                seccion = dato[0]
+            continue
+
+        def celda(clave):
+            i = cols.get(clave)
+            return dato[i] if i is not None and i < len(dato) else ""
+
+        pedidos = separarArchivos(celda("archivo"))
+        soporte = _soporte(celda("origen"))
+        if not pedidos and (celda("doc") or celda("archivo")) and (
+                soporte == "fisico" or celda("archivo").strip(" -—–")):
+            # sin nombre de archivo (documento en papel, o una consulta en un portal):
+            # igual sale en el informe
+            pedidos = [Pedido(nombre=celda("archivo").strip(" -—–") or "(sin archivo digital)")]
+        if not pedidos:
+            continue
+        ft = celda("fecha")
+        entradas.append(EntradaIndice(numero=celda("num") or str(len(entradas) + 1),
+                                      documento=celda("doc"), fecha_texto=ft,
+                                      fecha=_fechaDe(ft), seccion=seccion, pedidos=pedidos,
+                                      soporte=soporte))
+    convenio = ""
+    for t in textos:
+        m = _RE_CONVENIO.search(t.upper())
+        if m:
+            convenio = m.group(1)
+            break
+    return entradas, convenio
+
+
+# ============================================================ busqueda
+def _esEntregaPrevia(carpeta: Path) -> bool:
+    return (carpeta.parent / (carpeta.name + SUFIJO_INFORME)).exists()
+
+
+def listarArchivos(carpetas: list[str | Path], excluir: list[Path] = ()) -> list[Path]:
+    excl = {str(Path(e).resolve()).lower() for e in excluir}
+    vistos, salida = set(), []
+    for c in carpetas:
+        c = Path(c)
+        if not c.is_dir():
+            continue
+        for raiz, dirs, archivos in os.walk(c):
+            r = Path(raiz)
+            dirs[:] = [d for d in dirs
+                       if str((r / d).resolve()).lower() not in excl and not _esEntregaPrevia(r / d)
+                       and d not in ("System Volume Information", "$RECYCLE.BIN")]
+            for a in archivos:
+                if a.startswith("~$") or not _RE_EXT.search(a):
+                    continue
+                p = r / a
+                k = str(p.resolve()).lower()
+                if k not in vistos:
+                    vistos.add(k)
+                    salida.append(p)
+    return salida
+
+
+def _huella(p: Path, cache: dict) -> str:
+    if p not in cache:
+        h = hashlib.sha1()
+        with open(p, "rb") as f:
+            for bloque in iter(lambda: f.read(1 << 20), b""):
+                h.update(bloque)
+        cache[p] = h.hexdigest()
+    return cache[p]
+
+
+def _paginas(p: Path, cache: dict) -> int | None:
+    if p not in cache:
+        cache[p] = None
+        if p.suffix.lower() == ".pdf":
+            try:
+                import pymupdf as fitz
+                with fitz.open(p) as d:
+                    cache[p] = d.page_count
+            except Exception:
+                pass
+    return cache[p]
+
+
+class Buscador:
+    def __init__(self, archivos: list[Path]):
+        self.por_ext: dict[str, list[tuple[str, Path]]] = {}
+        for p in archivos:
+            stem, ext = _claveArchivo(p.name)
+            self.por_ext.setdefault(ext, []).append((stem, p))
+        self.orden = {p: i for i, p in enumerate(archivos)}
+        self.huellas: dict = {}
+        self.npags: dict = {}
+
+    def candidatos(self, pedido: Pedido) -> tuple[list[Path], str]:
+        """(rutas distintas en contenido, tipo de coincidencia: exacta|tolerante|parecida|'')"""
+        stem, ext = _claveArchivo(pedido.nombre)
+        lista = self.por_ext.get(ext, [])
+        exactos = [p for s, p in lista if s == stem]
+        tipo = "exacta"
+        if not exactos:
+            pat = _patronTolerante(stem)
+            exactos = [p for s, p in lista if pat.match(s)]
+            tipo = "tolerante"
+        if not exactos:
+            mejor, puntaje = [], 0.0
+            for s, p in lista:
+                r = difflib.SequenceMatcher(None, stem, s).ratio()
+                if r > puntaje + 1e-9:
+                    mejor, puntaje = [p], r
+                elif abs(r - puntaje) < 1e-9:
+                    mejor.append(p)
+            if puntaje >= SIMILITUD_MINIMA:
+                exactos, tipo = mejor, f"parecida ({puntaje:.0%})"
+            else:
+                return [], ""
+        # quitar copias del mismo documento: contenido identico, o mismo nombre y
+        # mismas paginas (el mismo escaneo procesado dos veces). Gana la primera
+        # carpeta elegida.
+        unicos, vistos = [], set()
+        for p in sorted(exactos, key=lambda x: self.orden[x]):
+            h = _huella(p, self.huellas)
+            n = _paginas(p, self.npags)
+            if h in vistos or (n is not None and ("pag", p.name.lower(), n) in vistos):
+                continue
+            vistos.add(h)
+            if n is not None:
+                vistos.add(("pag", p.name.lower(), n))
+            unicos.append(p)
+        return unicos, tipo
+
+
+# ============================================================ entrega
+def _orden(entrada: EntradaIndice) -> date:
+    if entrada.fecha:
+        return entrada.fecha
+    for p in entrada.pedidos:
+        f = _fechaDelNombre(p.nombre)
+        if f:
+            return f
+    return date.min
+
+
+_MESES = ("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic")
+_RE_FECHA_INICIO = re.compile(r"^\d{4}-\d{2}-\d{2}[ _-]*")
+
+
+def fechaLegible(f: date) -> str:
+    return f"{f.day:02d} {_MESES[f.month - 1]} {f.year}"
+
+
+def _fechaDelArchivo(entrada: EntradaIndice, archivo: Path) -> date | None:
+    """Fecha para el nombre: la del indice si da una sola (corrige nombres con fecha
+    equivocada); si da varias, la del archivo cuando coincide con una de ellas."""
+    fechas = []
+    for m in _RE_FECHA_DMY.finditer(entrada.fecha_texto or ""):
+        try:
+            fechas.append(date(int(m.group(3)), int(m.group(2)), int(m.group(1))))
+        except ValueError:
+            pass
+    propia = _fechaDelNombre(archivo.name)
+    if len(fechas) == 1:
+        return fechas[0]
+    if fechas:
+        return propia if propia in fechas else fechas[0]
+    return propia
+
+
+def nombreLegible(prefijo: str, archivo: Path, fecha: date | None) -> str:
+    """'01 - 23 dic 2020 - Acta sin número.pdf': sin la fecha vieja del inicio,
+    sin guiones bajos y con la fecha escrita para leerla de un vistazo."""
+    resto = _RE_FECHA_INICIO.sub("", archivo.stem)
+    resto = " ".join(resto.replace("_", " ").split())
+    resto = re.sub(r"\bSIN N[UÚ]MERO\b", "sin número", resto, flags=re.IGNORECASE)
+    partes = [prefijo] + ([fechaLegible(fecha)] if fecha else []) + ([resto] if resto else [])
+    return " - ".join(partes) + archivo.suffix.lower()
+
+
+def nombreSugerido(convenio: str) -> str:
+    return f"ENTREGA_{convenio or 'CONVENIO'}_{date.today():%Y-%m-%d}"
+
+
+def _destinoLibre(carpeta: Path) -> Path:
+    if not carpeta.exists() and not Path(str(carpeta) + SUFIJO_INFORME).exists():
+        return carpeta
+    i = 2
+    while True:
+        c = carpeta.with_name(f"{carpeta.name}_{i}")
+        if not c.exists() and not Path(str(c) + SUFIJO_INFORME).exists():
+            return c
+        i += 1
+
+
+def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | Path,
+                 incluir_indice: bool = False, avance=None,
+                 incluir_escaneos_fisicos: bool = False) -> dict:
+    """Crea la carpeta de entrega y el informe. `destino` es la carpeta nueva
+    (si ya existe se usa otro nombre con _2, _3...). `avance(texto)` opcional.
+    Los documentos marcados FISICO en el indice no se copian, salvo que
+    `incluir_escaneos_fisicos` sea True y ya exista su escaneo."""
+    avance = avance or (lambda t: None)
+    indice = Path(indice)
+    entradas, convenio = leerIndice(indice)
+    if not entradas:
+        raise ValueError("No se encontró en el índice ninguna tabla con una columna ARCHIVO.")
+    destino = _destinoLibre(Path(destino))
+    avance("Buscando archivos en las carpetas elegidas…")
+    archivos = listarArchivos(carpetas, excluir=[destino])
+    buscador = Buscador(archivos)
+
+    # mas reciente primero; sin fecha al final; empate -> orden del indice
+    orden = sorted(enumerate(entradas), key=lambda t: (-_orden(t[1]).toordinal(), t[0]))
+    ancho = max(2, len(str(len(orden))))
+    destino.mkdir(parents=True)
+    resultados: list[Resultado] = []
+    usados: set[str] = set()
+
+    numero = 0  # solo cuentan los documentos que si se copian (sin huecos)
+    for pos, (_, ent) in enumerate(orden, start=1):
+        avance(f"Documento {pos} de {len(orden)}: {ent.documento[:60]}")
+        escaneado = ent.soporte == "fisico" and incluir_escaneos_fisicos and any(
+            _RE_EXT.search(p.nombre) and buscador.candidatos(p)[0] for p in ent.pedidos)
+        if ent.soporte == "fisico" and not escaneado:  # no se copia: falta escanearlo
+            for ped in ent.pedidos:
+                obs = "El índice dice que es FÍSICO: falta escanearlo para incluirlo en la entrega."
+                cands, _ = buscador.candidatos(ped) if _RE_EXT.search(ped.nombre) else ([], "")
+                if cands:
+                    obs += (f" Ojo: hay un archivo con ese nombre en {cands[0].parent} (no se "
+                            "copió; si ya es el escaneo, cambie el ORIGEN en el índice).")
+                resultados.append(Resultado(ent, ped, FISICO, origen=cands[0] if cands else None,
+                                            observacion=obs))
+            continue
+        copias: list[tuple[Pedido, Path, str, str]] = []  # (pedido, origen, estado, obs)
+        faltan: list[Resultado] = []
+        for ped in ent.pedidos:
+            if not _RE_EXT.search(ped.nombre):
+                faltan.append(Resultado(ent, ped, "No encontrado",
+                                        observacion="El índice no nombra un archivo (p. ej. una "
+                                                    "consulta en un portal): no hay nada que copiar."))
+                continue
+            cands, tipo = buscador.candidatos(ped)
+            obs = []
+            revisar = False
+            if not cands:
+                faltan.append(Resultado(ent, ped, "No encontrado",
+                                        observacion="No hay ningún archivo con ese nombre "
+                                                    "en las carpetas elegidas."))
+                continue
+            if tipo.startswith("parecida"):
+                revisar = True
+                obs.append(f"Nombre no exacto, coincidencia {tipo}: {cands[0].name}")
+            if ped.paginas and len(cands) > 1:
+                con = [c for c in cands if _paginas(c, buscador.npags) == ped.paginas]
+                if con:
+                    obs.append(f"Elegido el de {ped.paginas} páginas entre {len(cands)} versiones.")
+                    cands = con
+                else:
+                    revisar = True
+                    cerca = min(cands, key=lambda c: abs((_paginas(c, buscador.npags) or 0)
+                                                         - ped.paginas))
+                    otras = ", ".join(str(_paginas(c, buscador.npags)) for c in cands if c != cerca)
+                    obs.append(f"El índice dice {ped.paginas} páginas y ninguna versión las tiene: "
+                               f"se copió la más cercana ({_paginas(cerca, buscador.npags)} "
+                               f"páginas); otras versiones: {otras} páginas.")
+                    cands = [cerca]
+            elif ped.paginas and _paginas(cands[0], buscador.npags) not in (None, ped.paginas):
+                revisar = True
+                obs.append(f"El índice dice {ped.paginas} páginas y el archivo tiene "
+                           f"{_paginas(cands[0], buscador.npags)}.")
+            if len(cands) > ped.cantidad:
+                revisar = True
+                obs.append(f"Hay {len(cands)} archivos distintos con ese nombre; se copian todos.")
+            elif len(cands) < ped.cantidad:
+                revisar = True
+                obs.append(f"El índice pide {ped.cantidad} archivos y solo se encontraron "
+                           f"{len(cands)} distintos.")
+            if escaneado:
+                obs.append("Documento FÍSICO según el índice: se copió su escaneo.")
+            for c in cands:
+                copias.append((ped, c, "Copiado - revisar" if revisar else "Copiado", " ".join(obs)))
+
+        if copias:
+            numero += 1
+        prefijo = f"{numero:0{ancho}d}"
+        for k, (ped, origen, estado, obs) in enumerate(copias, start=1):
+            pre = prefijo if len(copias) == 1 else f"{prefijo}-{k}"
+            nombre = nombreLegible(pre, origen, _fechaDelArchivo(ent, origen))
+            extra = 2
+            while nombre.lower() in usados:
+                base = Path(nombre)
+                nombre = f"{base.stem} ({extra}){base.suffix}"
+                extra += 1
+            usados.add(nombre.lower())
+            final = destino / nombre
+            shutil.copy2(origen, final)  # COPIA: el original queda intacto
+            resultados.append(Resultado(ent, ped, estado, origen, final, obs))
+        resultados.extend(faltan)
+
+    if incluir_indice:
+        shutil.copy2(indice, destino / f"{'0' * ancho}_{indice.name}")
+
+    informe = Path(str(destino) + SUFIJO_INFORME)
+    resumen = {
+        "Índice": str(indice), "Convenio": convenio, "Carpeta de entrega": str(destino),
+        "Carpetas revisadas": "; ".join(str(c) for c in carpetas),
+        "Archivos revisados": len(archivos), "Documentos del índice": len(entradas),
+        "Archivos pedidos": sum(len(e.pedidos) for e in entradas),
+        "Copiados": sum(r.estado == "Copiado" for r in resultados),
+        "Copiados para revisar": sum(r.estado == "Copiado - revisar" for r in resultados),
+        "No encontrados": sum(r.estado == "No encontrado" for r in resultados),
+        "Físicos (falta escanear)": sum(r.estado == FISICO for r in resultados),
+        "Fecha": datetime.now().strftime("%Y-%m-%d %H:%M"),
+    }
+    escribirInforme(informe, resultados, resumen)
+    return {"carpeta": destino, "informe": informe, "resultados": resultados,
+            "resumen": resumen, "convenio": convenio}
+
+
+def escribirInforme(ruta: Path, resultados: list[Resultado], resumen: dict) -> None:
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Entrega"
+    cols = [("N.º índice", 9), ("Documento", 50), ("Fecha", 12), ("Archivo del índice", 46),
+            ("Estado", 18), ("Nombre en la entrega", 50), ("Encontrado en", 70),
+            ("Observación", 70)]
+    ws.append([c for c, _ in cols])
+    for i, (_, ancho) in enumerate(cols, start=1):
+        ws.column_dimensions[ws.cell(1, i).column_letter].width = ancho
+        ws.cell(1, i).font = Font(bold=True, color="FFFFFF")
+        ws.cell(1, i).fill = PatternFill("solid", fgColor="305496")
+    colores = {"Copiado": "E2EFDA", "Copiado - revisar": "FFF2CC", "No encontrado": "F8CBAD",
+               FISICO: "DDEBF7"}
+    orden = {"No encontrado": 0, FISICO: 1, "Copiado - revisar": 2, "Copiado": 3}
+    for r in sorted(resultados, key=lambda r: (orden[r.estado], r.destino.name if r.destino else "")):
+        ws.append([r.entrada.numero, r.entrada.documento, r.entrada.fecha_texto, r.pedido.nombre,
+                   r.estado, r.destino.name if r.destino else "",
+                   str(r.origen) if r.origen else "",
+                   " ".join(x for x in (r.observacion, f"Nota del índice: {r.pedido.nota}"
+                                        if r.pedido.nota else "") if x)])
+        fila = ws.max_row
+        ws.cell(fila, 5).fill = PatternFill("solid", fgColor=colores[r.estado])
+        for c in range(1, len(cols) + 1):
+            ws.cell(fila, c).alignment = Alignment(wrap_text=True, vertical="top")
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = ws.dimensions
+    wr = wb.create_sheet("Resumen")
+    for k, v in resumen.items():
+        wr.append([k, v])
+        wr.cell(wr.max_row, 1).font = Font(bold=True)
+    wr.column_dimensions["A"].width = 26
+    wr.column_dimensions["B"].width = 100
+    wb.save(ruta)

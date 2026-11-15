@@ -1,0 +1,10 @@
+{
+  "instrucciones": "Fases 1-5 aprobadas; Fases 6 (revision) y 7 (empaquetado) listas para revision",
+  "uso_dev": "python main.py <archivo.pdf> --segmentar",
+  "pruebas": "python -m pytest pruebas -q",
+  "salida_fase1": "salida\fase1\\ (PDF buscable + JSON de resultados + logs\u0007rchivador.log)",
+  "respaldo": "respaldos6-10-17_antes_revision (codigo antes de la revision)",
+  "pendiente_usuario": "ejemplos reales de numeros, fechas y tipos (seccion 8 del plan)",
+  "proximas_fases": [],
+  "usb": "python empaquetar.py -> copiar dist_usb\\Archivador completa a la USB -> Archivador.exe"
+}

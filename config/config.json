@@ -1,0 +1,40 @@
+{
+  "idioma_ocr": "spa",
+  "dpi_renderizado": 300,
+  "dpi_minimo": 300,
+  "dpi_maximo": 400,
+  "confianza_minima_pagina": 60,
+  "confianza_umbral_reintento": 80,
+  "psm_reintento": [
+    3,
+    6,
+    4
+  ],
+  "preprocesado": {
+    "deskew": true,
+    "rotacion_osd": true,
+    "eliminar_ruido": true,
+    "binarizacion_adaptativa": true,
+    "limite_inclinacion_grados": 10,
+    "verificar_rotacion": true
+  },
+  "texto_digital_valido": {
+    "min_caracteres": 30,
+    "rehacer_ocr_capa_invisible": true
+  },
+  "salida": {
+    "carpeta": "salida",
+    "calidad_jpeg": 80
+  },
+  "log": {
+    "carpeta": "logs",
+    "nivel": "INFO"
+  },
+  "psm_inicial": 3,
+  "notas": {
+    "limite_inclinacion_grados": "inclinacion maxima a corregir (los giros de 90/180/270 los corrige OSD aparte)",
+    "rehacer_ocr_capa_invisible": "si un PDF ya trae una capa OCR invisible (p.ej. Adobe Scan) se vuelve a hacer OCR de mejor calidad",
+    "calidad_jpeg": "calidad de la imagen de las paginas escaneadas en el PDF de salida (60-95)",
+    "verificar_rotacion": "si OSD propone girar la pagina, solo se gira si el OCR de la version girada es claramente mejor (evita poner de cabeza paginas correctas)"
+  }
+}

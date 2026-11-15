@@ -1,0 +1,140 @@
+"""Fase 7: empaqueta el Archivador como carpeta portable para USB.
+
+Uso (en el equipo de desarrollo, con las dependencias instaladas):
+    python empaquetar.py
+
+Resultado: dist_usb/Archivador/  <- copiar ESTA CARPETA COMPLETA a la USB.
+Contiene Archivador.exe (PyInstaller --onedir, sin consola), la carpeta
+_internal (Python y librerias), config/, tesseract_portable/ (solo lo
+necesario para leer en español) y carpetas vacias salida/, logs/, datos/.
+No usa --onefile: ese modo se descomprime en %TEMP% y suele bloquearlo el
+antivirus o las politicas de los equipos institucionales.
+"""
+from __future__ import annotations
+
+import shutil
+import sys
+from pathlib import Path
+
+RAIZ = Path(__file__).resolve().parent
+TRABAJO = RAIZ / "build_usb"
+DESTINO = RAIZ / "dist_usb"
+APP = DESTINO / "Archivador"
+
+# modulos que no usa el programa y solo agrandarian el paquete
+EXCLUIR = ["tkinter", "matplotlib", "pandas", "IPython", "pytest", "PyQt5", "PyQt6",
+           "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.Qt3DCore",
+           "PySide6.QtQuick", "PySide6.QtQml", "PySide6.QtMultimedia", "PySide6.QtCharts",
+           "PySide6.QtDataVisualization", "PySide6.QtNetwork", "PySide6.QtSql",
+           "PySide6.QtPdf", "PySide6.QtSvg", "PySide6.QtOpenGL", "scipy", "pyflakes"]
+
+TESSDATA = ["spa.traineddata", "osd.traineddata", "eng.traineddata", "pdf.ttf"]
+
+LEEME = """ARCHIVADOR DIGITAL PORTABLE
+===========================
+
+COMO USARLO
+1. Copie esta carpeta "Archivador" COMPLETA a la memoria USB (o a cualquier carpeta).
+2. Doble clic en Archivador.exe.
+   No necesita instalar nada, ni Python, ni permisos de administrador, ni internet.
+
+PRIMERA VEZ EN UN EQUIPO NUEVO
+- Doble clic en "Diagnostico.bat": revisa que todo funcione en ese equipo y deja el
+  informe en logs\\diagnostico.txt.
+- Si Windows muestra "Windows protegió su PC": pulse "Más información" y luego
+  "Ejecutar de todas formas" (el programa no esta firmado digitalmente).
+
+DONDE QUEDA CADA COSA (todo dentro de esta carpeta)
+- salida\\<lote>\\documentos\\       PDF buscables con nombre AAAA-MM-DD_Tipo_Numero.pdf
+- salida\\<lote>\\revision_manual\\  documentos con datos dudosos
+- salida\\<lote>\\indice.xlsx        indice en Excel
+- config\\                           configuracion y reglas editables
+- datos\\correcciones.sqlite         correcciones hechas en la pantalla Revision
+- logs\\                             registros
+
+IMPORTANTE
+- Los PDF originales nunca se modifican.
+- No borre ni mueva la carpeta _internal ni tesseract_portable.
+
+PAGINAS REPETIDAS Y ORDEN
+- Las paginas repetidas seguras se quitan solas (hoja "Paginas quitadas" del indice);
+  las dudosas quedan para revision. En la pantalla Revision se pueden mover paginas,
+  quitar o restaurar. Reglas: config\\reglas\\orden_y_repetidas.json
+
+ACTUALIZAR A UNA VERSION NUEVA SIN PERDER LO APRENDIDO
+1. Cierre Archivador.exe.
+2. Copie la carpeta "Archivador" nueva ENCIMA de la que ya tiene y elija
+   "Reemplazar los archivos en el destino".
+   La version nueva no trae datos\\correcciones.sqlite ni
+   config\\reglas\\tipos_aprendidos.json, asi que los suyos se conservan,
+   igual que la carpeta salida\\.
+(Por seguridad, antes puede copiar esos dos archivos a otra carpeta.)
+"""
+
+# datos que aprende cada equipo: nunca se copian al paquete (pisarian los del usuario)
+NO_COPIAR = {"tipos_aprendidos.json"}
+
+
+def main() -> int:
+    import PyInstaller.__main__
+
+    if APP.exists():
+        # si el programa empaquetado esta abierto, Windows bloquea sus archivos:
+        # se avisa ANTES de borrar nada para no dejar la carpeta a medias
+        bloqueado = APP / "logs" / "archivador.log"
+        try:
+            if bloqueado.exists():
+                bloqueado.rename(bloqueado)
+            (APP / "Archivador.exe").rename(APP / "Archivador.exe")
+        except PermissionError:
+            print("ERROR: Archivador.exe esta abierto desde", APP, "- cierrelo y vuelva a intentar.")
+            return 1
+        shutil.rmtree(APP)
+    args = [
+        str(RAIZ / "archivador.pyw"),
+        "--name", "Archivador",
+        "--onedir", "--windowed", "--noconfirm", "--clean",
+        "--distpath", str(DESTINO), "--workpath", str(TRABAJO / "work"),
+        "--specpath", str(TRABAJO),
+        "--paths", str(RAIZ),
+        "--hidden-import", "main",
+    ]
+    for m in EXCLUIR:
+        args += ["--exclude-module", m]
+    print("Ejecutando PyInstaller…")
+    PyInstaller.__main__.run(args)
+
+    # --- archivos editables y Tesseract, al lado del .exe (rutas relativas)
+    (APP / "config" / "reglas").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(RAIZ / "config" / "config.json", APP / "config" / "config.json")
+    for regla in (RAIZ / "config" / "reglas").glob("*.json"):
+        if regla.name not in NO_COPIAR:
+            shutil.copy2(regla, APP / "config" / "reglas" / regla.name)
+    # (la clave de API, si existiera, NO se copia)
+
+    tess_origen = RAIZ / "tesseract_portable"
+    tess_dest = APP / "tesseract_portable"
+    (tess_dest / "tessdata").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(tess_origen / "tesseract.exe", tess_dest / "tesseract.exe")
+    for dll in tess_origen.glob("*.dll"):
+        shutil.copy2(dll, tess_dest / dll.name)
+    for nombre in TESSDATA:
+        shutil.copy2(tess_origen / "tessdata" / nombre, tess_dest / "tessdata" / nombre)
+    for carpeta in ("configs", "tessconfigs"):
+        shutil.copytree(tess_origen / "tessdata" / carpeta, tess_dest / "tessdata" / carpeta,
+                        dirs_exist_ok=True)
+
+    for vacia in ("salida", "logs", "datos"):
+        (APP / vacia).mkdir(exist_ok=True)
+    (APP / "LEEME.txt").write_text(LEEME, encoding="utf-8-sig")
+    (APP / "Diagnostico.bat").write_text(
+        '@echo off\r\ncd /d "%~dp0"\r\nstart "" Archivador.exe --diagnostico\r\n', encoding="ascii")
+
+    total = sum(f.stat().st_size for f in APP.rglob("*") if f.is_file())
+    print(f"\nListo: {APP}\nTamaño total: {total / 1024 / 1024:.0f} MB")
+    print("Copie la carpeta 'Archivador' completa a la USB.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

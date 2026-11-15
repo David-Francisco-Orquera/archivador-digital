@@ -1,0 +1,11 @@
+# Dependencias del entorno de DESARROLLO (Fase 1)
+# El empaquetado portable se hace con PyInstaller en la Fase 7 (requiere PyInstaller).
+PyMuPDF>=1.24.0          # renderizado y generacion de PDFs con capa de texto
+Pillow>=10.0.0           # manejo de imagenes
+opencv-python>=4.8.0     # preprocesado (deskew, denoise, binarizacion adaptativa)
+numpy>=1.26.0            # base de opencv
+pytesseract>=0.3.10      # wrapper de Tesseract OCR (tesseract portable se inclui aparte)
+pandas>=2.0.0            # indice Excel (se usa desde la Fase 4)
+openpyxl>=3.1.0          # motor xlsx de pandas
+pypdf>=4.0.0             # operaciones auxiliares de PDF
+PySide6>=6.6            # interfaz grafica (Fase 5)

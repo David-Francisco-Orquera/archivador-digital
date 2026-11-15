@@ -1,0 +1,47 @@
+# Se sube SOLO el codigo. Todo lo demas queda fuera por defecto.
+/*
+!/.gitignore
+!/.gitattributes
+!/.github/
+!/README.md
+!/requirements.txt
+!/requisitos_armado.txt
+!/*.py
+!/*.pyw
+!/*.bat
+!/config/
+!/extraccion/
+!/gui/
+!/ocr/
+!/pruebas/
+!/segmentacion/
+!/utilidades/
+
+# "salida" tiene codigo (.py) y tambien lotes con documentos reales: solo el codigo
+!/salida/
+/salida/*
+!/salida/*.py
+
+# datos de prueba: solo el PDF ficticio generado por pruebas/crear_pdf_prueba.py
+!/datos_prueba/
+/datos_prueba/*
+!/datos_prueba/oficio_ejemplo_escaneado.pdf
+
+# Tesseract: solo los idiomas (los programas los instala GitHub al armar)
+!/tesseract_portable/
+/tesseract_portable/*
+!/tesseract_portable/tessdata/
+/tesseract_portable/tessdata/*
+!/tesseract_portable/tessdata/spa.traineddata
+!/tesseract_portable/tessdata/osd.traineddata
+!/tesseract_portable/tessdata/eng.traineddata
+!/tesseract_portable/tessdata/pdf.ttf
+!/tesseract_portable/tessdata/configs/
+!/tesseract_portable/tessdata/tessconfigs/
+
+# datos que aprende cada equipo y archivos temporales
+config/reglas/tipos_aprendidos.json
+*.sqlite
+*.log
+__pycache__/
+*.pyc
