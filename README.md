@@ -17,6 +17,7 @@ extrae tipo / número / fecha y genera un PDF buscable por documento con un
 | 6 | Revisión y corrección (unir / dividir / editar) | lista para revisión |
 | 7 | Empaquetado portable con PyInstaller | lista para revisión |
 | 8 | Páginas repetidas y orden automático de páginas | lista para revisión |
+| 9 | Buscar en el índice y Quitar repetidos integrados (pantallas 5 y 6) | lista para revisión |
 
 ## Estructura del proyecto
 ```
@@ -33,6 +34,8 @@ salida/lote.py                 <- lote completo: OCR, separación, un PDF por do
 salida/indice_excel.py         <- indice.xlsx (índice, errores, resumen)
 gui/ventana.py                 <- ventana: Cargar, Progreso, Resultados, Configuración
 gui/trabajador.py              <- procesa el lote en un hilo aparte (no se congela)
+gui/buscador.py                <- pantalla Buscar en el índice (motor: herramientas/buscador_motor.py)
+gui/repetidos.py               <- pantalla Quitar repetidos (motor: herramientas/repetidos_motor.py)
 gui/revision.py                <- pantalla Revisión (vista previa, editar, unir, dividir, mover)
 salida/revision.py             <- operaciones de corrección + registro en SQLite
 utilidades/diagnostico.py      <- comprueba si el equipo puede usar el programa

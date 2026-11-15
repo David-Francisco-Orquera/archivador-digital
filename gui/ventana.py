@@ -1,7 +1,8 @@
 """Ventana principal del Archivador (Fase 5).
 
 Pantallas: (1) Cargar archivos, (2) Progreso, (3) Revision (gui/revision.py),
-(4) Carpeta de entrega (gui/entrega.py), (5) Configuracion. Pensada para personal administrativo: textos en español,
+(4) Carpeta de entrega (gui/entrega.py), (5) Buscar en el indice (gui/buscador.py),
+(6) Quitar repetidos (gui/repetidos.py), (7) Configuracion. Pensada para personal administrativo: textos en español,
 botones grandes y sin terminos tecnicos. El procesamiento corre en un hilo
 aparte (gui/trabajador.py) para que la ventana no se congele.
 """
@@ -14,12 +15,14 @@ from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QListWidget, QMainWindow, QMessageBox, QPlainTextEdit,
-    QProgressBar, QPushButton, QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem,
+    QProgressBar, QPushButton, QScrollArea, QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
 )
 
 from config.cargador import VALORES_DEFECTO, _copiaProfunda, cargarConfig, guardarConfig
+from gui.buscador import PantallaBuscador
 from gui.entrega import PantallaEntrega
+from gui.repetidos import PantallaRepetidos
 from gui.revision import PantallaRevision
 from gui.trabajador import TrabajadorLote
 from salida.lote import listarPdfs
@@ -44,6 +47,16 @@ def _boton(texto: str, principal: bool = False) -> QPushButton:
     return b
 
 
+def _conDesplazamiento(pantalla: QWidget) -> QScrollArea:
+    """Las pantallas con muchos botones no deben agrandar la ventana en laptops pequeñas:
+    si no caben, aparece una barra para desplazarse."""
+    marco = QScrollArea()
+    marco.setWidget(pantalla)
+    marco.setWidgetResizable(True)
+    marco.setFrameShape(QScrollArea.NoFrame)
+    return marco
+
+
 class VentanaPrincipal(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -59,7 +72,7 @@ class VentanaPrincipal(QMainWindow):
         self.menu.setFixedWidth(235)
         self.menu.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         for t in ("1. Cargar archivos", "2. Progreso", "3. Revisión", "4. Carpeta de entrega",
-                  "5. Configuración"):
+                  "5. Buscar en el índice", "6. Quitar repetidos", "7. Configuración"):
             self.menu.addItem(t)
         self.paginas = QStackedWidget()
         self.paginas.addWidget(self._pantallaCargar())
@@ -67,6 +80,10 @@ class VentanaPrincipal(QMainWindow):
         self.paginas.addWidget(self._pantallaResultados())
         self.entrega = PantallaEntrega()
         self.paginas.addWidget(self.entrega)
+        self.buscador = PantallaBuscador()
+        self.paginas.addWidget(_conDesplazamiento(self.buscador))
+        self.repetidos = PantallaRepetidos()
+        self.paginas.addWidget(_conDesplazamiento(self.repetidos))
         self.paginas.addWidget(self._pantallaConfig())
         self.menu.currentRowChanged.connect(self.paginas.setCurrentIndex)
         self.menu.setCurrentRow(0)
@@ -457,6 +474,13 @@ class VentanaPrincipal(QMainWindow):
 
     # ================================================================ cierre
     def closeEvent(self, e):
+        if self.repetidos.ocupado():
+            QMessageBox.information(self, "Quitar repetidos trabajando",
+                                    "Espere a que termine (o pulse Detener en la pantalla 6).")
+            e.ignore()
+            return
+        self.buscador.guardarPreferencias()
+        self.repetidos.guardarPreferencias()
         if self.entrega.ocupado():
             QMessageBox.information(self, "Copiando archivos",
                                     "Espere a que termine de crearse la carpeta de entrega.")

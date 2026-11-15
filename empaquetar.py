@@ -61,6 +61,13 @@ PAGINAS REPETIDAS Y ORDEN
   las dudosas quedan para revision. En la pantalla Revision se pueden mover paginas,
   quitar o restaurar. Reglas: config\\reglas\\orden_y_repetidas.json
 
+BUSCAR EN EL INDICE Y QUITAR REPETIDOS (pantallas 5 y 6)
+- 5. Buscar en el indice: elige el indice y las carpetas; dice donde esta cada documento,
+  lo abre, lo imprime o junta varios en un solo PDF (queda en salida\\Para imprimir).
+- 6. Quitar repetidos: busca archivos iguales en las carpetas elegidas; los repetidos van a
+  una carpeta de cuarentena "_REPETIDOS_cuarentena" y se pueden devolver con un clic.
+- Sus preferencias se guardan en datos\\ (no se pierden al actualizar).
+
 ACTUALIZAR A UNA VERSION NUEVA SIN PERDER LO APRENDIDO
 1. Cierre Archivador.exe.
 2. Copie la carpeta "Archivador" nueva ENCIMA de la que ya tiene y elija
