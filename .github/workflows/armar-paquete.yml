@@ -43,7 +43,20 @@ jobs:
         run: |
           Invoke-WebRequest $env:TESSERACT_URL -OutFile tesseract-setup.exe
           # los idiomas (spa, osd, eng) ya vienen en el repositorio; el instalador pone el programa y sus DLL
-          Start-Process -Wait -FilePath .\tesseract-setup.exe -ArgumentList "/S", "/D=$env:GITHUB_WORKSPACE\tesseract_portable"
+          $dest = "$env:GITHUB_WORKSPACE\tesseract_portable"
+          $p = Start-Process -FilePath .\tesseract-setup.exe -ArgumentList "/S", "/D=$dest" -Wait -PassThru
+          "codigo del instalador: $($p.ExitCode)"
+          for ($i = 0; $i -lt 36 -and -not (Test-Path "$dest\tesseract.exe"); $i++) { Start-Sleep 5 }
+          if (-not (Test-Path "$dest\tesseract.exe")) {
+            foreach ($c in "$env:ProgramFiles\Tesseract-OCR", "${env:ProgramFiles(x86)}\Tesseract-OCR") {
+              if (Test-Path "$c\tesseract.exe") { "copiando desde $c"; Copy-Item "$c\*" $dest -Recurse -Force }
+            }
+          }
+          if (-not (Test-Path "$dest\tesseract.exe")) {
+            "el instalador no dejo archivos: se extrae con 7-Zip"
+            7z x tesseract-setup.exe "-o$dest" -y -x!`$PLUGINSDIR | Out-Null
+          }
+          Get-ChildItem $dest | Select-Object -First 15 Name
           git checkout -- tesseract_portable/tessdata
           & .\tesseract_portable\tesseract.exe --version
           & .\tesseract_portable\tesseract.exe --list-langs
