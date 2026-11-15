@@ -39,6 +39,15 @@ def app():
     return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
 
+def _cerrar(app, w):
+    """Destruye la pantalla mientras QApplication existe (evita fallos al salir de Python)."""
+    from PySide6.QtCore import QCoreApplication, QEvent
+    w.close()
+    w.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    app.processEvents()
+
+
 def _esperar(app, condicion, segundos=60):
     fin = time.time() + segundos
     while time.time() < fin:
@@ -86,6 +95,7 @@ def test_pantalla_buscador_busca_en_segundo_plano(app, tmp_path):
     p.guardarPreferencias()
     from gui.herramientas_comun import ruta_datos
     assert os.path.exists(ruta_datos("buscador_indice.json"))
+    _cerrar(app, p)
 
 
 # ------------------------------------------------------------------ repetidos
@@ -137,6 +147,7 @@ def test_pantalla_repetidos_muestra_grupos(app, tmp_path):
     assert grupo.childCount() == 2
     assert sorted(grupo.child(i).text(1) for i in range(2)) == ["SE CONSERVA", "se quita"]
     assert "Se quitarían 1" in p.lbl_resumen.text()
+    _cerrar(app, p)
 
 
 def test_ventana_tiene_las_siete_pantallas(app, tmp_path, monkeypatch):
@@ -147,4 +158,4 @@ def test_ventana_tiene_las_siete_pantallas(app, tmp_path, monkeypatch):
     textos = [v.menu.item(i).text() for i in range(v.menu.count())]
     assert textos[4:] == ["5. Buscar en el índice", "6. Quitar repetidos", "7. Configuración"]
     assert v.paginas.count() == 7
-    v.close()
+    _cerrar(app, v)

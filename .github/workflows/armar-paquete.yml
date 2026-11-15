@@ -64,7 +64,11 @@ jobs:
           & .\tesseract_portable\tesseract.exe --list-langs
 
       - name: Pruebas
-        run: python -m pytest pruebas -q
+        shell: pwsh
+        run: |
+          python -X faulthandler -m pytest pruebas -q -p no:cacheprovider
+          "codigo de salida de las pruebas: $LASTEXITCODE"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Armar paquete
         run: python empaquetar.py
