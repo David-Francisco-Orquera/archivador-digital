@@ -120,3 +120,20 @@ def test_csv_pegado_en_una_columna(nueva_base, tmp_path):
     assert b.persona_por_cedula("1001532355")["nombres"] == "Cecilia Moreta"
     pend = [b.fila(i) for i in b.filas_para_revisar()]
     assert pend[0]["observacion"].startswith("parte9.pdf hoja 2 renglón 6 · Cedula dudosa; sin correo")
+
+
+def test_tablas_por_parroquia_en_una_hoja(nueva_base, tmp_path):
+    """Matriz con una tabla por parroquia (títulos repetidos) y columna REPRESENTANTE."""
+    b = nueva_base("David")
+    wb = Workbook()
+    ws = wb.active
+    tit = ["NRO.", "PARROQUIA", "CALLE", "REPRESENTANTE", "CEDULA", "NRO. CELULAR"]
+    for f in [["PARROQUIA SAGRARIO"], tit, [1, "SAGRARIO", "CALLE A", "ANA PEREZ", 1001532355, 991234567],
+              [None], ["PARROQUIA CARANQUI"], tit, [1, "CARANQUI", "CALLE B", "LUIS MORA", 100153235, None]]:
+        ws.append(f)
+    ruta = tmp_path / "matriz.xlsx"
+    wb.save(ruta)
+    r = importar_excel.importar_excel(b, ruta)
+    assert r["revisadas"] == 1 and r["pendientes"] == 1, r
+    p = b.persona_por_cedula("1001532355")
+    assert p["nombres"] == "Ana Perez" and p["celular"] == "0991234567" and p["parroquia"] == "El Sagrario"
