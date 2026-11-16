@@ -37,13 +37,17 @@ PATRONES = [
     ("fecha", ["FECHA"]),
     ("tema", ["TEMA", "EVENTO", "ACTIVIDAD", "REUNION"]),
     ("observacion", ["OBSERVACION", "OBSERVACIONES", "NOTA", "NOTAS"]),
-    ("revisar", ["REVISAR", "POR REVISAR", "VERIFICAR"]),
+    ("archivo", ["ARCHIVO", "NOMBRE DE ARCHIVO", "PDF"]),
+    ("pagina", ["PAGINA PDF", "PAGINA", "PAG"]),
+    ("renglon", ["FILA", "RENGLON", "LINEA"]),
+    ("revisar", ["REVISAR", "POR REVISAR", "VERIFICAR", "ESTADO"]),
 ]
 NOMBRES_CAMPO = {"cedula": "Cédula", "nombres": "Nombres", "apellidos": "Apellidos", "celular": "Celular",
                  "correo": "Correo", "barrio": "Barrio", "direccion": "Dirección", "parroquia": "Parroquia",
                  "sexo": "Sexo", "etnia": "Grupo étnico", "prioritario": "Grupo prioritario", "fecha": "Fecha",
                  "tema": "Tema", "observacion": "Observación", "celular_correo": "Celular y correo",
-                 "barrio_direccion": "Barrio y dirección", "revisar": "Revisar"}
+                 "barrio_direccion": "Barrio y dirección", "revisar": "Revisar",
+                 "archivo": "Archivo", "pagina": "Página", "renglon": "Renglón"}
 
 
 def _campo_de_titulo(titulo: str, usados: set) -> str:
@@ -111,6 +115,23 @@ def _sexo(v) -> str:
     return _texto(v)
 
 
+def _partir_texto_pegado(filas: list[list]) -> list[list]:
+    """Si la hoja tiene todo en una sola columna con separadores (un CSV pegado en Excel),
+    la parte en columnas. Lo que sobre al final se junta en la última columna (observación)."""
+    llenas = [[c for c in f if c not in (None, "")] for f in filas]
+    llenas = [f for f in llenas if f]
+    if not llenas or any(len(f) > 1 for f in llenas[:20]):
+        return filas
+    textos = [str(f[0]) for f in llenas]
+    sep = max(";\t|,", key=lambda c: textos[0].count(c))
+    if textos[0].count(sep) < 2:
+        return filas
+    renglones = list(csv.reader(textos, delimiter=sep))
+    n = len(renglones[0])
+    return [r[:n - 1] + ["; ".join(x.strip() for x in r[n - 1:] if x.strip())] if len(r) > n else r
+            for r in renglones]
+
+
 def leer_tabla(ruta: Path) -> list[tuple[str, list[list]]]:
     """[(nombre de hoja, renglones)] de un .xlsx/.xlsm o .csv."""
     ruta = Path(ruta)
@@ -129,7 +150,8 @@ def leer_tabla(ruta: Path) -> list[tuple[str, list[list]]]:
     from openpyxl import load_workbook
     wb = load_workbook(ruta, read_only=True, data_only=True)
     try:
-        return [(ws.title, [list(r) for r in ws.iter_rows(values_only=True)]) for ws in wb.worksheets]
+        return [(ws.title, _partir_texto_pegado([list(r) for r in ws.iter_rows(values_only=True)]))
+                for ws in wb.worksheets]
     finally:
         wb.close()
 
@@ -192,6 +214,11 @@ def importar_excel(base: Base, ruta: Path) -> dict:
                 extra = " ".join(x for x in (_fecha(v.get("fecha")), _texto(v.get("tema"))) if x)
                 if extra:
                     d["observacion"] = (d["observacion"] + " · " if d["observacion"] else "") + extra
+            donde = " ".join(x for x in (_texto(v.get("archivo")),
+                                         f"hoja {_texto(v.get('pagina'))}" if _texto(v.get("pagina")) else "",
+                                         f"renglón {_texto(v.get('renglon'))}" if _texto(v.get("renglon")) else "") if x)
+            if donde:
+                d["observacion"] = donde + (" · " + d["observacion"] if d["observacion"] else "")
             marcada = clave(_texto(v.get("revisar"))) in ("SI", "S", "X", "REVISAR", "TRUE", "VERDADERO", "1")
             completa = (cedula_valida(d["cedula"]) and d["nombres"] and not problema_celular(d["celular"])
                         and not marcada)

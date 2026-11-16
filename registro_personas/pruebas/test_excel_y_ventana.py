@@ -102,3 +102,21 @@ def test_excel_columna_revisar_y_barrios(nueva_base, tmp_path):
     assert pend["Segundo Narváez"]["barrio"] == "01 DE ENERO" if "Segundo Narváez" in pend else \
         pend["Segundo Narvaez"]["barrio"] == "01 DE ENERO"
     assert pend["Marco Morocho"]["cedula"] == "100125119" and pend["Marco Morocho"]["barrio"] == "CONRRAQUI"
+
+
+def test_csv_pegado_en_una_columna(nueva_base, tmp_path):
+    """Un CSV con ';' pegado en la columna A de un Excel también se reconoce."""
+    b = nueva_base("David")
+    wb = Workbook()
+    ws = wb.active
+    for t in ["cedula;nombres;celular;barrio;parroquia;archivo;pagina;fila;estado;observacion",
+              "1001532355;CECILIA MORETA;0991234567;MIRAVALLE;ALPACHACA;parte9.pdf;2;5;OK;",
+              "1001532356;ROSA BOLANOS;0991234567;MIRAVALLE;ALPACHACA;parte9.pdf;2;6;REVISAR;Cedula dudosa; sin correo"]:
+        ws.append([t])
+    ruta = tmp_path / "pegado.xlsx"
+    wb.save(ruta)
+    r = importar_excel.importar_excel(b, ruta)
+    assert r["revisadas"] == 1 and r["pendientes"] == 1, r
+    assert b.persona_por_cedula("1001532355")["nombres"] == "Cecilia Moreta"
+    pend = [b.fila(i) for i in b.filas_para_revisar()]
+    assert pend[0]["observacion"].startswith("parte9.pdf hoja 2 renglón 6 · Cedula dudosa; sin correo")
