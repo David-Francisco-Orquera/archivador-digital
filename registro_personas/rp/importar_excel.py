@@ -24,13 +24,14 @@ PATRONES = [
     ("barrio_direccion", ["BARRIO O COMUNIDAD Y DIRECCION", "BARRIO Y DIRECCION", "COMUNIDAD Y DIRECCION"]),
     ("nombres", ["NOMBRES Y APELLIDOS", "APELLIDOS Y NOMBRES", "NOMBRE COMPLETO", "NOMBRES COMPLETOS"]),
     ("apellidos", ["APELLIDOS", "APELLIDO"]),
-    ("nombres", ["NOMBRES", "NOMBRE"]),
+    ("nombres", ["NOMBRES", "NOMBRE", "REPRESENTANTE", "PARTICIPANTE", "ASISTENTE", "BENEFICIARIO", "PRESIDENTE",
+                 "RESPONSABLE", "SOCIO", "FRENTISTA", "PERSONA"]),
     ("cedula", ["CEDULA", "N CEDULA", "IDENTIFICACION", "C I", "CI", "DOCUMENTO", "DNI"]),
     ("celular", ["CELULAR", "TELEFONO", "TELF", "TLF", "MOVIL", "WHATSAPP", "CEL"]),
     ("correo", ["CORREO", "EMAIL", "E MAIL", "MAIL"]),
     ("parroquia", ["PARROQUIA"]),
     ("barrio", ["BARRIO", "COMUNIDAD", "SECTOR", "URBANIZACION"]),
-    ("direccion", ["DIRECCION", "DOMICILIO"]),
+    ("direccion", ["DIRECCION", "DOMICILIO", "CALLE", "UBICACION"]),
     ("sexo", ["SEXO", "GENERO"]),
     ("etnia", ["ETNIA", "AUTOIDENTIFICACION", "GRUPO ETNICO"]),
     ("prioritario", ["GRUPO PRIORITARIO", "GRUPOS DE ATENCION", "ATENCION PRIORITARIA", "DISCAPACIDAD"]),
@@ -182,6 +183,8 @@ def importar_excel(base: Base, ruta: Path) -> dict:
             v = {c: fila[j] if j < len(fila) else None for j, c in mapa.items()}
             if not any(_texto(x) for x in v.values()):
                 continue
+            if sum(1 for x in fila if _campo_de_titulo(_texto(x), set())) >= max(2, len(mapa) // 2):
+                continue  # títulos repetidos más abajo (una tabla por parroquia en la misma hoja)
             d = {k: "" for k in ("cedula", "nombres", "celular", "correo", "barrio", "direccion", "parroquia",
                                  "sexo", "etnia", "prioritario", "observacion")}
             d["cedula"] = _cedula(v.get("cedula"))
