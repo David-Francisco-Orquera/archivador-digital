@@ -137,16 +137,21 @@ def cargar_barrios_lista(ruta) -> list[str]:
         return []
 
 
+def _sin_ceros(k: str) -> str:
+    return re.sub(r"\b0+(\d)", r"\1", k)
+
+
 def separar_barrio(texto: str, barrios: list[str]) -> tuple[str, str]:
     """'Miravalle la troncal y el carmen' -> ('MIRAVALLE', 'la troncal y el carmen').
-    Devuelve ('', texto) si no reconoce ningún barrio."""
-    k = clave(texto)
+    'Barrio 1 de Enero' -> ('01 DE ENERO', ''). Devuelve ('', texto) si no reconoce ningún barrio."""
+    k = _sin_ceros(clave(re.sub(r"(?i)^\s*barrio\s+", "", texto or "")))
+    texto = re.sub(r"(?i)^\s*barrio\s+", "", texto or "")
     if not k:
         return "", ""
     mejor, largo = "", 0
     for b in barrios:
-        kb = clave(b)
-        if kb and (k == kb or k.startswith(kb + " ") or f" {kb} " in f" {k} ") and len(kb) > largo:
+        kb = _sin_ceros(clave(b))
+        if kb and (k == kb or k.startswith(kb + " ")) and len(kb) > largo:
             mejor, largo = b, len(kb)
     if not mejor:
         # escrito con faltas: compara la primera(s) palabra(s)
@@ -155,9 +160,10 @@ def separar_barrio(texto: str, barrios: list[str]) -> tuple[str, str]:
             trozo = " ".join(palabras[:n])
             if not trozo:
                 continue
-            cerca = difflib.get_close_matches(trozo, [clave(b) for b in barrios], n=1, cutoff=0.8)
-            if cerca:
-                mejor = next(b for b in barrios if clave(b) == cerca[0])
+            claves = {_sin_ceros(clave(b)): b for b in barrios}
+            cerca = difflib.get_close_matches(trozo, list(claves), n=1, cutoff=0.85 if n == 1 else 0.8)
+            if cerca and len(cerca[0].split()) == n:
+                mejor = claves[cerca[0]]
                 largo = len(trozo)
                 break
     if not mejor:
