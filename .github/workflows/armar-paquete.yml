@@ -6,6 +6,10 @@ name: Armar paquete portable
 on:
   push:
     branches: [main]
+    # el Registro de Personas tiene su propio armado (armar-registro.yml)
+    paths-ignore:
+      - "registro_personas/**"
+      - ".github/workflows/armar-registro.yml"
   workflow_dispatch:
 
 permissions:

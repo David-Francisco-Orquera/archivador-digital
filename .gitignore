@@ -46,3 +46,14 @@ config/reglas/tipos_aprendidos.json
 *.log
 __pycache__/
 *.pyc
+
+# Programa aparte "Registro de Personas": solo el codigo (nunca datos de personas)
+!/registro_personas/
+/registro_personas/datos/
+/registro_personas/logs/
+/registro_personas/build*/
+/registro_personas/dist*/
+/registro_personas/tesseract_portable/
+*.sqlite
+*.rpaq
+__pycache__/
