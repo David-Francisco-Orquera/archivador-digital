@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Generador de convenios</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="barra">
+  <div class="marca">Generador de convenios <span id="version" class="tenue"></span></div>
+  <div class="acciones">
+    <label class="boton">Cargar DTC, informes o matriz
+      <input id="archivos" type="file" multiple accept=".docx,.xlsx" hidden>
+    </label>
+    <button id="btnConfig" class="boton claro">Configuración</button>
+  </div>
+</header>
+
+<div class="cuerpo">
+  <aside class="lote">
+    <h2>DTC por hacer</h2>
+    <div id="estadoMatriz" class="matriz"></div>
+    <ul id="listaLote"></ul>
+    <p class="ayuda">Arrastre aquí (o con el botón de arriba) los DTC, los informes de viabilidad y la
+      MATRIZ DE ACTAS COMPROMISO. Todo se queda en esta computadora.</p>
+  </aside>
+
+  <main id="trabajo" class="trabajo vacio">
+    <div id="bienvenida" class="bienvenida">
+      <h1>Elija un DTC de la lista</h1>
+      <p>A la izquierda verá el DTC tal como vino y a la derecha el convenio que se va a generar.
+        Todo lo de la derecha se puede corregir.</p>
+      <ul class="leyenda">
+        <li><span class="muestra m-auto"></span> tomado del DTC o de la matriz</li>
+        <li><span class="muestra m-editado"></span> corregido por usted</li>
+        <li><span class="muestra m-amarillo"></span> mírelo con atención</li>
+        <li><span class="muestra m-rojo"></span> falta o no cuadra: hay que resolverlo</li>
+      </ul>
+    </div>
+    <section id="panelDtc" class="panel dtc" hidden>
+      <div class="panel-tit">DTC <span id="nombreDtc" class="tenue"></span></div>
+      <div id="dtc" class="hoja dtc-hoja"></div>
+    </section>
+    <div id="separador" class="separador" hidden></div>
+    <section id="panelConv" class="panel conv" hidden>
+      <div class="panel-tit">Convenio (editable)
+        <span class="leyenda-mini"><i class="m-auto"></i>del DTC <i class="m-editado"></i>corregido
+          <i class="m-amarillo"></i>mirar <i class="m-rojo"></i>resolver</span>
+      </div>
+      <div id="conv" class="hoja conv-hoja"></div>
+    </section>
+  </main>
+
+  <aside id="revision" class="revision" hidden>
+    <h2>Revisión</h2>
+    <div id="cuenta" class="cuenta"></div>
+    <ol id="observaciones" class="observaciones"></ol>
+    <div class="cierre">
+      <label class="check"><input type="checkbox" id="leiTodo"> Leí el convenio completo y lo comparé con el DTC.</label>
+      <label class="campo-chico">Su nombre (quién revisó)
+        <input id="revisor" autocomplete="name">
+      </label>
+      <button id="btnGenerar" class="boton grande" disabled>Generar convenio</button>
+      <p id="motivo" class="motivo"></p>
+    </div>
+  </aside>
+</div>
+
+<div id="velo" class="velo" hidden><div class="caja" id="caja"></div></div>
+<div id="aviso" class="aviso" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>

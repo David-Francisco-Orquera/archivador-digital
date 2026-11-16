@@ -1,0 +1,452 @@
+"""Servidor local (solo 127.0.0.1) que atiende la página de revisión. No usa internet.
+
+La página (web/index.html) se abre en Edge en modo aplicación. Cuando la página se cierra deja de
+mandar "latidos" y el programa se apaga solo.
+"""
+from __future__ import annotations
+
+import copy
+import csv
+import json
+import logging
+import mimetypes
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import traceback
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlparse
+
+from . import VERSION, configuracion, licencia
+from .generador import (comparecencia, contraparte_convenio, generar, objeto_convenio, parrafo_beneficiarios,
+                        parrafo_gad, parrafo_valor, titulo)
+from .informe import leer_informe
+from .letras import a_decimal
+from .matriz import leer_matriz, puntaje
+from .preparar import preparar, resumen_montos, revisar_todo
+from .rutas import carpeta_datos, carpeta_salida, recurso
+from .texto import clave
+from .vista_dtc import dtc_a_html
+
+log = logging.getLogger("convenios")
+EXT_OK = (".docx", ".xlsx")
+
+
+# ------------------------------------------------------------------ estado en disco
+def carpeta_lote() -> Path:
+    d = carpeta_datos() / "lote"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def carpeta_borradores() -> Path:
+    d = carpeta_datos() / "borradores"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def ruta_matriz() -> Path:
+    return carpeta_datos() / "matriz.xlsx"
+
+
+def _nombre_seguro(nombre: str) -> str:
+    nombre = Path(nombre.replace("\\", "/")).name
+    return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", nombre).strip() or "archivo"
+
+
+def es_informe(nombre: str) -> bool:
+    return "INFORME" in clave(nombre) or "VIABILIDAD" in clave(nombre)
+
+
+def es_matriz(nombre: str) -> bool:
+    return nombre.lower().endswith(".xlsx")
+
+
+class Estado:
+    """Lo que el servidor recuerda mientras está abierto (cachés)."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.matriz: list[dict] | None = None
+        self.informes: dict[str, dict] = {}
+        self.html_dtc: dict[str, str] = {}
+        self.vias: dict[str, str] = {}
+        self.ultimo_latido = time.time()
+        self.cargar_matriz()
+
+    def cargar_matriz(self):
+        try:
+            self.matriz = leer_matriz(ruta_matriz()) if ruta_matriz().exists() else None
+        except Exception:  # noqa: BLE001
+            log.exception("no se pudo leer la matriz")
+            self.matriz = None
+
+    def informe(self, nombre: str) -> dict:
+        if nombre not in self.informes:
+            self.informes[nombre] = leer_informe(carpeta_lote() / nombre)
+        return self.informes[nombre]
+
+    def via(self, nombre: str) -> str:
+        if nombre not in self.vias:
+            from .lector_dtc import leer_dtc
+            try:
+                self.vias[nombre] = leer_dtc(carpeta_lote() / nombre)["via"]
+            except Exception:  # noqa: BLE001
+                self.vias[nombre] = ""
+        return self.vias[nombre]
+
+
+ESTADO: Estado | None = None
+
+
+def _borrador(nombre: str) -> Path:
+    return carpeta_borradores() / (nombre + ".json")
+
+
+def informe_sugerido(nombre_dtc: str) -> tuple[str, float]:
+    """El informe de viabilidad cuyo OBJETO se parece más a la vía del DTC."""
+    via = ESTADO.via(nombre_dtc)
+    mejor, puntos = "", 0.0
+    for f in carpeta_lote().iterdir():
+        if f.suffix.lower() == ".docx" and es_informe(f.name):
+            try:
+                objeto = ESTADO.informe(f.name)["objeto"]
+            except Exception:  # noqa: BLE001
+                continue
+            objeto = re.sub(r"^ADOQUINADO\s+(DE\s+LA|DEL)\s+", "", objeto, flags=re.I)
+            objeto = re.split(r",\s*PARROQUIA", objeto, flags=re.I)[0]
+            p = min(puntaje(via, objeto), puntaje(objeto, via))
+            if p > puntos:
+                mejor, puntos = f.name, p
+    return (mejor, puntos) if puntos >= 0.75 else ("", puntos)
+
+
+def lista_lote() -> dict:
+    dtcs, informes = [], []
+    generados = _generados()
+    for f in sorted(carpeta_lote().iterdir(), key=lambda x: x.name.lower()):
+        if f.suffix.lower() != ".docx":
+            continue
+        if es_informe(f.name):
+            informes.append(f.name)
+            continue
+        b = _borrador(f.name)
+        estado = "nuevo"
+        if f.name in generados:
+            estado = "generado"
+        elif b.exists():
+            estado = "en revisión"
+        dtcs.append({"archivo": f.name, "estado": estado, "generado": generados.get(f.name, "")})
+    return {"dtcs": dtcs, "informes": informes,
+            "matriz": {"cargada": ESTADO.matriz is not None, "filas": len(ESTADO.matriz or [])}}
+
+
+def _registro() -> Path:
+    return carpeta_datos() / "registro_revisiones.csv"
+
+
+def _generados() -> dict:
+    r = {}
+    if _registro().exists():
+        with _registro().open(encoding="utf-8-sig", newline="") as f:
+            for fila in csv.DictReader(f, delimiter=";"):
+                r[fila.get("dtc", "")] = fila.get("convenio", "")
+    return r
+
+
+# ------------------------------------------------------------------ armado de la respuesta
+def textos(d: dict, cfg: dict) -> dict:
+    """Los párrafos que salen calculados (para mostrarlos tal como quedarán)."""
+    t = {}
+    for nombre, fn in (("titulo", lambda: titulo(d)),
+                       ("comparecencia", lambda: "".join(s for s, _ in comparecencia(d, cfg))),
+                       ("objeto", lambda: objeto_convenio(d["objeto"])),
+                       ("contraparte", lambda: contraparte_convenio(d["contraparte"]))):
+        try:
+            t[nombre] = fn()
+        except Exception as e:  # noqa: BLE001
+            t[nombre] = f"(no se puede armar todavía: {e})"
+    try:
+        m = resumen_montos(d)
+        g = sum((a_decimal(r["p_total"]) for r in d["gad"]["rubros"]), a_decimal(0))
+        b = sum((a_decimal(r["p_total"]) for r in d["beneficiarios"]["rubros"]), a_decimal(0))
+        t.update(gad=parrafo_gad(g), beneficiarios=parrafo_beneficiarios(b), valor=parrafo_valor(g + b), montos=m)
+    except Exception as e:  # noqa: BLE001
+        t.update(gad="", beneficiarios="", valor=f"(hay un valor que no es número: {e})", montos={})
+    return t
+
+
+def responder_datos(d: dict, cfg: dict) -> dict:
+    d["observaciones"] = revisar_todo(d)
+    return {"datos": d, "textos": textos(d, cfg)}
+
+
+def abrir(nombre: str, rehacer: bool = False) -> dict:
+    ruta = carpeta_lote() / _nombre_seguro(nombre)
+    if not ruta.exists():
+        raise FileNotFoundError(f"No encuentro {nombre} en el lote. Vuelva a cargarlo.")
+    cfg = configuracion.cargar()
+    b = _borrador(ruta.name)
+    if b.exists() and not rehacer:
+        d = json.loads(b.read_text(encoding="utf-8"))
+    else:
+        informe, _ = informe_sugerido(ruta.name)
+        d = preparar(ruta, ESTADO.matriz, carpeta_lote() / informe if informe else None, cfg)
+        d["archivo_informe"] = informe
+        d["_original"] = copy.deepcopy({k: v for k, v in d.items() if k not in ("observaciones",)})
+        b.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    if ruta.name not in ESTADO.html_dtc:
+        ESTADO.html_dtc[ruta.name] = dtc_a_html(ruta)
+    r = responder_datos(d, cfg)
+    r["dtc_html"] = ESTADO.html_dtc[ruta.name]
+    r["informes"] = lista_lote()["informes"]
+    return r
+
+
+def cambiar_informe(d: dict, informe: str) -> dict:
+    d["archivo_informe"] = informe
+    if informe:
+        inf = ESTADO.informe(_nombre_seguro(informe))
+        if inf.get("objetivo_general"):
+            d["objetivo_general"] = inf["objetivo_general"]
+    return d
+
+
+def _cambios(d: dict) -> list[str]:
+    """Lista corta de lo que la persona cambió respecto de lo leído del DTC (para el registro)."""
+    orig = d.get("_original") or {}
+    cambios = []
+
+    def comparar(a, b, ruta):
+        if isinstance(a, dict) and isinstance(b, dict):
+            for k in set(a) | set(b):
+                if k.startswith("_") or k in ("recorte", "dudosas", "candidatos_matriz", "observaciones"):
+                    continue
+                comparar(a.get(k), b.get(k), f"{ruta}.{k}" if ruta else k)
+        elif isinstance(a, list) and isinstance(b, list) and len(a) == len(b):
+            for i, (x, y) in enumerate(zip(a, b)):
+                comparar(x, y, f"{ruta}[{i + 1}]")
+        elif a != b:
+            cambios.append(ruta)
+
+    comparar(orig, d, "")
+    return cambios
+
+
+def generar_convenio(d: dict, revisor: str, aceptadas: list[str]) -> dict:
+    cfg = configuracion.cargar()
+    ruta_dtc = carpeta_lote() / _nombre_seguro(d["archivo_dtc"])
+    d["observaciones"] = revisar_todo(d)
+    pendientes = [o for o in d["observaciones"] if o["nivel"] == "rojo" and o["mensaje"] not in aceptadas]
+    if pendientes:
+        raise ValueError("Quedan observaciones en rojo sin revisar: " + pendientes[0]["mensaje"])
+    if not revisor.strip():
+        raise ValueError("Escriba su nombre (quién revisó).")
+    carpeta = Path(cfg.get("carpeta_salida") or carpeta_salida())
+    carpeta.mkdir(parents=True, exist_ok=True)
+    calle = re.sub(r"[^\w\s-]", "", d.get("via_titulo") or Path(d["archivo_dtc"]).stem)[:70].strip()
+    nombre = f"CONVENIO {d['numero']}-{cfg['sufijo_numero']}-{d['anio']} {calle}.docx"
+    salida = carpeta / _nombre_seguro(nombre)
+    generar(copy.deepcopy(d), cfg, ruta_dtc, salida)
+    nuevo = not _registro().exists()
+    with _registro().open("a", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f, delimiter=";")
+        if nuevo:
+            w.writerow(["fecha", "dtc", "convenio", "numero", "revisado_por", "cambios_hechos",
+                        "observaciones_aceptadas"])
+        w.writerow([datetime.now().strftime("%Y-%m-%d %H:%M"), d["archivo_dtc"], salida.name,
+                    f"{d['numero']}-{cfg['sufijo_numero']}-{d['anio']}", revisor.strip(),
+                    " | ".join(_cambios(d))[:2000], " | ".join(aceptadas)[:2000]])
+    _borrador(d["archivo_dtc"]).write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    log.info("generado %s por %s", salida, revisor)
+    return {"ruta": str(salida), "nombre": salida.name, "carpeta": str(carpeta)}
+
+
+def abrir_en_windows(ruta: str) -> None:
+    if os.name == "nt":
+        os.startfile(ruta)  # noqa: S606
+    else:
+        subprocess.Popen(["xdg-open", ruta])  # noqa: S603,S607
+
+
+# ------------------------------------------------------------------ HTTP
+class Manejador(BaseHTTPRequestHandler):
+    server_version = "GeneradorConvenios"
+
+    def log_message(self, fmt, *args):  # sin consola
+        log.debug(fmt, *args)
+
+    def _json(self, datos, codigo=200):
+        cuerpo = json.dumps(datos, ensure_ascii=False).encode("utf-8")
+        self.send_response(codigo)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(cuerpo)))
+        self.end_headers()
+        self.wfile.write(cuerpo)
+
+    def _cuerpo(self) -> bytes:
+        n = int(self.headers.get("Content-Length") or 0)
+        return self.rfile.read(n) if n else b""
+
+    def _origen_ok(self) -> bool:
+        origen = self.headers.get("Origin") or self.headers.get("Referer") or ""
+        return not origen or origen.startswith(f"http://127.0.0.1:{self.server.server_port}")
+
+    def do_GET(self):  # noqa: N802
+        url = urlparse(self.path)
+        if url.path.startswith("/api/"):
+            return self._api("GET", url)
+        archivo = "index.html" if url.path in ("", "/") else unquote(url.path.lstrip("/"))
+        ruta = recurso("web", archivo)
+        if ".." in archivo or not ruta.is_file():
+            self.send_error(404)
+            return
+        datos = ruta.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", (mimetypes.guess_type(str(ruta))[0] or "application/octet-stream")
+                         + ("; charset=utf-8" if ruta.suffix in (".html", ".js", ".css") else ""))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(datos)))
+        self.end_headers()
+        self.wfile.write(datos)
+
+    def do_POST(self):  # noqa: N802
+        if not self._origen_ok():
+            self.send_error(403)
+            return
+        self._api("POST", urlparse(self.path))
+
+    def _api(self, metodo, url):
+        ESTADO.ultimo_latido = time.time()
+        ruta = url.path[len("/api/"):]
+        try:
+            lic = licencia.estado()
+            if ruta == "estado":
+                return self._json({"version": VERSION, "activo": lic["activo"]})
+            if ruta == "clave":
+                datos = json.loads(self._cuerpo() or b"{}")
+                return self._json({"ok": licencia.desbloquear(datos.get("clave", ""))})
+            if ruta == "latido":
+                return self._json({"ok": True})
+            if not lic["activo"]:
+                return self._json({"error": "bloqueado"}, 423)
+            return self._json(self._rutas(metodo, ruta, url))
+        except Exception as e:  # noqa: BLE001
+            log.error("error en %s: %s", ruta, traceback.format_exc())
+            return self._json({"error": str(e)}, 400)
+
+    def _rutas(self, metodo, ruta, url):
+        q = parse_qs(url.query)
+        if ruta == "lote":
+            return lista_lote()
+        if ruta == "subir" and metodo == "POST":
+            nombre = _nombre_seguro(q.get("nombre", [""])[0])
+            if not nombre.lower().endswith(EXT_OK):
+                raise ValueError(f"{nombre}: solo se aceptan archivos .docx (DTC e informes) y .xlsx (matriz). "
+                                 f"Si el DTC está en .doc, ábralo en Word y guárdelo como .docx.")
+            datos = self._cuerpo()
+            if es_matriz(nombre):
+                ruta_matriz().write_bytes(datos)
+                ESTADO.cargar_matriz()
+                if ESTADO.matriz is None:
+                    raise ValueError(f"{nombre} no parece la MATRIZ DE ACTAS COMPROMISO (no hallé las columnas "
+                                     f"CALLE y REPRESENTANTE).")
+            else:
+                (carpeta_lote() / nombre).write_bytes(datos)
+                ESTADO.html_dtc.pop(nombre, None)
+                ESTADO.vias.pop(nombre, None)
+                ESTADO.informes.pop(nombre, None)
+            return lista_lote()
+        if ruta == "quitar" and metodo == "POST":
+            nombre = _nombre_seguro(json.loads(self._cuerpo())["archivo"])
+            for p in (carpeta_lote() / nombre, _borrador(nombre)):
+                if p.exists():
+                    p.unlink()
+            return lista_lote()
+        datos = json.loads(self._cuerpo() or b"{}") if metodo == "POST" else {}
+        if ruta == "abrir":
+            with ESTADO.lock:
+                return abrir(datos["archivo"], datos.get("rehacer", False))
+        cfg = configuracion.cargar()
+        if ruta == "revisar":
+            d = datos["datos"]
+            if "informe" in datos:
+                cambiar_informe(d, datos["informe"])
+            if "representante_matriz" in datos:
+                fila = datos["representante_matriz"]
+                d["representante"]["nombre"] = (fila.get("representante") or "").upper()
+            r = responder_datos(d, cfg)
+            _borrador(d["archivo_dtc"]).write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+            return r
+        if ruta == "generar":
+            return generar_convenio(datos["datos"], datos.get("revisor", ""), datos.get("aceptadas", []))
+        if ruta == "abrir_archivo":
+            destino = Path(datos["ruta"])
+            permitido = Path(cfg.get("carpeta_salida") or carpeta_salida()).resolve()
+            if permitido not in destino.resolve().parents and destino.resolve() != permitido:
+                raise ValueError("Solo se abren archivos de la carpeta de convenios generados.")
+            abrir_en_windows(str(destino))
+            return {"ok": True}
+        if ruta == "config":
+            if metodo == "POST":
+                configuracion.guardar(datos)
+            return {"config": configuracion.cargar(), "por_defecto": configuracion.POR_DEFECTO,
+                    "carpeta_salida_actual": str(Path(cfg.get("carpeta_salida") or carpeta_salida()))}
+        raise ValueError(f"no existe /api/{ruta}")
+
+
+def iniciar(puerto: int = 0) -> ThreadingHTTPServer:
+    global ESTADO
+    ESTADO = Estado()
+    srv = ThreadingHTTPServer(("127.0.0.1", puerto), Manejador)
+    srv.daemon_threads = True
+    return srv
+
+
+def vigilar_cierre(srv: ThreadingHTTPServer, espera: int = 90) -> None:
+    """Apaga el servidor cuando la página lleva `espera` segundos sin dar señales."""
+    def bucle():
+        while True:
+            time.sleep(5)
+            if time.time() - ESTADO.ultimo_latido > espera:
+                log.info("la página se cerró: fin")
+                srv.shutdown()
+                return
+    threading.Thread(target=bucle, daemon=True).start()
+
+
+def abrir_navegador(url: str) -> None:
+    candidatos = []
+    for base in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles"), os.environ.get("LOCALAPPDATA")):
+        if base:
+            candidatos.append(Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe")
+            candidatos.append(Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe")
+    for c in candidatos:
+        if c.exists():
+            perfil = carpeta_datos() / "perfil_navegador"
+            subprocess.Popen([str(c), f"--app={url}", f"--user-data-dir={perfil}", "--no-first-run",  # noqa: S603
+                              "--disable-features=Translate", "--start-maximized"])
+            return
+    import webbrowser
+    webbrowser.open(url)
+
+
+def ejecutar(abrir: bool = True) -> None:
+    srv = iniciar()
+    url = f"http://127.0.0.1:{srv.server_port}/"
+    log.info("Generador de convenios %s en %s", VERSION, url)
+    if abrir:
+        abrir_navegador(url)
+    vigilar_cierre(srv)
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    ejecutar(abrir="--sin-navegador" not in sys.argv)
