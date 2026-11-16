@@ -1,0 +1,76 @@
+"""Generador de convenios de cogestión (adoquinado) a partir del DTC.
+
+Doble clic en GeneradorConvenios.exe (o en "Abrir Generador.bat" con Python): se abre la pantalla de
+revisión en Edge. --diagnostico revisa que todo lo necesario esté y escribe logs/diagnostico.txt.
+"""
+from __future__ import annotations
+
+import sys
+import traceback
+
+
+def diagnostico() -> int:
+    from conv import VERSION
+    from conv.rutas import carpeta_base, configurar_tesseract, recurso
+    lineas, ok = [f"Generador de convenios {VERSION}", f"Carpeta: {carpeta_base()}"], True
+
+    def prueba(nombre, fn):
+        nonlocal ok
+        try:
+            lineas.append(f"OK   {nombre}: {fn() or ''}")
+        except Exception as e:  # noqa: BLE001
+            ok = False
+            lineas.append(f"MAL  {nombre}: {e}")
+
+    prueba("plantilla", lambda: recurso("plantilla", "convenio_modelo.docx").stat().st_size)
+    prueba("página", lambda: recurso("web", "index.html").stat().st_size)
+    prueba("python-docx", lambda: __import__("docx").__name__)
+    prueba("opencv", lambda: __import__("cv2").__version__)
+    prueba("openpyxl", lambda: __import__("openpyxl").__version__)
+
+    def tess():
+        ruta = configurar_tesseract()
+        if not ruta:
+            raise RuntimeError("no se encontró tesseract (solo hace falta si la tabla de frentistas es imagen)")
+        import pytesseract
+        return f"{ruta} {pytesseract.get_tesseract_version()}"
+    prueba("tesseract", tess)
+
+    def servidor():
+        from conv.servidor import iniciar
+        srv = iniciar()
+        puerto = srv.server_port
+        srv.server_close()
+        return f"puerto {puerto}"
+    prueba("servidor local", servidor)
+    log = carpeta_base() / "logs"
+    log.mkdir(exist_ok=True)
+    (log / "diagnostico.txt").write_text("\n".join(lineas) + "\n", encoding="utf-8")
+    if "--silencioso" not in sys.argv:
+        print("\n".join(lineas))
+    return 0 if ok else 1
+
+
+def main() -> int:
+    if "--diagnostico" in sys.argv:
+        return diagnostico()
+    from conv.rutas import configurar_log, configurar_tesseract
+    log = configurar_log()
+    try:
+        configurar_tesseract()
+        from conv.servidor import ejecutar
+        ejecutar(abrir="--sin-navegador" not in sys.argv)
+    except Exception:  # noqa: BLE001
+        log.error(traceback.format_exc())
+        try:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(0, "El programa tuvo un error. Revise logs\\generador.log.",
+                                             "Generador de convenios", 0x10)
+        except Exception:  # noqa: BLE001
+            pass
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

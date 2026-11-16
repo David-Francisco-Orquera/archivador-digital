@@ -1,0 +1,107 @@
+"""Empaqueta el Generador de convenios como carpeta portable.
+
+Uso:  python generador_convenios/empaquetar.py
+Resultado: generador_convenios/dist_usb/GeneradorConvenios/  <- copiar ESTA CARPETA (o el zip).
+Usa el Tesseract de la carpeta tesseract_portable del repositorio (solo para tablas de frentistas
+que vienen como imagen en el DTC).
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+from pathlib import Path
+
+AQUI = Path(__file__).resolve().parent
+RAIZ_REPO = AQUI.parent
+TRABAJO = AQUI / "build_usb"
+DESTINO = AQUI / "dist_usb"
+APP = DESTINO / "GeneradorConvenios"
+
+EXCLUIR = ["tkinter", "matplotlib", "pandas", "IPython", "pytest", "PyQt5", "PyQt6", "PySide6", "shiboken6",
+           "scipy", "sklearn", "fitz", "pymupdf", "pypdf"]
+TESSDATA = ["spa.traineddata", "osd.traineddata", "eng.traineddata"]
+
+LEEME = """GENERADOR DE CONVENIOS (portable)
+=================================
+
+Arma el convenio de cogestión (adoquinado) a partir del DTC, con el léxico del convenio modelo
+036-DPCYG-2026. Siempre hay una revisión humana antes de generar.
+
+USO
+1. Copie la carpeta "GeneradorConvenios" completa al escritorio o a la USB. No instala nada.
+2. Doble clic en GeneradorConvenios.exe. Se abre una ventana de Edge (no necesita internet).
+3. Arrastre a la lista de la izquierda:
+   - los DTC (.docx),
+   - los informes de viabilidad (.docx), el programa elige solo el que corresponde,
+   - la MATRIZ DE ACTAS COMPROMISO (.xlsx), una sola vez: queda guardada.
+4. Elija un DTC. A la izquierda se ve el DTC tal como vino; a la derecha, el convenio editable.
+   Al hacer clic en un campo, el DTC se mueve solo a la parte de donde salió.
+   Verde = tomado del DTC.  Azul = corregido por usted.  Amarillo = mirar.  Rojo = resolver.
+5. Complete lo que falta (número, fecha, memorando, barrios, cédula, teléfono, correo), revise la
+   tabla de frentistas fila por fila (si vino como imagen, cada fila tiene arriba su recorte), marque
+   "Leí el convenio completo", escriba su nombre y pulse "Generar convenio".
+6. El Word queda en la carpeta convenios_generados. Ábralo y dele una última lectura.
+
+Todo lo que se cambia se guarda solo: puede cerrar y seguir después.
+datos\\registro_revisiones.csv  quién generó cada convenio, cuándo y qué corrigió.
+
+ACTUALIZAR A UNA VERSIÓN NUEVA
+Cierre la ventana y copie la carpeta nueva ENCIMA de la suya ("Reemplazar"). La carpeta datos
+(matriz, borradores, registro) y los convenios generados se conservan.
+"""
+
+
+def main() -> int:
+    import PyInstaller.__main__
+
+    if APP.exists():
+        try:
+            (APP / "GeneradorConvenios.exe").rename(APP / "GeneradorConvenios.exe")
+        except PermissionError:
+            print("ERROR: GeneradorConvenios.exe está abierto - ciérrelo y vuelva a intentar.")
+            return 1
+        for hijo in APP.iterdir():  # nunca se borra lo del usuario
+            if hijo.name in ("datos", "logs", "convenios_generados"):
+                continue
+            shutil.rmtree(hijo) if hijo.is_dir() else hijo.unlink()
+    sep = os.pathsep
+    args = [str(AQUI / "generador.pyw"), "--name", "GeneradorConvenios", "--onedir", "--windowed", "--noconfirm",
+            "--clean", "--distpath", str(DESTINO), "--workpath", str(TRABAJO / "work"), "--specpath", str(TRABAJO),
+            "--paths", str(AQUI),
+            "--add-data", f"{AQUI / 'plantilla'}{sep}plantilla",
+            "--add-data", f"{AQUI / 'web'}{sep}web",
+            "--collect-data", "docx",
+            "--hidden-import", "PIL.WmfImagePlugin"]
+    for m in EXCLUIR:
+        args += ["--exclude-module", m]
+    PyInstaller.__main__.run(args)
+
+    tess_origen = RAIZ_REPO / "tesseract_portable"
+    if (tess_origen / "tesseract.exe").exists():
+        tess_dest = APP / "tesseract_portable"
+        (tess_dest / "tessdata").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(tess_origen / "tesseract.exe", tess_dest / "tesseract.exe")
+        for dll in tess_origen.glob("*.dll"):
+            shutil.copy2(dll, tess_dest / dll.name)
+        for nombre in TESSDATA:
+            if (tess_origen / "tessdata" / nombre).exists():
+                shutil.copy2(tess_origen / "tessdata" / nombre, tess_dest / "tessdata" / nombre)
+        for carpeta in ("configs", "tessconfigs"):
+            if (tess_origen / "tessdata" / carpeta).exists():
+                shutil.copytree(tess_origen / "tessdata" / carpeta, tess_dest / "tessdata" / carpeta,
+                                dirs_exist_ok=True)
+    else:
+        print("AVISO: no hay tesseract_portable: las tablas de frentistas en imagen se escribirán a mano.")
+    (APP / "logs").mkdir(exist_ok=True)
+    (APP / "LEEME.txt").write_text(LEEME, encoding="utf-8-sig")
+    (APP / "Diagnostico.bat").write_text(
+        '@echo off\r\ncd /d "%~dp0"\r\nGeneradorConvenios.exe --diagnostico\r\ntype logs\\diagnostico.txt\r\npause\r\n',
+        encoding="ascii")
+    total = sum(f.stat().st_size for f in APP.rglob("*") if f.is_file())
+    print(f"\nListo: {APP}\nTamaño total: {total / 1024 / 1024:.0f} MB")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

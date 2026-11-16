@@ -1,0 +1,448 @@
+"""Arma el convenio .docx sobre la plantilla del convenio modelo (036-DPCYG-2026).
+
+`datos` es el diccionario que la persona revisó en pantalla (ver preparar.py). Las tablas de
+presupuesto se copian del DTC (mismo formato) con los valores revisados.
+"""
+from __future__ import annotations
+
+import copy
+import re
+from datetime import date
+from pathlib import Path
+
+import docx
+from docx.enum.table import WD_TABLE_ALIGNMENT
+from docx.oxml.ns import qn
+from docx.shared import Emu, Inches, Pt
+from docx.table import Table
+from docx.text.paragraph import Paragraph
+
+from .docx_util import clonar_despues, poner_texto, quitar, texto_de
+from .letras import a_decimal, dolares_en_letras, fecha_comparecencia, formato_numero
+from .rutas import recurso
+from .texto import espacios
+
+PLANTILLA = ("plantilla", "convenio_modelo.docx")
+
+
+# ------------------------------------------------------------------ textos armados
+def titulo(d: dict) -> str:
+    barrios = (d.get("barrios") or "").strip()
+    pert = ""
+    if barrios:
+        varios = "," in barrios or " Y " in f" {barrios.upper()} "
+        pert = f", PERTENECIENTES {'A LOS BARRIOS' if varios else 'AL BARRIO'} {barrios.upper()}"
+    else:
+        pert = ","
+    return (f"CONVENIO DE COGESTIÓN ENTRE EL GOBIERNO AUTÓNOMO DESCENTRALIZADO MUNICIPAL DE SAN MIGUEL DE "
+            f"IBARRA Y LOS MORADORES {d['articulo_via']} {d['via'].upper()}{pert} DE LA PARROQUIA "
+            f"{d['parroquia'].upper()} DEL CANTÓN IBARRA")
+
+
+def parroquia_frase(p: str) -> str:
+    from .texto import tipo_titulo
+    t = tipo_titulo(p)
+    return t[:1].lower() + t[1:] if t.split(" ")[0].lower() in ("la", "el", "los", "las") else t
+
+
+def articulo_minuscula(articulo: str) -> str:
+    return "del" if articulo.upper() == "DEL" else "de la"
+
+
+def comparecencia(d: dict, cfg: dict) -> list:
+    f = date.fromisoformat(d["fecha"]) if d.get("fecha") else None
+    cuando = fecha_comparecencia(f.day, f.month, f.year) if f else "a los ___ días del mes de ________ del ________"
+    rep = d.get("representante", {})
+    trat = "la señora" if rep.get("tratamiento") == "señora" else "el señor"
+    return [
+        (f"En la ciudad de Ibarra, {cuando}, comparecen en la celebración del presente Convenio de Cogestión, "
+         f"por una parte, el ", False),
+        ("GOBIERNO AUTÓNOMO DESCENTRALIZADO MUNICIPAL DE SAN MIGUEL DE IBARRA", True),
+        (f", representado legalmente por {cfg['alcalde_comparecencia']} en calidad de Alcalde; que en adelante "
+         f"se le denominará “", False),
+        ("EL GAD MUNICIPAL”", True),
+        (f"; y, por otra parte, {trat} ", False),
+        ((rep.get("nombre") or "________").upper(), True),
+        (f" en su calidad de representante {articulo_minuscula(d['articulo_via'])} {d['via_titulo']} de la "
+         f"Parroquia {parroquia_frase(d['parroquia'])} del Cantón Ibarra.", False),
+    ]
+
+
+def objeto_convenio(objeto_dtc: str) -> str:
+    t = espacios(objeto_dtc)
+    m = re.match(r"Realizar un convenio de cooperación\s+", t, re.I)
+    if m:
+        return "El presente Convenio de Cogestión, tiene por objeto establecer acuerdos " + t[m.end():]
+    return t
+
+
+def contraparte_convenio(texto_dtc: str) -> str:
+    t = re.sub(r"^\s*Que,?\s*", "", espacios(texto_dtc))
+    return t[:1].upper() + t[1:]
+
+
+def parrafo_gad(monto) -> str:
+    return (f"El GAD de San Miguel de Ibarra se compromete a realizar mediante convenio, los trabajos que "
+            f"ascienden a {dolares_en_letras(monto)} (USD {formato_numero(monto)}), sin IVA, en la ejecución de "
+            f"rubros de acuerdo al siguiente detalle:")
+
+
+def parrafo_beneficiarios(monto) -> str:
+    return (f"Los beneficiarios de este adoquinado se comprometen con el aporte de {dolares_en_letras(monto)} "
+            f"(USD {formato_numero(monto)}), sin IVA, para la ejecución de los siguientes rubros de acuerdo al "
+            f"siguiente detalle:")
+
+
+def parrafo_valor(total) -> str:
+    return (f"El valor total del convenio para la ejecución del adoquinado es de: {dolares_en_letras(total)} "
+            f"($ {formato_numero(total)}) sin IVA.")
+
+
+def objetivo_general_por_defecto(d: dict) -> str:
+    return (f"Cumplir con el adoquinado {d['articulo_via'].lower()} {d['via'].upper()}, PARROQUIA "
+            f"{d['parroquia'].upper()}, DEL CANTÓN IBARRA, mediante la modalidad de convenio.")
+
+
+# ------------------------------------------------------------------ búsqueda en la plantilla
+def _parrafos(doc):
+    return [Paragraph(el, doc) for el in doc.element.body.iterchildren() if el.tag == qn("w:p")]
+
+
+def _buscar(doc, inicio: str, desde: int = 0, contiene: bool = False) -> Paragraph:
+    ps = _parrafos(doc)
+    for p in ps[desde:]:
+        t = p.text.strip()
+        if (inicio in t) if contiene else t.startswith(inicio):
+            return p
+    raise ValueError(f"No encontré en la plantilla el párrafo que empieza con: {inicio!r}")
+
+
+def _siguiente_tabla(el):
+    x = el.getnext()
+    while x is not None and x.tag != qn("w:tbl"):
+        x = x.getnext()
+    return x
+
+
+def _siguiente_parrafo_vacio(el):
+    x = el.getnext()
+    return x if x is not None and x.tag == qn("w:p") and not texto_de(x).strip() else None
+
+
+# ------------------------------------------------------------------ tablas
+def _celda_texto(tc, texto: str) -> None:
+    ps = tc.findall(qn("w:p"))
+    if not ps:
+        return
+    for extra in ps[1:]:
+        tc.remove(extra)
+    p = Paragraph(ps[0], None)
+    poner_texto(p, texto or "")
+
+
+def tabla_presupuesto(el_tabla_dtc, parte: dict):
+    """Copia la tabla del DTC y escribe los valores revisados (mismo orden de rubros)."""
+    t = copy.deepcopy(el_tabla_dtc)
+    filas = t.findall(qn("w:tr"))
+    rubros = list(parte.get("rubros", []))
+    filas_rubro = []
+    for tr in filas:
+        celdas = tr.findall(qn("w:tc"))
+        primero = texto_de(celdas[0]).strip() if celdas else ""
+        if re.fullmatch(r"\d+[,.]\d+", primero):
+            filas_rubro.append(tr)
+        elif primero.upper().startswith("SUBTOTAL"):
+            _celda_texto(celdas[-1], formato_numero(parte["subtotal_calc"]))
+        elif re.fullmatch(r"\d+", primero) and len(celdas) > 1 and parte.get("titulo"):
+            _celda_texto(celdas[1], parte["titulo"])
+    # filas agregadas o quitadas en la revisión
+    while len(filas_rubro) < len(rubros) and filas_rubro:
+        nueva = clonar_despues(filas_rubro[-1])
+        filas_rubro.append(nueva)
+    while len(filas_rubro) > len(rubros):
+        quitar(filas_rubro.pop())
+    for tr, r in zip(filas_rubro, rubros):
+        celdas = tr.findall(qn("w:tc"))
+        for tc, v in zip(celdas, (r["item"], r["descripcion"], r["unidad"], r["cantidad"], r["p_unitario"], r["p_total"])):
+            _celda_texto(tc, v)
+    return t
+
+
+def _fuente(run, tam=8, negrita=False):
+    run.font.size = Pt(tam)
+    run.font.bold = negrita
+    run.font.name = "Calibri"
+
+
+def tabla_frentistas_nueva(doc, fr: dict):
+    """Tabla de frentistas armada desde los datos revisados (cuando el DTC la trajo como imagen)."""
+    enc = fr["encabezados"]
+    n = len(enc)
+    t = doc.add_table(rows=0, cols=n)
+    t.style = doc.styles["Table Grid"] if "Table Grid" in [s.name for s in doc.styles] else t.style
+    t.alignment = WD_TABLE_ALIGNMENT.CENTER
+
+    def fila_unida(texto, negrita=True):
+        c = t.add_row().cells
+        unida = c[0].merge(c[-1])
+        p = unida.paragraphs[0]
+        _fuente(p.add_run(texto), 8, negrita)
+
+    for linea in fr.get("titulo", []):
+        fila_unida(linea)
+    if fr.get("n_frentistas"):
+        fila_unida(f"Nº FRENTISTAS = {fr['n_frentistas']}")
+    fila_enc = t.add_row()
+    c = fila_enc.cells
+    for j, e in enumerate(enc):
+        _fuente(c[j].paragraphs[0].add_run(e), 7, True)
+    trpr = fila_enc._tr.get_or_add_trPr()  # los títulos se repiten en cada página
+    trpr.append(trpr.makeelement(qn("w:tblHeader"), {}))
+    for f in fr["filas"]:
+        if f["tipo"] == "seccion":
+            fila_unida(f["celdas"][0])
+            continue
+        c = t.add_row().cells
+        for j in range(n):
+            v = f["celdas"][j] if j < len(f["celdas"]) else ""
+            p = c[j].paragraphs[0]
+            if enc[j] in ("FRENTE", "AREA", "BORDILLOS", "ADOQUINES"):
+                p.alignment = 2
+            _fuente(p.add_run(v), 7)
+    # anchos según lo que lleva cada columna (la clave catastral de 23 dígitos no debe partirse)
+    sec = doc.sections[0]
+    total = (sec.page_width - sec.left_margin - sec.right_margin) if sec.page_width else Emu(Inches(6.3))
+    necesario = []  # en puntos: ~3,9 pt por carácter a 7 pt + relleno de la celda
+    for j in range(n):
+        textos = [enc[j]] + [f["celdas"][j] for f in fr["filas"] if f["tipo"] == "predio" and j < len(f["celdas"])]
+        largo = max((len(x or "") for x in textos[1:]), default=4)
+        palabra = max((len(w) for w in enc[j].split()), default=4)  # el título no debe partirse a media palabra
+        necesario.append(max(max(largo, 4) * 3.6 + 8, palabra * 4.4 + 8))
+    flexibles = [j for j, e in enumerate(enc) if e in ("APELLIDOS", "NOMBRES", "CALLE PRINCIPAL")]
+    disponible = total / 12700  # EMU -> pt
+    sobra = disponible - sum(necesario)
+    if sobra < 0 and flexibles:  # los nombres se parten en líneas antes que la clave o los números
+        fijo_pt = sum(x for j, x in enumerate(necesario) if j not in flexibles)
+        resto = max(disponible - fijo_pt, 50 * len(flexibles))
+        suma_flex = sum(necesario[j] for j in flexibles)
+        for j in flexibles:
+            necesario[j] = resto * necesario[j] / suma_flex
+    escala = disponible / sum(necesario)
+    anchos = [Emu(int(x * escala * 12700)) for x in necesario]
+    t.autofit = False
+    tblpr = t._tbl.tblPr
+    mar = tblpr.find(qn("w:tblCellMar"))
+    if mar is None:
+        mar = tblpr.makeelement(qn("w:tblCellMar"), {})
+        tblpr.append(mar)
+    for lado in ("left", "right"):
+        e = mar.makeelement(qn(f"w:{lado}"), {qn("w:w"): "40", qn("w:type"): "dxa"})
+        mar.append(e)
+    for fila in t.rows:
+        for j, celda in enumerate(fila.cells):
+            celda.width = anchos[min(j, n - 1)]
+    for j, col in enumerate(t.columns):
+        col.width = anchos[j]
+    for fila in t.rows:  # sin espacio extra en las celdas
+        for celda in fila.cells:
+            for p in celda.paragraphs:
+                p.paragraph_format.space_after = Pt(0)
+                p.paragraph_format.space_before = Pt(0)
+    el = t._tbl
+    el.getparent().remove(el)
+    return el
+
+
+def tabla_frentistas_desde_dtc(el_tabla_dtc, fr: dict):
+    """Copia la tabla de Word del DTC con los textos revisados. Devuelve None si cambió la cantidad de filas."""
+    t = copy.deepcopy(el_tabla_dtc)
+    filas = t.findall(qn("w:tr"))
+    cab = None
+    for i, tr in enumerate(filas):
+        if "CLAVE CATASTRAL" in texto_de(tr).upper():
+            cab = i
+            break
+    if cab is None:
+        return None
+    for tr in filas[cab + 1:]:  # filas vacías del DTC (el modelo no las lleva)
+        if not texto_de(tr).strip():
+            quitar(tr)
+    datos = [tr for tr in filas[cab + 1:] if texto_de(tr).strip()]
+    if len(datos) != len(fr["filas"]):
+        return None
+    for tr in filas[:cab]:
+        if "FRENTISTAS" in texto_de(tr).upper() and fr.get("n_frentistas"):
+            tc = tr.findall(qn("w:tc"))[0]
+            _celda_texto(tc, f"Nº FRENTISTAS = {fr['n_frentistas']}")
+    for tr, f in zip(datos, fr["filas"]):
+        celdas = tr.findall(qn("w:tc"))
+        if f["tipo"] == "seccion":
+            if texto_de(celdas[0]).strip():
+                _celda_texto(celdas[0], f["celdas"][0])
+            continue
+        for tc, v in zip(celdas, f["celdas"]):
+            if texto_de(tc).strip() != (v or "").strip():
+                _celda_texto(tc, v)
+    return t
+
+
+# ------------------------------------------------------------------ armado
+def generar(datos: dict, cfg: dict, ruta_dtc: str | Path | None, salida: str | Path) -> Path:
+    doc = docx.Document(str(recurso(*PLANTILLA)))
+    dtc_doc = docx.Document(str(ruta_dtc)) if ruta_dtc else None
+    dtc_tablas = list(dtc_doc.element.body.iterchildren(qn("w:tbl"))) if dtc_doc is not None else []
+
+    gad, ben = datos["gad"], datos["beneficiarios"]
+    for parte in (gad, ben):
+        parte["subtotal_calc"] = sum((a_decimal(r["p_total"]) for r in parte["rubros"]), a_decimal(0))
+    total = gad["subtotal_calc"] + ben["subtotal_calc"]
+
+    # encabezado y título
+    poner_texto(_buscar(doc, "CONVENIO NRO."), [(f"CONVENIO NRO. {datos['numero']}-{cfg['sufijo_numero']}-"
+                                                  f"{datos['anio']}", True)])
+    poner_texto(_buscar(doc, "CONVENIO DE COGESTIÓN ENTRE"), [(titulo(datos), True)])
+    poner_texto(_buscar(doc, "En la ciudad de Ibarra"), comparecencia(datos, cfg))
+
+    # antecedentes 1.2 … (tantos como traiga el DTC)
+    p12 = _buscar(doc, "1.2.")
+    p13 = _buscar(doc, "1.3.")
+    vacio13 = _siguiente_parrafo_vacio(p13._p)
+    quitar(p13._p)
+    if vacio13 is not None:
+        quitar(vacio13)
+    vacio12 = _siguiente_parrafo_vacio(p12._p)
+    ultimo = vacio12 if vacio12 is not None else p12._p
+    antecedentes = [a for a in datos["antecedentes"] if a.strip()]
+    n = 1
+    for k, texto in enumerate(antecedentes):
+        n = k + 2
+        if k == 0:
+            el = p12._p
+        else:
+            el = clonar_despues(p12._p, ultimo)
+            ultimo = el
+            if vacio12 is not None:
+                ultimo = clonar_despues(vacio12, el)
+        poner_texto(Paragraph(el, doc), [(f"1.{n}. ", True), (texto, False)])
+
+    # tabla de frentistas y totales
+    tabla_modelo = _siguiente_tabla(ultimo)
+    fr = datos["frentistas"]
+    nueva = None
+    if fr.get("origen") == "tabla" and fr.get("_tabla_dtc") is not None and fr["_tabla_dtc"] < len(dtc_tablas):
+        nueva = tabla_frentistas_desde_dtc(dtc_tablas[fr["_tabla_dtc"]], fr)
+    if nueva is None:
+        nueva = tabla_frentistas_nueva(doc, fr)
+    tabla_modelo.addnext(nueva)
+    quitar(tabla_modelo)
+    tabla_totales = Table(_siguiente_tabla(nueva), doc)
+    tot = datos["totales"]
+    for fila in tabla_totales.rows:
+        etiqueta = fila.cells[0].text.upper()
+        if "ADOQUINES" in etiqueta:
+            _celda_texto(fila.cells[-1]._tc, tot["adoquines"])
+        elif "BORDILLOS" in etiqueta:
+            _celda_texto(fila.cells[-1]._tc, tot["bordillos"])
+
+    # 1.(n+1) informe de viabilidad, objetivo general y 1.(n+2) contraparte
+    p14 = _buscar(doc, "1.4.-")
+    poner_texto(p14, [(f"1.{n + 1}.- ", True),
+                      (f"Mediante Memorando Nro. {datos.get('memorando_viabilidad') or '________'} "
+                       f"{cfg['director_obras']} remite el Informe Técnico de Viabilidad, en el cual constan los "
+                       f"siguientes puntos: ", False)])
+    poner_texto(_buscar(doc, "Cumplir con el adoquinado"), datos["objetivo_general"])
+    poner_texto(_buscar(doc, "1.5.-"), [(f"1.{n + 2}.- ", True), (contraparte_convenio(datos["contraparte"]), False)])
+
+    # cláusulas tercera a séptima
+    poner_texto(_buscar(doc, "El presente Convenio de Cogestión, tiene por objeto"), objeto_convenio(datos["objeto"]))
+    poner_texto(_buscar(doc, "El valor total del convenio"), parrafo_valor(total))
+
+    p_gad = _buscar(doc, "El GAD de San Miguel de Ibarra se compromete")
+    poner_texto(p_gad, parrafo_gad(gad["subtotal_calc"]))
+    _reemplazar_tabla_presupuesto(p_gad._p, gad, dtc_tablas)
+    _vinetas(doc, "La Municipalidad coordinará", "COMPROMISO DE LOS BENEFICIARIOS", gad.get("vinetas", []))
+
+    p_ben = _buscar(doc, "Los beneficiarios de este adoquinado se comprometen")
+    poner_texto(p_ben, parrafo_beneficiarios(ben["subtotal_calc"]))
+    _reemplazar_tabla_presupuesto(p_ben._p, ben, dtc_tablas)
+    _vinetas(doc, "Para calcular la cantidad de bordillos", "CLÁUSULA SEXTA", ben.get("vinetas", []), contiene_fin=True)
+
+    poner_texto(_buscar(doc, "El plazo de cumplimiento"), datos["plazo"])
+    poner_texto(_buscar(doc, "Para la administración del presente convenio"), datos["administrador"])
+
+    # domicilio
+    ps = _parrafos(doc)
+    i_gad = next(i for i, p in enumerate(ps) if p.text.strip().startswith("EL GAD MUNICIPAL DE IBARRA"))
+    i_rep = next(i for i, p in enumerate(ps) if p.text.strip().startswith("REPRESENTANTE DE LA VIA"))
+    mail_gad = next(p for p in ps[i_gad:i_rep] if p.text.strip().startswith("Mail"))
+    poner_texto(mail_gad, [("Mail", True), (": \t\t", None), (cfg["correo_gad"], None)])
+    rep = datos.get("representante", {})
+    for p in ps[i_rep:i_rep + 10]:
+        t = p.text.strip()
+        if t.startswith("Calle:"):
+            poner_texto(p, [("Calle:", True), (" \t\t", None), (rep.get("calle") or "", None)])
+        elif t.startswith("Teléfono"):
+            poner_texto(p, [("Teléfono: ", True), ("\t", True), (rep.get("telefono") or "", False)])
+        elif t.startswith("Mail"):
+            poner_texto(p, [("Mail:", True), ("\t\t", True), (rep.get("correo") or "", False)])
+
+    # firmas
+    poner_texto(_buscar(doc, "ING. ", desde=i_rep), cfg["alcalde_firma"])
+    trat = "SEÑORA" if rep.get("tratamiento") == "señora" else "SEÑOR"
+    poner_texto(_buscar(doc, "SEÑOR", desde=i_rep), f"{trat} {(rep.get('nombre') or '').upper()}")
+    poner_texto(_buscar(doc, "C.C.", desde=i_rep), [(f"C.C. {rep.get('cedula') or ''}", True)])
+    firmas = Table(doc.element.body.findall(qn("w:tbl"))[-1], doc)
+    for fila, clave_cfg in zip(firmas.rows, ("elaborado_por", "revisado_por", "aprobado_por")):
+        _celda_texto(fila.cells[1]._tc, cfg[clave_cfg])
+
+    salida = Path(salida)
+    salida.parent.mkdir(parents=True, exist_ok=True)
+    doc.save(str(salida))
+    return salida
+
+
+def _reemplazar_tabla_presupuesto(el_parrafo, parte: dict, dtc_tablas: list) -> None:
+    modelo = _siguiente_tabla(el_parrafo)
+    i = parte.get("tabla_indice_dtc")
+    origen = dtc_tablas[i] if i is not None and i < len(dtc_tablas) else modelo
+    nueva = tabla_presupuesto(origen, parte)
+    modelo.addnext(nueva)
+    quitar(modelo)
+
+
+def _vinetas(doc, inicio: str, fin: str, textos: list[str], contiene_fin: bool = False) -> None:
+    """Reemplaza las viñetas del modelo (desde `inicio` hasta antes de `fin`) por las del DTC,
+    con el formato de la primera viñeta del modelo."""
+    primera = _buscar(doc, inicio)
+    els = []
+    x = primera._p
+    while x is not None:
+        if x.tag == qn("w:p") and fin.upper() in texto_de(x).upper():
+            break
+        if x.tag == qn("w:tbl"):
+            break
+        els.append(x)
+        x = x.getnext()
+    con_texto = [e for e in els if texto_de(e).strip()]
+    vacio = next((e for e in els if not texto_de(e).strip()), None)
+    separar = vacio is not None and els.index(vacio) < els.index(con_texto[-1]) if con_texto else False
+    plantilla_vineta = con_texto[0]
+    # se borra todo lo del modelo menos la primera viñeta y lo vacío del final
+    for e in con_texto[1:]:
+        quitar(e)
+    if separar:
+        for e in els:
+            if e is not plantilla_vineta and e.getparent() is not None and not texto_de(e).strip() \
+                    and els.index(e) < els.index(con_texto[-1]):
+                quitar(e)
+    textos = [t for t in textos if t.strip()] or [""]
+    ultimo = plantilla_vineta
+    for k, t in enumerate(textos):
+        if k == 0:
+            el = plantilla_vineta
+        else:
+            if separar and vacio is not None:
+                ultimo = clonar_despues(vacio, ultimo)
+            el = clonar_despues(plantilla_vineta, ultimo)
+        poner_texto(Paragraph(el, doc), re.sub(r"^[-•]\s*", "", t))
+        ultimo = el

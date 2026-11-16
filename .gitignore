@@ -57,3 +57,12 @@ __pycache__/
 *.sqlite
 *.rpaq
 __pycache__/
+
+# Programa aparte "Generador de convenios": solo el codigo (nunca DTC, matriz ni convenios reales)
+!/generador_convenios/
+/generador_convenios/datos/
+/generador_convenios/logs/
+/generador_convenios/convenios_generados/
+/generador_convenios/build*/
+/generador_convenios/dist*/
+/generador_convenios/tesseract_portable/
