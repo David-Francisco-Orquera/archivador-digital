@@ -31,7 +31,7 @@ class Ventana(QMainWindow):
         self.supervision = PantallaSupervision(self.base)
         self.config = PantallaConfig(self.base)
         for t, p in [("1. Procesar hojas", self.procesar), ("2. Revisar", self.revisar),
-                     ("3. Personas", self.personas), ("4. Compartir (USB)", self.compartir),
+                     ("3. Personas", self.personas), ("4. Compartir y Excel", self.compartir),
                      ("5. Supervisión", self.supervision), ("6. Configuración", self.config)]:
             self.menu.addItem(t)
             self.pantallas.addWidget(p)

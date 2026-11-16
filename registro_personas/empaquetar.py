@@ -38,7 +38,9 @@ USO
 4. "2. Revisar": se ve el renglón de la hoja y sus datos. Si está bien: Enter (siguiente).
    Si no: corrija y Enter. F8 = renglón vacío o tachado.
    Amarillo = lo leyó la máquina (compárelo). Verde = la persona ya estaba en la base.
-5. "3. Personas": la base sin repetidos (juntada por cédula). "Exportar a Excel".
+5. EL EXCEL FINAL: botón "Exportar base a Excel (archivo final)" en "3. Personas",
+   "4. Compartir y Excel" o "5. Supervisión". (El archivo .rpaq NO es para Excel: solo
+   sirve para pasar el trabajo entre copias del programa.)
 
 TRABAJAR ENTRE VARIAS PERSONAS (USB)
 - Cada una: "4. Compartir" -> "Exportar paquete" -> lleva el .rpaq a quien supervisa.
