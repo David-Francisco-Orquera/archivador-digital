@@ -237,7 +237,8 @@ def analizar_pagina(g: np.ndarray, numero: int, red: digitos.Red | None, tessera
     if not cols or len(datos) < 2 or titulos <= 0:
         return Hoja(pagina=numero, reconocida=False, imagen_pagina=g)
     hoja = Hoja(pagina=numero, reconocida=True)
-    x0, x_fin = cols["anchas"][0], cols["casillas"][-1]
+    # el recorte llega hasta el celular: así la letra se ve más grande (las casillas se leen solas)
+    x0, x_fin = cols["anchas"][0], cols["anchas"][4]
     hoja.encabezado_img = g[0:titulos, :].copy()
     # el encabezado se lee por franjas (TEMA/FECHA/PARROQUIA y LUGAR): de una sola vez Tesseract se salta renglones
     franjas = [(a, z) for a, z in zip(ys, ys[1:]) if z <= titulos and z - a > 30]
@@ -246,8 +247,8 @@ def analizar_pagina(g: np.ndarray, numero: int, red: digitos.Red | None, tessera
     limpio = _sin_lineas(b, hor, ver)
     a_ = cols["anchas"]
     for i, (y0, y1) in enumerate(datos, start=1):
-        m = 4
-        recorte = g[max(0, y0 - m):min(h, y1 + m), max(0, x0 - m):min(w, x_fin + m)].copy()
+        m = int((y1 - y0) * 0.3)  # la letra a mano suele salirse del renglón
+        recorte = g[max(0, y0 - m):min(h, y1 + m), max(0, x0 - 4):min(w, x_fin + 4)].copy()
         tinta_datos = max(_tinta(limpio[y0:y1, a_[0]:a_[1]]), _tinta(limpio[y0:y1, a_[1]:a_[2]]),
                           _tinta(limpio[y0:y1, a_[3]:a_[4]]))
         fila = Fila(numero=i, recorte=recorte, vacia=tinta_datos < 0.035)

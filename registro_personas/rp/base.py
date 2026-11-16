@@ -35,7 +35,8 @@ CREATE TABLE IF NOT EXISTS filas(id TEXT PRIMARY KEY, hoja TEXT, numero INTEGER,
     sug_cedula TEXT, sug_conf REAL, sug_celular TEXT, sug_sexo TEXT, sug_etnia TEXT, sug_prioritario TEXT,
     cedula TEXT, nombres TEXT, celular TEXT, correo TEXT, barrio TEXT, direccion TEXT, parroquia TEXT,
     sexo TEXT, etnia TEXT, prioritario TEXT, observacion TEXT,
-    estado TEXT DEFAULT 'pendiente', revisado_por TEXT, revisado_en TEXT, etiqueta TEXT, ancestros TEXT DEFAULT '[]');
+    estado TEXT DEFAULT 'pendiente', revisado_por TEXT, revisado_en TEXT, etiqueta TEXT, ancestros TEXT DEFAULT '[]',
+    origen_texto TEXT DEFAULT '');
 CREATE INDEX IF NOT EXISTS filas_hoja ON filas(hoja);
 CREATE INDEX IF NOT EXISTS filas_cedula ON filas(cedula);
 CREATE TABLE IF NOT EXISTS historial(id TEXT PRIMARY KEY, cuando TEXT, usuario TEXT, puesto TEXT,
@@ -78,6 +79,9 @@ class Base:
         self.con = sqlite3.connect(str(self.ruta))
         self.con.row_factory = sqlite3.Row
         self.con.executescript(ESQUEMA)
+        columnas = {r[1] for r in self.con.execute("PRAGMA table_info(filas)")}
+        if "origen_texto" not in columnas:  # bases creadas antes de importar Excel
+            self.con.execute("ALTER TABLE filas ADD COLUMN origen_texto TEXT DEFAULT ''")
         if not self.meta("puesto"):
             self.poner_meta("puesto", uuid.uuid4().hex[:12])
         self.con.commit()

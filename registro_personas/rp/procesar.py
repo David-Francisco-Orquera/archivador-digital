@@ -9,15 +9,29 @@ from .base import Base
 from .rutas import localizar_tesseract
 
 
+EXTENSIONES = {".pdf", ".xlsx", ".xlsm", ".xls", ".csv"}
+
+
 def listar_pdfs(rutas: list[Path]) -> list[Path]:
+    """PDF escaneados y también Excel/CSV con datos ya digitados."""
     salida = []
     for r in rutas:
         r = Path(r)
         if r.is_dir():
-            salida += sorted(p for p in r.rglob("*") if p.suffix.lower() == ".pdf")
-        elif r.suffix.lower() == ".pdf":
+            salida += sorted(p for p in r.rglob("*") if p.suffix.lower() in EXTENSIONES and not p.name.startswith("~$"))
+        elif r.suffix.lower() in EXTENSIONES:
             salida.append(r)
     return salida
+
+
+def procesar_archivo(base: Base, ruta: Path, aviso=None, cancelar=None, red=None, tesseract=None) -> dict:
+    if Path(ruta).suffix.lower() != ".pdf":
+        from .importar_excel import importar_excel
+        try:
+            return importar_excel(base, Path(ruta))
+        except Exception as e:  # noqa: BLE001
+            return {"estado": "error", "archivo": Path(ruta).name, "error": str(e)}
+    return procesar_pdf(base, ruta, aviso, cancelar, red, tesseract)
 
 
 def procesar_pdf(base: Base, ruta: Path, aviso: Callable[[str, int, int], None] | None = None,
