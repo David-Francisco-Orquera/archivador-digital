@@ -15,6 +15,27 @@ from ..excel import describir_detalle
 from .comun import abrir, ayuda, boton, dato_fila, fecha_corta, imagen, llenar, tabla, titulo
 
 
+def exportar_excel_dialogo(padre, base: Base):
+    """El Excel final: personas sin repetidos + filas + avance + historial."""
+    from datetime import date
+    ruta, _ = QFileDialog.getSaveFileName(padre, "Guardar la base en Excel",
+                                          f"Base_de_personas_{date.today():%Y-%m-%d}.xlsx", "Excel (*.xlsx)")
+    if not ruta:
+        return
+    try:
+        excel.exportar_excel(base, Path(ruta))
+    except PermissionError:
+        QMessageBox.warning(padre, "No se pudo guardar", "Cierre el Excel si lo tiene abierto y vuelva a intentar.")
+        return
+    abrir(Path(ruta))
+
+
+def boton_excel(padre, base: Base):
+    b = boton("📊 Exportar base a Excel (archivo final)…", principal=True)
+    b.clicked.connect(lambda: exportar_excel_dialogo(padre, base))
+    return b
+
+
 # =================================================================== 1. Procesar
 class _Trabajo(QObject):
     avance = Signal(str, int, int, int)  # archivo, página, total páginas, índice de archivo
@@ -195,7 +216,7 @@ class PantallaPersonas(QWidget):
         self.buscar.textChanged.connect(self.actualizar)
         self.solo_obs = QCheckBox("Solo con observaciones")
         self.solo_obs.toggled.connect(self.actualizar)
-        b_excel = boton("Exportar a Excel…", principal=True)
+        b_excel = boton("📊 Exportar base a Excel (archivo final)…", principal=True)
         b_excel.clicked.connect(self.exportar)
         b.addWidget(self.buscar, 1)
         b.addWidget(self.solo_obs)
@@ -266,15 +287,7 @@ class PantallaPersonas(QWidget):
         dlg.exec()
 
     def exportar(self):
-        ruta, _ = QFileDialog.getSaveFileName(self, "Guardar Excel", "Base_de_personas.xlsx", "Excel (*.xlsx)")
-        if not ruta:
-            return
-        try:
-            excel.exportar_excel(self.base, Path(ruta))
-        except PermissionError:
-            QMessageBox.warning(self, "No se pudo guardar", "Cierre el Excel si lo tiene abierto y vuelva a intentar.")
-            return
-        abrir(Path(ruta))
+        exportar_excel_dialogo(self, self.base)
 
 
 # =================================================================== 4. Compartir
@@ -285,8 +298,14 @@ class PantallaCompartir(QWidget):
         super().__init__()
         self.base = base
         v = QVBoxLayout(self)
-        v.addWidget(titulo("Compartir por USB"))
+        v.addWidget(titulo("Compartir"))
+        g0 = QGroupBox("Excel final (para entregar o trabajar en Excel)")
+        l0 = QHBoxLayout(g0)
+        l0.addWidget(boton_excel(self, base))
+        l0.addWidget(ayuda("Una fila por persona, sin repetidos, más las hojas de filas, avance e historial."), 1)
+        v.addWidget(g0)
         v.addWidget(ayuda(
+            "El paquete .rpaq NO es para abrir en Excel: sirve para pasar el trabajo entre copias del programa.\n"
             "Así trabajan varias personas a la vez:\n"
             "• Cada persona presiona «Exportar» y lleva el archivo .rpaq en la USB a quien supervisa.\n"
             "• Quien supervisa presiona «Importar»: todo se junta por cédula sin duplicar, y lo que dos personas "
@@ -294,17 +313,17 @@ class PantallaCompartir(QWidget):
             "• Luego quien supervisa exporta la base completa y las demás la importan: así todas ven lo ya revisado "
             "y lo que se aprendió (barrios, parroquias, personas).\n"
             "Importar el mismo paquete dos veces no duplica nada. Antes de cada importación se hace un respaldo."))
-        g1 = QGroupBox("Enviar mi trabajo")
+        g1 = QGroupBox("Enviar mi trabajo a otra copia del programa (por USB)")
         l1 = QHBoxLayout(g1)
         self.chk_img = QCheckBox("Incluir imágenes de las filas (recomendado)")
         self.chk_img.setChecked(True)
-        b_exp = boton("Exportar paquete…", principal=True)
+        b_exp = boton("Exportar paquete .rpaq (solo para el programa)…")
         b_exp.clicked.connect(self.exportar)
         l1.addWidget(b_exp)
         l1.addWidget(self.chk_img)
         l1.addStretch()
         v.addWidget(g1)
-        g2 = QGroupBox("Recibir trabajo de otra persona")
+        g2 = QGroupBox("Recibir trabajo de otra copia del programa (.rpaq)")
         l2 = QHBoxLayout(g2)
         b_imp = boton("Importar paquete(s)…", principal=True)
         b_imp.clicked.connect(self.importar)
@@ -364,7 +383,11 @@ class PantallaSupervision(QWidget):
         super().__init__()
         self.base = base
         v = QVBoxLayout(self)
-        v.addWidget(titulo("Supervisión"))
+        arriba = QHBoxLayout()
+        arriba.addWidget(titulo("Supervisión"))
+        arriba.addStretch()
+        arriba.addWidget(boton_excel(self, base))
+        v.addLayout(arriba)
         self.tabs = QTabWidget()
         v.addWidget(self.tabs, 1)
 
