@@ -43,9 +43,11 @@ EXT_COMPARABLES = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".docx"}
 EXT_IMAGEN = {".png", ".jpg", ".jpeg", ".tif", ".tiff"}
 
 MIN_PALABRAS = 8          # una pagina con menos palabras utiles no se puede comparar
-PARECIDO_SEGURO = 0.40    # parecido (0-1) para dar una pagina por encontrada
-PARECIDO_VECINA = 0.20    # basta esto si la pagina anterior o siguiente ya se encontro
-PARECIDO_DUDOSO = 0.25    # entre esto y el seguro: pagina dudosa (para revisar)
+PARECIDO_SEGURO = 0.30    # parecido (0-1) para dar una pagina por encontrada
+PARECIDO_VECINA = 0.15    # basta esto si la pagina anterior o siguiente ya se encontro
+PARECIDO_DUDOSO = 0.20    # entre esto y el seguro: pagina dudosa (para revisar)
+PESO_NUMERO = 2.5         # numeros (oficio, montos, cedulas) distinguen oficios de la misma plantilla
+BONO_VECINA = 0.15        # si la pagina siguiente/anterior tambien coincide, se suma esto x su parecido
 OCR_EXPECTED_PAGINAS = 3  # paginas sin texto de un documento esperado: se leen las 3 primeras
 MAX_CACHE = 5000
 
@@ -451,7 +453,8 @@ class _Vectores:
 
     def vector(self, ps: list[str]) -> dict[str, float]:
         tf = Counter(ps)
-        v = {w: (1 + math.log(c)) * self.idf.get(w, 1.0) for w, c in tf.items()}
+        v = {w: (1 + math.log(c)) * self.idf.get(w, 1.0) * (PESO_NUMERO if w.isdigit() else 1.0)
+             for w, c in tf.items()}
         norma = math.sqrt(sum(x * x for x in v.values())) or 1.0
         return {w: x / norma for w, x in v.items()}
 
@@ -486,36 +489,63 @@ def compararPorTexto(esperados: list[Esperado], escaneo: list[PaginaEscaneo]) ->
             esperados[ie].comparables.append(pe)
             esp_vec.append((ie, pe, vec.vector(ps)))
     esc_vec = [vec.vector(ps) if len(ps) >= MIN_PALABRAS else {} for ps in pal_esc]
-    pares = _similitudes(esp_vec, esc_vec, PARECIDO_VECINA)
+    crudos = _similitudes(esp_vec, esc_vec, min(PARECIDO_VECINA, 0.10))
+    por_par = {(ie, pe, j): x for x, ie, pe, j in crudos}
+    # las paginas seguidas de un mismo documento se apoyan: suma un poco si la vecina coincide
+    pares = []
+    for x, ie, pe, j in crudos:
+        bono = max(por_par.get((ie, pe - 1, j - 1), 0.0), por_par.get((ie, pe + 1, j + 1), 0.0))
+        pares.append((x + BONO_VECINA * bono, ie, pe, j))
+    pares.sort(key=lambda t: -t[0])
+    por_par = {(ie, pe, j): x for x, ie, pe, j in pares}
+    mejor_esc: dict[int, float] = {}
+    for x, _, _, j in pares:
+        mejor_esc[j] = max(mejor_esc.get(j, 0.0), x)
+
+    def sirveVecina(ie, k, jj):
+        """Una vecina se acepta con poco parecido, pero no si esa hoja del escaneado se
+        parece mucho mas a otro documento."""
+        x = por_par.get((ie, k, jj), 0.0)
+        return x >= PARECIDO_VECINA and x >= 0.6 * mejor_esc.get(jj, 0.0)
+
     usada_esc: dict[int, tuple[int, int]] = {}
 
     def asignar(s, ie, pe, j):
         esperados[ie].encontradas[pe] = (j, s)
         usada_esc[j] = (ie, pe)
 
-    # 1) paginas seguras, de la mas parecida a la menos
+    def extender(ie, pe, j):
+        """Sigue con las paginas vecinas del MISMO documento en el escaneado (en los dos
+        sentidos), asi dos copias casi iguales no se mezclan entre si."""
+        e = esperados[ie]
+        for paso_e in (1, -1):
+            for paso_s in (1, -1):
+                k, jj = pe + paso_e, j + paso_s
+                while (k in e.comparables and k not in e.encontradas and jj not in usada_esc
+                       and sirveVecina(ie, k, jj)):
+                    asignar(por_par[(ie, k, jj)], ie, k, jj)
+                    k, jj = k + paso_e, jj + paso_s
+
+    # 1) paginas seguras, de la mas parecida a la menos, y enseguida sus vecinas
     for s, ie, pe, j in pares:
         if s < PARECIDO_SEGURO:
             break
         if j not in usada_esc and pe not in esperados[ie].encontradas:
             asignar(s, ie, pe, j)
-    # 2) vecinas: la pagina siguiente/anterior de una ya encontrada, con menos parecido
-    cambio = True
-    por_par = {(ie, pe, j): s for s, ie, pe, j in pares}
-    while cambio:
-        cambio = False
-        for ie, e in enumerate(esperados):
-            for pe in e.comparables:
-                if pe in e.encontradas:
-                    continue
-                for vecina, paso in ((pe - 1, 1), (pe + 1, -1)):
-                    if vecina in e.encontradas:
-                        j = e.encontradas[vecina][0] + paso
-                        s = por_par.get((ie, pe, j))
-                        if s and j not in usada_esc:
-                            asignar(s, ie, pe, j)
-                            cambio = True
-                            break
+            extender(ie, pe, j)
+    # 2b) paginas en medio: si las paginas 1 y 5 del archivo estan seguidas en el escaneado
+    #     (con 3 hojas libres entre ellas), esas hojas son las paginas 2-4 (fotos, tablas
+    #     que el OCR lee mal)
+    entre: set[tuple[int, int]] = set()
+    for ie, e in enumerate(esperados):
+        orden = sorted(e.encontradas.items())
+        for (pa, (ja, _)), (pb, (jb, _)) in zip(orden, orden[1:]):
+            if pb - pa > 1 and jb - ja == pb - pa and all(
+                    ja + d not in usada_esc for d in range(1, pb - pa)):
+                for d in range(1, pb - pa):
+                    if pa + d in e.comparables:
+                        asignar(por_par.get((ie, pa + d, ja + d), 0.0), ie, pa + d, ja + d)
+                        entre.add((ie, pa + d))
     # 3) dudosas: la mejor pagina libre del escaneo, para avisar
     for s, ie, pe, j in pares:
         if s < PARECIDO_DUDOSO:
@@ -534,7 +564,21 @@ def compararPorTexto(esperados: list[Esperado], escaneo: list[PaginaEscaneo]) ->
                                    f"(documento {esperados[ie].numero})")
     for j, (ie, pe) in usada_esc.items():
         escaneo[j].documento = esperados[ie].numero
-        escaneo[j].nota = f"Pág. {pe + 1} de {esperados[ie].nombre}"
+        escaneo[j].nota = f"Pág. {pe + 1} de {esperados[ie].nombre}" + (
+            " (por su lugar entre las demás páginas; el texto no se pudo comparar bien)"
+            if (ie, pe) in entre else "")
+    # documentos casi iguales (la misma hoja guardada dos veces): para avisar si falta uno
+    primera = {ie: v for ie, pe, v in esp_vec if pe == min(esperados[ie].comparables)}
+
+    def casiIgual(ie):
+        a = primera.get(ie)
+        if not a:
+            return None
+        for ib, b in primera.items():
+            if ib != ie and esperados[ib].estado in (ESTA, INCOMPLETO) and \
+                    sum(x * b.get(w, 0.0) for w, x in a.items()) >= 0.70:
+                return esperados[ib]
+        return None
 
     for e in esperados:
         if e.por_datos:
@@ -566,6 +610,14 @@ def compararPorTexto(esperados: list[Esperado], escaneo: list[PaginaEscaneo]) ->
         else:
             e.estado = FALTA
             e.detalle = "No aparece en el escaneado."
+        if entre and any(k[0] == esperados.index(e) for k in entre):
+            e.detalle += " Algunas páginas se dieron por encontradas por su lugar en el escaneado."
+    for ie, e in enumerate(esperados):
+        if e.estado in (FALTA, REVISAR) and not e.por_datos:
+            otro = casiIgual(ie)
+            if otro:
+                e.detalle += (f" Ojo: es casi igual al N.º {otro.numero}, que sí está; puede ser "
+                              "otra copia del mismo documento (si solo hace falta una, ya está).")
 
 
 # ====================================================================== comparacion por datos
