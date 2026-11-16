@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .base import Base, id_fila, id_hoja
 from .hojas import hash_archivo
-from .textos import (arreglar_celular, cedula_valida, clave, nombre_bonito, parroquia_de_texto,
+from .textos import (arreglar_celular, problema_celular, cedula_valida, clave, nombre_bonito, parroquia_de_texto,
                      separar_barrio, solo_digitos)
 
 # (campo, palabras del título) — se prueban en este orden; los más específicos primero
@@ -37,12 +37,13 @@ PATRONES = [
     ("fecha", ["FECHA"]),
     ("tema", ["TEMA", "EVENTO", "ACTIVIDAD", "REUNION"]),
     ("observacion", ["OBSERVACION", "OBSERVACIONES", "NOTA", "NOTAS"]),
+    ("revisar", ["REVISAR", "POR REVISAR", "VERIFICAR"]),
 ]
 NOMBRES_CAMPO = {"cedula": "Cédula", "nombres": "Nombres", "apellidos": "Apellidos", "celular": "Celular",
                  "correo": "Correo", "barrio": "Barrio", "direccion": "Dirección", "parroquia": "Parroquia",
                  "sexo": "Sexo", "etnia": "Grupo étnico", "prioritario": "Grupo prioritario", "fecha": "Fecha",
                  "tema": "Tema", "observacion": "Observación", "celular_correo": "Celular y correo",
-                 "barrio_direccion": "Barrio y dirección"}
+                 "barrio_direccion": "Barrio y dirección", "revisar": "Revisar"}
 
 
 def _campo_de_titulo(titulo: str, usados: set) -> str:
@@ -85,7 +86,7 @@ def _texto(v) -> str:
 
 def _cedula(v) -> str:
     d = solo_digitos(_texto(v))
-    if len(d) == 9:  # Excel le quitó el 0 inicial (cédulas de provincias 01-09)
+    if len(d) == 9 and cedula_valida("0" + d):  # Excel le quitó el 0 inicial (provincias 01-09)
         d = "0" + d
     return d
 
@@ -191,7 +192,9 @@ def importar_excel(base: Base, ruta: Path) -> dict:
                 extra = " ".join(x for x in (_fecha(v.get("fecha")), _texto(v.get("tema"))) if x)
                 if extra:
                     d["observacion"] = (d["observacion"] + " · " if d["observacion"] else "") + extra
-            completa = cedula_valida(d["cedula"]) and d["nombres"]
+            marcada = clave(_texto(v.get("revisar"))) in ("SI", "S", "X", "REVISAR", "TRUE", "VERDADERO", "1")
+            completa = (cedula_valida(d["cedula"]) and d["nombres"] and not problema_celular(d["celular"])
+                        and not marcada)
             if completa:
                 base.guardar_revision(fid, d, "revisada")
                 res["revisadas"] += 1

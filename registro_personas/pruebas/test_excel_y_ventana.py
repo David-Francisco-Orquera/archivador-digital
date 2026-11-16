@@ -85,3 +85,20 @@ def test_ventana_y_revision(nueva_base, pdf_prueba, monkeypatch):
     v.menu.setCurrentRow(4)
     assert v.supervision.t_avance.rowCount() == 1
     v.close()
+
+
+def test_excel_columna_revisar_y_barrios(nueva_base, tmp_path):
+    b = nueva_base("David")
+    ruta = _excel(tmp_path / "gemini.xlsx", [
+        ["1001532355", "Cecilia Moreta", "0991234567", "BARRIO 15 DE DICIEMBRE", "SI"],   # marcada a mano
+        ["1000637023", "Segundo Narvaez", "09936", "1 de Enero", "NO"],                  # celular incompleto
+        ["100125119", "Marco Morocho", "0997051833", "Conraqui", ""],                     # 9 dígitos: no se inventa el 0
+        ["1003313945", "Silvana Yepez", "0992196807", "Miravalle", "NO"],
+    ], ["Cédula", "Nombres y apellidos", "Celular", "Barrio", "Revisar"])
+    r = importar_excel.importar_excel(b, ruta)
+    assert r["revisadas"] == 1 and r["pendientes"] == 3
+    pend = {b.fila(i)["nombres"]: b.fila(i) for i in b.filas_para_revisar()}
+    assert pend["Cecilia Moreta"]["barrio"] == "15 DE DICIEMBRE"
+    assert pend["Segundo Narváez"]["barrio"] == "01 DE ENERO" if "Segundo Narváez" in pend else \
+        pend["Segundo Narvaez"]["barrio"] == "01 DE ENERO"
+    assert pend["Marco Morocho"]["cedula"] == "100125119" and pend["Marco Morocho"]["barrio"] == "CONRRAQUI"

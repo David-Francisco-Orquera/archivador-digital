@@ -2,4 +2,4 @@
 "Registro de asistencia" escaneadas (letra a mano), con revisión asistida y
 trabajo compartido por USB entre varias personas."""
 
-VERSION = "1.0"
+VERSION = "1.1"
