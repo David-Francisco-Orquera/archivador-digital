@@ -68,6 +68,16 @@ BUSCAR EN EL INDICE Y QUITAR REPETIDOS (pantallas 5 y 6)
   una carpeta de cuarentena "_REPETIDOS_cuarentena" y se pueden devolver con un clic.
 - Sus preferencias se guardan en datos\\ (no se pierden al actualizar).
 
+REVISAR ESCANEADO (pantalla 7)
+- Elija el PDF que esta escaneando (aunque sea solo imagen) y la carpeta de entrega.
+  El programa lee el escaneado (OCR), lo compara pagina por pagina con los documentos de
+  la carpeta y dice cuales estan, cuales estan incompletos y cuales FALTAN.
+- Tambien busca los documentos FISICOS del informe de la entrega por su numero y fecha.
+- El informe queda al lado del escaneado: <escaneado>_REVISION.xlsx. El boton "Juntar
+  faltantes" arma <escaneado>_FALTANTES.pdf para imprimir lo que falta.
+- Las paginas ya leidas se guardan en datos\\cache_ocr_escaneado.json: al revisar de
+  nuevo despues de escanear mas hojas, solo se leen las nuevas.
+
 ACTUALIZAR A UNA VERSION NUEVA SIN PERDER LO APRENDIDO
 1. Cierre Archivador.exe.
 2. Copie la carpeta "Archivador" nueva ENCIMA de la que ya tiene y elija

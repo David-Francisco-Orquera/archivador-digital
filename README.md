@@ -18,6 +18,7 @@ extrae tipo / número / fecha y genera un PDF buscable por documento con un
 | 7 | Empaquetado portable con PyInstaller | lista para revisión |
 | 8 | Páginas repetidas y orden automático de páginas | lista para revisión |
 | 9 | Buscar en el índice y Quitar repetidos integrados (pantallas 5 y 6) | lista para revisión |
+| 10 | Revisar escaneado contra la carpeta de entrega (pantalla 7) | lista para revisión |
 
 ## Estructura del proyecto
 ```
@@ -36,6 +37,7 @@ gui/ventana.py                 <- ventana: Cargar, Progreso, Resultados, Configu
 gui/trabajador.py              <- procesa el lote en un hilo aparte (no se congela)
 gui/buscador.py                <- pantalla Buscar en el índice (motor: herramientas/buscador_motor.py)
 gui/repetidos.py               <- pantalla Quitar repetidos (motor: herramientas/repetidos_motor.py)
+gui/escaneado.py               <- pantalla Revisar escaneado (motor: salida/escaneado.py)
 gui/revision.py                <- pantalla Revisión (vista previa, editar, unir, dividir, mover)
 salida/revision.py             <- operaciones de corrección + registro en SQLite
 utilidades/diagnostico.py      <- comprueba si el equipo puede usar el programa
@@ -106,6 +108,18 @@ Los nombres repetidos reciben _(2), _(3); un lote con nombre repetido crea una c
 - Única corrección automática: el sufijo Quipux leído como número por el OCR
   (`-0` -> `-O`). Queda registrado el valor original y la confianza baja a
   media. Se desactiva vaciando `normalizar_sufijo` en `extraccion.json`.
+
+## Revisar escaneado (pantalla 7)
+Módulo `salida/escaneado.py`. Se elige el PDF escaneado (solo imagen) que se va armando y la
+carpeta de entrega (pantalla 4). Se hace OCR del escaneado (cache por página en
+`datos/cache_ocr_escaneado.json`) y cada página de cada documento de la carpeta se compara con
+cada página del escaneado por su texto (TF-IDF: el membrete casi no cuenta). Cada página del
+escaneado se asigna a una sola página esperada; las vecinas de una página encontrada se aceptan
+con menos parecido. Resultado por documento: *Está*, *Incompleto* (faltan páginas), *Revisar*,
+*Falta* o *Revisar a mano* (sin texto). Los documentos FÍSICOS / no encontrados del informe de la
+entrega (o todo un índice) se buscan por número, fecha y monto. Informe:
+`<escaneado>_REVISION.xlsx` (al lado del escaneado); "Juntar faltantes" crea
+`<escaneado>_FALTANTES.pdf`. No modifica ningún archivo.
 
 ## Páginas repetidas y orden de páginas
 Módulo `segmentacion/ordenador.py`, reglas en `config/reglas/orden_y_repetidas.json`.
