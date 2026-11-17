@@ -321,6 +321,18 @@ def abrir_en_windows(ruta: str) -> None:
 
 
 # ------------------------------------------------------------------ HTTP
+_LICENCIA: dict = {}
+
+
+def estado_licencia() -> dict:
+    """Se revisa una vez por día mientras el programa está abierto (no en cada clic)."""
+    from datetime import date
+    hoy = date.today().isoformat()
+    if _LICENCIA.get("dia") != hoy:
+        _LICENCIA.update(dia=hoy, estado=licencia.estado())
+    return _LICENCIA["estado"]
+
+
 class Manejador(BaseHTTPRequestHandler):
     server_version = "GeneradorConvenios"
 
@@ -386,12 +398,14 @@ class Manejador(BaseHTTPRequestHandler):
         ESTADO.ultimo_latido = time.time()
         ruta = url.path[len("/api/"):]
         try:
-            lic = licencia.estado()
+            lic = estado_licencia()
             if ruta == "estado":
                 return self._json({"version": VERSION, "activo": lic["activo"]})
             if ruta == "clave":
                 datos = json.loads(self._cuerpo() or b"{}")
-                return self._json({"ok": licencia.desbloquear(datos.get("clave", ""))})
+                ok = licencia.desbloquear(datos.get("clave", ""))
+                _LICENCIA.clear()
+                return self._json({"ok": ok})
             if ruta == "latido":
                 return self._json({"ok": True})
             if not lic["activo"]:
