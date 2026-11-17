@@ -299,6 +299,10 @@ def generar_convenio(d: dict, revisor: str, aceptadas: list[str], nota: str = ""
     calle = re.sub(r"[^\w\s-]", "", d.get("via_titulo") or Path(d["archivo_dtc"]).stem)[:70].strip()
     nombre = f"CONVENIO {d['numero']}-{cfg['sufijo_numero']}-{d['anio']} {calle}.docx"
     salida = carpeta / _nombre_seguro(nombre)
+    previo = _generados().get(d["archivo_dtc"], "")
+    if previo and previo != salida.name and (carpeta / previo).exists():
+        # se cambió el número o la calle: el Word de antes de este mismo DTC no queda suelto
+        _guardar_anterior(carpeta / previo)
     anterior = _guardar_anterior(salida)
     generar(copy.deepcopy(d), cfg, ruta_dtc, salida)
     paginas = paginas_impares(salida)
