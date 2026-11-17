@@ -31,6 +31,17 @@ def _sitios() -> list[Path]:
     return sitios
 
 
+def _oculto(ruta: Path, si: bool) -> None:
+    """Marca o desmarca el archivo como oculto (directo con Windows: sin abrir ninguna ventana)."""
+    if os.name != "nt" or not ruta.exists():
+        return
+    try:
+        import ctypes
+        ctypes.windll.kernel32.SetFileAttributesW(str(ruta), 0x2 if si else 0x80)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _firma(cuerpo: bytes) -> str:
     return hmac.new(_K + b"conv", cuerpo, hashlib.sha256).hexdigest()
 
@@ -54,11 +65,9 @@ def _escribir(estado: dict) -> None:
     for ruta in _sitios():
         try:
             ruta.parent.mkdir(parents=True, exist_ok=True)
-            if os.name == "nt" and ruta.exists():
-                os.system(f'attrib -h "{ruta}" >nul 2>&1')
+            _oculto(ruta, False)
             ruta.write_bytes(datos)
-            if os.name == "nt":
-                os.system(f'attrib +h "{ruta}" >nul 2>&1')
+            _oculto(ruta, True)
         except OSError:
             pass
 
