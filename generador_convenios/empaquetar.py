@@ -41,7 +41,10 @@ USO
 5. Complete lo que falta (número, fecha, memorando, barrios, cédula, teléfono, correo), revise la
    tabla de frentistas fila por fila (si vino como imagen, cada fila tiene arriba su recorte), marque
    "Leí el convenio completo", escriba su nombre y pulse "Generar convenio".
+   Con "Previsualizar convenio" se ve el convenio tal como saldrá, antes de generarlo.
 6. El Word queda en la carpeta convenios_generados. Ábralo y dele una última lectura.
+   Si la computadora tiene Word, el programa cuenta las páginas y deja el convenio terminando en
+   página impar (como el modelo); si no, lo avisa para revisarlo a mano.
 
 Todo lo que se cambia se guarda solo: puede cerrar y seguir después.
 datos\\registro_revisiones.csv  quién generó cada convenio, cuándo y qué corrigió.
@@ -72,7 +75,8 @@ def main() -> int:
             "--add-data", f"{AQUI / 'plantilla'}{sep}plantilla",
             "--add-data", f"{AQUI / 'web'}{sep}web",
             "--collect-data", "docx",
-            "--hidden-import", "PIL.WmfImagePlugin"]
+            "--hidden-import", "PIL.WmfImagePlugin",
+            "--hidden-import", "comtypes.client", "--hidden-import", "comtypes.automation"]
     for m in EXCLUIR:
         args += ["--exclude-module", m]
     PyInstaller.__main__.run(args)

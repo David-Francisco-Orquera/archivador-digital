@@ -395,10 +395,132 @@ def generar(datos: dict, cfg: dict, ruta_dtc: str | Path | None, salida: str | P
     for fila, clave_cfg in zip(firmas.rows, ("elaborado_por", "revisado_por", "aprobado_por")):
         _celda_texto(fila.cells[1]._tc, cfg[clave_cfg])
 
+    tablas_sin_cortes(doc)
+    numerar_paginas(doc)
     salida = Path(salida)
     salida.parent.mkdir(parents=True, exist_ok=True)
     doc.save(str(salida))
     return salida
+
+
+# ------------------------------------------------------------------ presentación
+def _ppr(p_el):
+    ppr = p_el.find(qn("w:pPr"))
+    if ppr is None:
+        ppr = p_el.makeelement(qn("w:pPr"), {})
+        p_el.insert(0, ppr)
+    return ppr
+
+
+def _mantener_con_siguiente(tr) -> None:
+    for p in tr.iter(qn("w:p")):
+        ppr = _ppr(p)
+        if ppr.find(qn("w:keepNext")) is None:
+            # keepNext va después de pStyle (orden del esquema)
+            estilo = ppr.find(qn("w:pStyle"))
+            e = ppr.makeelement(qn("w:keepNext"), {})
+            if estilo is not None:
+                estilo.addnext(e)
+            else:
+                ppr.insert(0, e)
+
+
+def tablas_sin_cortes(doc) -> None:
+    """Que las tablas empiecen bien: ninguna fila se parte entre dos páginas, los títulos de la tabla
+    nunca quedan solos al pie de una página (van con la primera fila de datos), se repiten arriba
+    en cada página, y el párrafo que presenta la tabla queda con ella. Las tablas chicas
+    (totales, firmas) no se parten."""
+    for tbl in doc.element.body.iter(qn("w:tbl")):
+        filas = tbl.findall(qn("w:tr"))
+        if not filas:
+            continue
+        for tr in filas:
+            trpr = tr.find(qn("w:trPr"))
+            if trpr is None:
+                trpr = tr.makeelement(qn("w:trPr"), {})
+                tc1 = tr.find(qn("w:tc"))
+                (tc1.addprevious(trpr) if tc1 is not None else tr.append(trpr))
+            if trpr.find(qn("w:cantSplit")) is None:
+                trpr.insert(0, trpr.makeelement(qn("w:cantSplit"), {}))
+        # fila de títulos de columnas: "Ítem / Descripción" o "CLAVE CATASTRAL"
+        i_tit = None
+        for i, tr in enumerate(filas[:6]):
+            t = texto_de(tr).upper()
+            if "DESCRIPCI" in t or "CLAVE CATASTRAL" in t:
+                i_tit = i
+                break
+        if len(filas) <= 6:
+            fin = len(filas) - 1  # tabla chica: entera en una página
+        elif i_tit is not None:
+            fin = min(i_tit + 2, len(filas) - 1)  # títulos + 2 filas de datos juntos
+            for tr in filas[:i_tit + 1]:
+                trpr = tr.find(qn("w:trPr"))
+                if trpr.find(qn("w:tblHeader")) is None:
+                    trpr.append(trpr.makeelement(qn("w:tblHeader"), {}))
+        else:
+            fin = 1
+        for tr in filas[:fin]:
+            _mantener_con_siguiente(tr)
+        # el párrafo anterior (que presenta la tabla) va con la tabla
+        prev = tbl.getprevious()
+        while prev is not None and prev.tag == qn("w:p") and not texto_de(prev).strip():
+            _mantener_con_siguiente_p(prev)
+            prev = prev.getprevious()
+        if prev is not None and prev.tag == qn("w:p"):
+            _mantener_con_siguiente_p(prev)
+
+
+def _mantener_con_siguiente_p(p) -> None:
+    ppr = _ppr(p)
+    if ppr.find(qn("w:keepNext")) is None:
+        estilo = ppr.find(qn("w:pStyle"))
+        e = ppr.makeelement(qn("w:keepNext"), {})
+        (estilo.addnext(e) if estilo is not None else ppr.insert(0, e))
+
+
+def _campo(p, instruccion: str, negrita=False):
+    """Agrega un campo de Word (PAGE, NUMPAGES) al párrafo."""
+    def run(hijo):
+        r = p._p.makeelement(qn("w:r"), {})
+        rpr = r.makeelement(qn("w:rPr"), {})
+        for etq, val in (("w:rFonts", {qn("w:ascii"): "Times New Roman", qn("w:hAnsi"): "Times New Roman"}),
+                         ("w:b", {}) if negrita else (None, None), ("w:sz", {qn("w:val"): "18"})):
+            if etq:
+                rpr.append(rpr.makeelement(qn(etq), val))
+        r.append(rpr)
+        r.append(hijo)
+        p._p.append(r)
+    run(p._p.makeelement(qn("w:fldChar"), {qn("w:fldCharType"): "begin"}))
+    it = p._p.makeelement(qn("w:instrText"), {"{http://www.w3.org/XML/1998/namespace}space": "preserve"})
+    it.text = f" {instruccion} "
+    run(it)
+    run(p._p.makeelement(qn("w:fldChar"), {qn("w:fldCharType"): "separate"}))
+    t = p._p.makeelement(qn("w:t"), {})
+    t.text = "1"
+    run(t)
+    run(p._p.makeelement(qn("w:fldChar"), {qn("w:fldCharType"): "end"}))
+
+
+def numerar_paginas(doc) -> None:
+    """'Página X de Y' a la derecha del pie de página (el pie del modelo es solo la imagen)."""
+    for sec in doc.sections:
+        pie = sec.footer
+        if any("PAGE" in (x.text or "") for x in pie._element.iter(qn("w:instrText"))):
+            continue
+        p = pie.add_paragraph()
+        p.alignment = 2
+        p.paragraph_format.space_before = Pt(0)
+        p.paragraph_format.space_after = Pt(0)
+        for texto, campo in (("Página ", "PAGE"), (" de ", "NUMPAGES")):
+            r = p.add_run(texto)
+            r.font.size = Pt(9)
+            r.font.name = "Times New Roman"
+            _campo(p, campo)
+        # renglón vacío debajo: así el número queda encima de la línea de dirección del pie
+        abajo = pie.add_paragraph()
+        abajo.paragraph_format.space_before = Pt(0)
+        abajo.paragraph_format.space_after = Pt(0)
+        abajo.paragraph_format.line_spacing = Pt(16)
 
 
 def _reemplazar_tabla_presupuesto(el_parrafo, parte: dict, dtc_tablas: list) -> None:
