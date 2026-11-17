@@ -86,9 +86,15 @@ async function cargarLote() {
   const ul = $("#listaLote");
   ul.innerHTML = l.dtcs.map((d) => `<li data-a="${esc(d.archivo)}" class="${d.archivo === actual ? "activo" : ""}">
       ${esc(d.archivo.replace(/\.docx$/i, ""))}<br>
-      <span class="chip ${d.estado === "generado" ? "generado" : d.estado === "nuevo" ? "nuevo" : "revision"}">${esc(d.estado)}</span>
+      <span class="chip ${d.estado === "generado" ? "generado" : d.estado === "nuevo" ? "nuevo" : "revision"}">${esc(d.estado)}${d.version ? " (v" + esc(d.version) + ")" : ""}</span>
+      ${d.estado === "generado" && !d.al_dia ? `<button class="rehacer" title="Vuelve a generar este convenio con las mejoras de la versión ${esc(l.version)}, con lo que ya se revisó y corrigió. El archivo anterior queda guardado en 'versiones anteriores'.">↻ Pasar a v${esc(l.version)}</button>` : ""}
       <button class="quitar" title="Quitar de la lista">✕</button></li>`).join("")
     || `<li class="tenue">Todavía no hay DTC cargados.</li>`;
+  const viejos = l.dtcs.filter((d) => d.estado === "generado" && !d.al_dia).length;
+  const bt = $("#btnRehacerTodos");
+  bt.hidden = viejos < 2;
+  bt.textContent = `↻ Pasar los ${viejos} convenios a la v${l.version}`;
+  $("#dondeGuardo").textContent = l.carpeta;
   INFORMES = l.informes;
   return l;
 }
@@ -96,6 +102,19 @@ async function cargarLote() {
 $("#listaLote").addEventListener("click", async (e) => {
   const li = e.target.closest("li[data-a]");
   if (!li) return;
+  if (e.target.classList.contains("rehacer")) {
+    velo(`<h2>Generando de nuevo…</h2><p>${esc(li.dataset.a)}</p><p class="tenue">Con lo que ya se revisó, con las mejoras de esta versión.</p>`);
+    try {
+      const r = await api("rehacer", { archivo: li.dataset.a });
+      velo(`<h2>Convenio actualizado</h2><p>${esc(r.nombre)}</p>${textoPaginas(r.paginas)}
+        ${r.anterior ? `<p class="tenue">El de antes quedó guardado en la carpeta "versiones anteriores".</p>` : ""}
+        <div class="pie"><button class="boton claro" id="vAbrir">Abrir el convenio</button><button class="boton" id="vListo">Listo</button></div>`);
+      $("#vAbrir").onclick = () => { api("abrir_archivo", { ruta: r.ruta }).catch((x) => aviso(x.message, true)); cerrarVelo(); };
+      $("#vListo").onclick = cerrarVelo;
+    } catch (err) { cerrarVelo(); aviso(err.message, true); }
+    cargarLote();
+    return;
+  }
   if (e.target.classList.contains("quitar")) {
     if (confirm("¿Quitar " + li.dataset.a + " de la lista? (no borra convenios ya generados)")) {
       await api("quitar", { archivo: li.dataset.a });
@@ -105,6 +124,19 @@ $("#listaLote").addEventListener("click", async (e) => {
     return;
   }
   abrirDtc(li.dataset.a);
+});
+
+$("#btnRehacerTodos").addEventListener("click", async () => {
+  velo(`<h2>Generando de nuevo todos los convenios…</h2><p class="tenue">Con lo que ya se revisó en cada uno, con las mejoras de esta versión. Puede tardar un poco (Word cuenta las páginas de cada uno).</p>`);
+  try {
+    const r = await api("rehacer_todos", {});
+    velo(`<h2>Listo</h2><p>${r.hechos.length} convenios actualizados.</p>
+      ${r.problemas.length ? `<p><b>Para revisar a mano:</b></p><ul>${r.problemas.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+      <p class="tenue">Los de antes quedaron en la carpeta "versiones anteriores".</p>
+      <div class="pie"><button class="boton" id="vListo">Listo</button></div>`);
+    $("#vListo").onclick = cerrarVelo;
+  } catch (err) { cerrarVelo(); aviso(err.message, true); }
+  cargarLote();
 });
 
 async function subir(archivos) {
@@ -595,6 +627,7 @@ $("#btnGenerar").addEventListener("click", async () => {
     const sig = (lote.dtcs.find((d) => d.archivo !== actual && d.estado !== "generado") || {}).archivo;
     velo(`<h2>Convenio generado</h2><p>${esc(r.nombre)}</p><p class="tenue">Carpeta: ${esc(r.carpeta)}</p>
       ${textoPaginas(r.paginas)}
+      ${r.anterior ? `<p class="tenue">El que había antes con ese nombre quedó guardado en la carpeta "versiones anteriores".</p>` : ""}
       <p class="tenue">Ábralo en Word y dele una última lectura antes de imprimir.</p>
       <div class="pie"><button class="boton claro" id="vCerrar">Cerrar</button>
       ${sig ? `<button class="boton claro" id="vSig">Siguiente DTC</button>` : ""}
@@ -640,7 +673,7 @@ const NOMBRES_CFG = {
   sufijo_numero: "Sigla del número de convenio", alcalde_comparecencia: "Alcalde (en la comparecencia)",
   alcalde_firma: "Alcalde (en la firma)", director_obras: "Director de Obras Públicas (administrador)",
   correo_gad: "Correo del GAD (domicilio)", elaborado_por: "Elaborado por", revisado_por: "Revisado por",
-  aprobado_por: "Aprobado por", carpeta_salida: "Carpeta donde se guardan los convenios (vacío = convenios_generados)",
+  aprobado_por: "Aprobado por", carpeta_salida: "Carpeta donde se guardan los convenios (vacío = Documentos\\Generador de convenios\\Convenios generados)",
 };
 $("#btnConfig").addEventListener("click", async () => {
   try {

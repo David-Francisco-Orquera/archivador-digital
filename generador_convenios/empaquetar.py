@@ -42,16 +42,22 @@ USO
    tabla de frentistas fila por fila (si vino como imagen, cada fila tiene arriba su recorte), marque
    "Leí el convenio completo", escriba su nombre y pulse "Generar convenio".
    Con "Previsualizar convenio" se ve el convenio tal como saldrá, antes de generarlo.
-6. El Word queda en la carpeta convenios_generados. Ábralo y dele una última lectura.
+6. El Word queda en Documentos\\Generador de convenios\\Convenios generados. Ábralo y dele una
+   última lectura.
    Si la computadora tiene Word, el programa cuenta las páginas y deja el convenio terminando en
    página impar (como el modelo); si no, lo avisa para revisarlo a mano.
 
 Todo lo que se cambia se guarda solo: puede cerrar y seguir después.
+Todo el trabajo (DTC cargados, revisiones, matriz, registro y convenios) se guarda en
+Documentos\\Generador de convenios, FUERA de la carpeta del programa.
 datos\\registro_revisiones.csv  quién generó cada convenio, cuándo y qué corrigió.
 
 ACTUALIZAR A UNA VERSIÓN NUEVA
-Cierre la ventana y copie la carpeta nueva ENCIMA de la suya ("Reemplazar"). La carpeta datos
-(matriz, borradores, registro) y los convenios generados se conservan.
+Cierre la ventana, descomprima la versión nueva donde quiera y ábrala: no se pierde nada, porque el
+trabajo está en Documentos. (Si venía de la 1.3 o anterior, la primera vez trae solo lo que estaba
+en la carpeta del programa viejo, si está al lado de la nueva o en la misma carpeta.)
+Los convenios ya generados muestran "Pasar a la versión nueva": los vuelve a generar con las
+mejoras, con lo que ya se revisó y corrigió. El archivo de antes queda en "versiones anteriores".
 """
 
 

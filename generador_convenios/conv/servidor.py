@@ -30,7 +30,7 @@ from .informe import leer_informe
 from .letras import a_decimal
 from .matriz import leer_matriz, puntaje
 from .preparar import preparar, resumen_montos, revisar_todo
-from .rutas import carpeta_datos, carpeta_salida, recurso
+from .rutas import carpeta_datos, carpeta_local, carpeta_salida, recurso, traer_trabajo_anterior
 from .texto import clave
 from .vista_dtc import dtc_a_html
 
@@ -142,8 +142,16 @@ def lista_lote() -> dict:
             estado = "generado"
         elif b.exists():
             estado = "en revisión"
-        dtcs.append({"archivo": f.name, "estado": estado, "generado": generados.get(f.name, "")})
-    return {"dtcs": dtcs, "informes": informes,
+        version = ""
+        if estado == "generado" and b.exists():
+            try:
+                version = json.loads(b.read_text(encoding="utf-8")).get("_version", "")
+            except ValueError:
+                pass
+        dtcs.append({"archivo": f.name, "estado": estado, "generado": generados.get(f.name, ""),
+                     "version": version, "al_dia": version == VERSION})
+    return {"dtcs": dtcs, "informes": informes, "version": VERSION,
+            "carpeta": str(carpeta_datos().parent),
             "matriz": {"cargada": ESTADO.matriz is not None, "filas": len(ESTADO.matriz or [])}}
 
 
@@ -151,13 +159,15 @@ def _registro() -> Path:
     return carpeta_datos() / "registro_revisiones.csv"
 
 
+def _filas_registro() -> list[dict]:
+    if not _registro().exists():
+        return []
+    with _registro().open(encoding="utf-8-sig", newline="") as f:
+        return list(csv.DictReader(f, delimiter=";"))
+
+
 def _generados() -> dict:
-    r = {}
-    if _registro().exists():
-        with _registro().open(encoding="utf-8-sig", newline="") as f:
-            for fila in csv.DictReader(f, delimiter=";"):
-                r[fila.get("dtc", "")] = fila.get("convenio", "")
-    return r
+    return {fila.get("dtc", ""): fila.get("convenio", "") for fila in _filas_registro()}
 
 
 # ------------------------------------------------------------------ armado de la respuesta
@@ -239,7 +249,23 @@ def _cambios(d: dict) -> list[str]:
     return cambios
 
 
-def generar_convenio(d: dict, revisor: str, aceptadas: list[str]) -> dict:
+def _guardar_anterior(salida: Path) -> str:
+    """Si el convenio ya existía, la versión de antes se guarda en 'versiones anteriores' (por si se
+    corrigió algo a mano en Word): nunca se pierde."""
+    if not salida.exists():
+        return ""
+    carpeta = salida.parent / "versiones anteriores"
+    carpeta.mkdir(exist_ok=True)
+    marca = datetime.fromtimestamp(salida.stat().st_mtime).strftime("%Y-%m-%d %H%M")
+    destino = carpeta / f"{salida.stem} ({marca}){salida.suffix}"
+    try:
+        salida.replace(destino)
+    except PermissionError:
+        raise ValueError(f"El convenio {salida.name} está abierto en Word. Ciérrelo y vuelva a intentar.") from None
+    return str(destino)
+
+
+def generar_convenio(d: dict, revisor: str, aceptadas: list[str], nota: str = "") -> dict:
     cfg = configuracion.cargar()
     ruta_dtc = carpeta_lote() / _nombre_seguro(d["archivo_dtc"])
     d["observaciones"] = revisar_todo(d)
@@ -253,6 +279,7 @@ def generar_convenio(d: dict, revisor: str, aceptadas: list[str]) -> dict:
     calle = re.sub(r"[^\w\s-]", "", d.get("via_titulo") or Path(d["archivo_dtc"]).stem)[:70].strip()
     nombre = f"CONVENIO {d['numero']}-{cfg['sufijo_numero']}-{d['anio']} {calle}.docx"
     salida = carpeta / _nombre_seguro(nombre)
+    anterior = _guardar_anterior(salida)
     generar(copy.deepcopy(d), cfg, ruta_dtc, salida)
     paginas = paginas_impares(salida)
     nuevo = not _registro().exists()
@@ -263,10 +290,48 @@ def generar_convenio(d: dict, revisor: str, aceptadas: list[str]) -> dict:
                         "observaciones_aceptadas"])
         w.writerow([datetime.now().strftime("%Y-%m-%d %H:%M"), d["archivo_dtc"], salida.name,
                     f"{d['numero']}-{cfg['sufijo_numero']}-{d['anio']}", revisor.strip(),
-                    " | ".join(_cambios(d))[:2000], " | ".join(aceptadas)[:2000]])
+                    (nota or " | ".join(_cambios(d)))[:2000], " | ".join(aceptadas)[:2000]])
+    d.update(_version=VERSION, _revisor=revisor.strip(), _aceptadas=list(aceptadas))
     _borrador(d["archivo_dtc"]).write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
     log.info("generado %s por %s", salida, revisor)
-    return {"ruta": str(salida), "nombre": salida.name, "carpeta": str(carpeta), "paginas": paginas}
+    return {"ruta": str(salida), "nombre": salida.name, "carpeta": str(carpeta), "paginas": paginas,
+            "anterior": anterior}
+
+
+def rehacer_convenio(nombre: str) -> dict:
+    """Vuelve a generar un convenio ya revisado con esta versión del programa (con lo que se revisó y
+    corrigió en su momento), sin volver a revisarlo."""
+    nombre = _nombre_seguro(nombre)
+    b = _borrador(nombre)
+    if not b.exists():
+        raise ValueError(f"No encuentro la revisión guardada de {nombre}.")
+    d = json.loads(b.read_text(encoding="utf-8"))
+    fila = next((f for f in reversed(_filas_registro()) if f.get("dtc") == nombre), {})
+    revisor = d.get("_revisor") or fila.get("revisado_por") or "(sin nombre)"
+    aceptadas = d.get("_aceptadas")
+    if aceptadas is None:
+        aceptadas = [x.strip() for x in (fila.get("observaciones_aceptadas") or "").split(" | ") if x.strip()]
+    try:
+        return generar_convenio(d, revisor, aceptadas, nota=f"Vuelto a generar con la versión {VERSION}")
+    except ValueError as e:
+        if "rojo" in str(e):
+            raise ValueError(f"{nombre}: esta versión encontró algo nuevo para revisar. Ábralo, revíselo y "
+                             f"genérelo desde ahí.") from None
+        raise
+
+
+def rehacer_todos() -> dict:
+    hechos, problemas = [], []
+    for item in lista_lote()["dtcs"]:
+        if item["estado"] != "generado" or item["al_dia"]:
+            continue
+        try:
+            r = rehacer_convenio(item["archivo"])
+            hechos.append(r["nombre"])
+        except Exception as e:  # noqa: BLE001
+            log.exception("rehacer %s", item["archivo"])
+            problemas.append(str(e))
+    return {"hechos": hechos, "problemas": problemas, "lote": lista_lote()}
 
 
 def paginas_impares(ruta: Path, pdf: Path | None = None) -> dict:
@@ -461,6 +526,14 @@ class Manejador(BaseHTTPRequestHandler):
         if ruta == "previsualizar":
             with ESTADO.lock:
                 return previsualizar(datos["datos"])
+        if ruta == "rehacer":
+            with ESTADO.lock:
+                r = rehacer_convenio(datos["archivo"])
+            r["lote"] = lista_lote()
+            return r
+        if ruta == "rehacer_todos":
+            with ESTADO.lock:
+                return rehacer_todos()
         if ruta == "generar":
             return generar_convenio(datos["datos"], datos.get("revisor", ""), datos.get("aceptadas", []))
         if ruta == "abrir_archivo":
@@ -506,7 +579,7 @@ def abrir_navegador(url: str) -> None:
             candidatos.append(Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe")
     for c in candidatos:
         if c.exists():
-            perfil = carpeta_datos() / "perfil_navegador"
+            perfil = carpeta_local() / "perfil_navegador"
             subprocess.Popen([str(c), f"--app={url}", f"--user-data-dir={perfil}", "--no-first-run",  # noqa: S603
                               "--disable-features=Translate", "--start-maximized"])
             return
@@ -515,6 +588,11 @@ def abrir_navegador(url: str) -> None:
 
 
 def ejecutar(abrir: bool = True) -> None:
+    try:
+        for x in traer_trabajo_anterior():
+            log.info("trabajo de una versión anterior copiado: %s", x)
+    except Exception:  # noqa: BLE001
+        log.exception("copiar trabajo anterior")
     srv = iniciar()
     url = f"http://127.0.0.1:{srv.server_port}/"
     log.info("Generador de convenios %s en %s", VERSION, url)
