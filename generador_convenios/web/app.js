@@ -95,6 +95,16 @@ async function cargarLote() {
   bt.hidden = viejos < 2;
   bt.textContent = `↻ Pasar los ${viejos} convenios a la v${l.version}`;
   $("#dondeGuardo").textContent = l.carpeta;
+  const w = l.words;
+  CARPETA_WORDS = w.carpeta;
+  const n = w.por_ordenar.length;
+  $("#wordsEstado").innerHTML = (w.total ? `${w.total} en la carpeta. ` : "") + (n
+    ? `<b>${n} por ordenar</b> con esta versión.`
+    : w.total ? "Todos ordenados con esta versión." : "")
+    + ` Si tiene convenios Word hechos antes, cópielos en la carpeta de convenios: se ordenan sus hojas y, al abrir su DTC, se trae lo que ya estaba llenado.`;
+  const bo = $("#btnOrdenarCarpeta");
+  bo.hidden = !n;
+  bo.textContent = n === 1 ? "Ordenar las hojas del Word" : `Ordenar las hojas de los ${n} Word`;
   INFORMES = l.informes;
   return l;
 }
@@ -136,6 +146,50 @@ $("#btnRehacerTodos").addEventListener("click", async () => {
       <div class="pie"><button class="boton" id="vListo">Listo</button></div>`);
     $("#vListo").onclick = cerrarVelo;
   } catch (err) { cerrarVelo(); aviso(err.message, true); }
+  cargarLote();
+});
+
+let CARPETA_WORDS = "";
+$("#btnAbrirCarpeta").addEventListener("click", () => api("abrir_archivo", { ruta: CARPETA_WORDS }).catch((x) => aviso(x.message, true)));
+$("#btnOrdenarCarpeta").addEventListener("click", async () => {
+  velo(`<h2>Ordenando las hojas de los convenios…</h2><p class="tenue">Sin cambiar el texto: firmas en hoja propia, bloques y tablas sin partirse y final en página impar (con Word). Puede tardar un poco con cada uno.</p>`);
+  try {
+    const r = await api("ordenar_carpeta", {});
+    mostrarOrdenados(r.hechos, r.problemas, r.carpeta, "Los de antes quedaron en la carpeta \"versiones anteriores\".");
+  } catch (err) { cerrarVelo(); if (err.message !== "bloqueado") aviso(err.message, true); }
+  cargarLote();
+});
+
+function mostrarOrdenados(hechos, problemas, carpeta, nota) {
+  velo(`<h2>Listo</h2>
+    ${hechos.map((r) => `<p><b>${esc(r.nombre)}</b></p>${textoPaginas(r.paginas)}`).join("")}
+    ${problemas.length ? `<p><b>No se pudieron ordenar:</b></p><ul>${problemas.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+    ${hechos.length ? `<p class="tenue">Quedaron en: ${esc(carpeta)}. ${esc(nota)}</p>` : ""}
+    <div class="pie">${hechos.length ? `<button class="boton claro" id="vCarpeta">Abrir la carpeta</button>` : ""}
+    <button class="boton" id="vListo">Listo</button></div>`);
+  if (hechos.length) $("#vCarpeta").onclick = () => api("abrir_archivo", { ruta: carpeta }).catch((x) => aviso(x.message, true));
+  $("#vListo").onclick = cerrarVelo;
+}
+
+$("#wordsHechos").addEventListener("change", async (e) => {
+  const archivos = Array.from(e.target.files);
+  e.target.value = "";
+  if (!archivos.length) return;
+  const hechos = [], problemas = [];
+  let carpeta = "";
+  for (const [i, f] of archivos.entries()) {
+    velo(`<h2>Ordenando las hojas… (${i + 1} de ${archivos.length})</h2><p>${esc(f.name)}</p>
+      <p class="tenue">Sin cambiar el texto: firmas en hoja propia, bloques y tablas sin partirse y final en página impar (con Word).</p>`);
+    try {
+      const r = await api("ordenar?nombre=" + encodeURIComponent(f.name), undefined, await f.arrayBuffer());
+      hechos.push(r);
+      carpeta = r.carpeta;
+    } catch (err) {
+      if (err.message === "bloqueado") return;
+      problemas.push(err.message);
+    }
+  }
+  mostrarOrdenados(hechos, problemas, carpeta, "Los Word que eligió no se tocaron.");
   cargarLote();
 });
 

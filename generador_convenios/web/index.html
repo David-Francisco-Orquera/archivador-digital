@@ -13,6 +13,9 @@
     <label class="boton">Cargar DTC, informes o matriz
       <input id="archivos" type="file" multiple accept=".docx,.xlsx" hidden>
     </label>
+    <label class="boton claro" title="Para convenios Word ya hechos (con cualquier versión): ordena las hojas sin cambiar el texto. El Word que elija no se modifica; el ordenado queda en la carpeta de convenios generados.">Ordenar hojas de un convenio Word
+      <input id="wordsHechos" type="file" multiple accept=".docx" hidden>
+    </label>
     <button id="btnConfig" class="boton claro">Configuración</button>
   </div>
 </header>
@@ -23,6 +26,12 @@
     <div id="estadoMatriz" class="matriz"></div>
     <ul id="listaLote"></ul>
     <button id="btnRehacerTodos" class="boton claro rehacer-todos" hidden></button>
+    <div class="words">
+      <h2>Convenios Word</h2>
+      <p id="wordsEstado" class="ayuda"></p>
+      <button id="btnOrdenarCarpeta" class="boton rehacer-todos" hidden></button>
+      <button id="btnAbrirCarpeta" class="boton claro rehacer-todos">Abrir la carpeta de convenios</button>
+    </div>
     <p class="ayuda">Arrastre aquí (o con el botón de arriba) los DTC, los informes de viabilidad y la
       MATRIZ DE ACTAS COMPROMISO. Todo se queda en esta computadora.</p>
     <p class="ayuda">Lo hecho se guarda en <b id="dondeGuardo"></b>, fuera del programa: al bajar una

@@ -387,18 +387,7 @@ def generar(datos: dict, cfg: dict, ruta_dtc: str | Path | None, salida: str | P
             poner_texto(p, [("Mail:", True), ("\t\t", True), (rep.get("correo") or "", False)])
 
     # la última hoja: el párrafo final y las firmas siempre empiezan en una hoja propia (como el modelo)
-    final = _buscar(doc, "Para constancia y conformidad", contiene=True)
-    final.paragraph_format.page_break_before = True
-    x = final._p.getprevious()  # sin renglones vacíos sueltos arriba de las firmas
-    while x is not None:
-        anterior = x.getprevious()
-        if x.tag in (qn("w:bookmarkStart"), qn("w:bookmarkEnd")):
-            pass
-        elif x.tag == qn("w:p") and not texto_de(x).strip() and x.find(".//" + qn("w:drawing")) is None:
-            quitar(x)
-        else:
-            break
-        x = anterior
+    firmas_en_hoja_propia(doc)
 
     # firmas
     poner_texto(_buscar(doc, "ING. ", desde=i_rep), cfg["alcalde_firma"])
@@ -486,6 +475,56 @@ def tablas_sin_cortes(doc) -> None:
 
 
 TITULO = re.compile(r"^(CLÁUSULA\b|[A-ZÁÉÍÓÚÑ]+\.-\s)")
+
+
+def firmas_en_hoja_propia(doc) -> None:
+    final = _buscar(doc, "Para constancia y conformidad", contiene=True)
+    final.paragraph_format.page_break_before = True
+    x = final._p.getprevious()  # sin renglones vacíos sueltos arriba de las firmas
+    while x is not None:
+        anterior = x.getprevious()
+        if x.tag in (qn("w:bookmarkStart"), qn("w:bookmarkEnd")):
+            pass
+        elif x.tag == qn("w:p") and not texto_de(x).strip() and x.find(".//" + qn("w:drawing")) is None:
+            quitar(x)
+        else:
+            break
+        x = anterior
+
+
+def ordenar_convenio(entrada: str | Path, salida: str | Path) -> Path:
+    """Ordena las hojas de un convenio Word ya hecho (con cualquier versión del programa) sin tocar el
+    texto: quita los saltos de página que se habían puesto, deja las firmas en hoja propia, que no se
+    partan las tablas ni los bloques del final, y numera las páginas si faltaba."""
+    doc = docx.Document(str(entrada))
+    body = doc.element.body
+    if not any(texto_de(p).strip().startswith("Para constancia y conformidad") for p in body.iter(qn("w:p"))):
+        raise ValueError("Este Word no parece un convenio de cogestión (no tiene el párrafo "
+                         "'Para constancia y conformidad').")
+    for p in body.iter(qn("w:p")):
+        ppr = p.find(qn("w:pPr"))
+        if ppr is not None:
+            for e in ppr.findall(qn("w:pageBreakBefore")):
+                ppr.remove(e)
+    for br in list(body.iter(qn("w:br"))):  # saltos de página puestos a mano o por la versión anterior
+        if br.get(qn("w:type")) != "page":
+            continue
+        r = br.getparent()
+        r.remove(br)
+        if r.tag == qn("w:r") and not [c for c in r if c.tag != qn("w:rPr")]:
+            p = r.getparent()
+            p.remove(r)
+            if p.tag == qn("w:p") and p.getparent() is body and not texto_de(p) \
+                    and p.find(".//" + qn("w:r")) is None and p.find(".//" + qn("w:sectPr")) is None:
+                quitar(p)  # el párrafo solo tenía el salto
+    firmas_en_hoja_propia(doc)
+    tablas_sin_cortes(doc)
+    bloques_juntos(doc)
+    numerar_paginas(doc)
+    salida = Path(salida)
+    salida.parent.mkdir(parents=True, exist_ok=True)
+    doc.save(str(salida))
+    return salida
 
 
 def bloques_juntos(doc) -> None:
