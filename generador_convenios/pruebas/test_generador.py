@@ -242,8 +242,9 @@ def test_ordenar_word_ya_hecho(tmp_path):
     nuevo = docx.Document(str(ordenar_convenio(tmp_path / "viejo.docx", tmp_path / "nuevo.docx")))
     textos = lambda d: [p.text for p in d.paragraphs if p.text.strip()]  # noqa: E731
     assert textos(nuevo) == textos(viejo)
-    saltos = [p.text[:20] for p in nuevo.paragraphs if p.paragraph_format.page_break_before]
-    assert saltos == ["Para constancia y co"]
+    ps = nuevo.paragraphs
+    saltos = [i for i, p in enumerate(ps) if p.paragraph_format.page_break_before]
+    assert len(saltos) == 1 and ps[saltos[0] - 1].text.startswith("Para constancia")
     assert not [b for b in nuevo.element.body.iter(qn("w:br")) if b.get(qn("w:type")) == "page"]
     with pytest.raises(ValueError):
         ordenar_convenio(dtc, tmp_path / "x.docx")
@@ -328,10 +329,13 @@ def test_cierre_del_convenio_sin_hojas_sueltas(tmp_path):
     t = [p.text.strip() for p in ps]
     i_rep = t.index("REPRESENTANTE DE LA VIA")
     i_fin = next(i for i, x in enumerate(t) if x.startswith("Para constancia"))
-    assert ps[i_fin].paragraph_format.page_break_before
-    assert t[i_fin - 1]  # sin renglones vacíos antes de la hoja de firmas
-    ultimo = max(i for i in range(i_rep, i_fin) if t[i])
-    assert all(ps[i].paragraph_format.keep_with_next for i in range(i_rep, ultimo))
+    assert not ps[i_fin].paragraph_format.page_break_before  # va con la cláusula décima segunda
+    assert ps[i_fin + 1].paragraph_format.page_break_before  # la última hoja: solo las firmas
+    assert not t[i_fin - 1] and t[i_fin - 2]  # un solo renglón vacío antes del párrafo
+    assert all(ps[i].paragraph_format.keep_with_next for i in range(i_rep, i_fin))
+    assert not ps[i_fin].paragraph_format.keep_with_next
+    saltos = [i for i, p in enumerate(ps) if p.paragraph_format.page_break_before]
+    assert saltos == [i_fin + 1]
     assert doc.styles["Normal"].paragraph_format.widow_control
 
 
