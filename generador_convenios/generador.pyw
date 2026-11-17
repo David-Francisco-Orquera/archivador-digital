@@ -43,6 +43,11 @@ def diagnostico() -> int:
         srv.server_close()
         return f"puerto {puerto}"
     prueba("servidor local", servidor)
+    try:  # informativo: sin Word el programa funciona, pero no cuenta páginas ni saca PDF
+        import comtypes.client  # noqa: F401
+        lineas.append("OK   comtypes (para usar Word si está instalado)")
+    except Exception as e:  # noqa: BLE001
+        lineas.append(f"AVISO comtypes: {e}")
     log = carpeta_base() / "logs"
     log.mkdir(exist_ok=True)
     (log / "diagnostico.txt").write_text("\n".join(lineas) + "\n", encoding="utf-8")

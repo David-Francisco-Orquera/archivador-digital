@@ -420,8 +420,75 @@ function resaltar(el) {
   el.classList.add("resaltado");
   el.scrollIntoView({ behavior: "smooth", block: "center" });
 }
+// Dónde suele estar en el DTC cada dato que hay que completar
+const PISTAS = {
+  numero: { nota: "El número de convenio no viene en el DTC: es el que asigna la Dirección." },
+  anio: { nota: "El año va con el número de convenio (normalmente el de la fecha de suscripción)." },
+  fecha: { re: [/^\d{1,2}\/\d{1,2}\/\d{4}$/], nota: "La fecha de suscripción la pone usted. En el DTC se marca su fecha: el convenio no puede ser anterior." },
+  memorando_viabilidad: { re: [/viabilidad/i, /memorando/i], nota: "Suele estar en el Informe Técnico de Viabilidad o en el memorando con que llegó. Se marca en el DTC la mención más parecida." },
+  barrios: { re: [/\bbarrios?\s+(?!correspondientes)[A-Za-zÁÉÍÓÚÑáéíóúñ]/i, /\bsector\b/i, /\bbarrio\b/i], nota: "Los barrios suelen nombrarse en el primer antecedente (el oficio del barrio)." },
+  parroquia: { re: [/parroquia/i], nota: "La parroquia está en el título PROYECTO del DTC y en la matriz de actas." },
+  "representante.nombre": { re: [/president[ae]/i, /representante/i, /\b(Sr|Sra|Ing|Lcdo|Lcda|Dr|Dra)\.\s/, /señor|señora/i, /coordinador|moradora?/i], nota: "El representante suele nombrarse en el primer antecedente (quien firma el oficio). También está en la matriz de actas." },
+  "representante.cedula": { re: [/\bC\.?\s?C\.?\s?\d/, /c[ée]dula/i], nota: "La cédula del representante normalmente no viene en el DTC: está en el acta compromiso, o en la tabla de frentistas si también es frentista." },
+  "representante.telefono": { re: [/tel[ée]fono|celular/i, /\b09\d{8}\b/], nota: "El teléfono normalmente no viene en el DTC: está en el oficio o en el acta compromiso." },
+  "representante.correo": { re: [/@/, /correo/i], nota: "El correo normalmente no viene en el DTC: está en el oficio o en el acta compromiso." },
+  "representante.calle": { re: [/^PROYECTO/i], nota: "La calle del representante: por defecto, la vía del proyecto." },
+  objetivo_general: { nota: "El objetivo general se cita del Informe Técnico de Viabilidad (elíjalo en la lista de informes)." },
+};
+
+function marcarPalabras(el, re) {
+  const g = new RegExp(re.source, re.flags.includes("g") ? re.flags : re.flags + "g");
+  const nodos = [];
+  const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  while (w.nextNode()) nodos.push(w.currentNode);
+  for (const n of nodos) {
+    const t = n.nodeValue;
+    g.lastIndex = 0;
+    if (!g.test(t)) continue;
+    g.lastIndex = 0;
+    const frag = document.createDocumentFragment();
+    let i = 0, m;
+    while ((m = g.exec(t)) && m[0]) {
+      frag.append(t.slice(i, m.index));
+      const mk = document.createElement("mark");
+      mk.className = "pista";
+      mk.textContent = m[0];
+      frag.append(mk);
+      i = m.index + m[0].length;
+    }
+    frag.append(t.slice(i));
+    n.replaceWith(frag);
+  }
+}
+function quitarPistas() {
+  for (const mk of $$("#dtc mark.pista")) mk.replaceWith(document.createTextNode(mk.textContent));
+  $("#dtc").normalize();
+}
+function pista(c) {
+  const p = PISTAS[c];
+  const nota = $("#pistaDtc");
+  quitarPistas();
+  let hallado = null, re = null;
+  for (const r of p.re || []) {
+    hallado = $$("#dtc .dtc-p, #dtc .dtc-tabla").find((x) => r.test(x.textContent));
+    if (hallado) { re = r; break; }
+  }
+  if (hallado) {
+    resaltar(hallado);
+    marcarPalabras(hallado, re);
+  } else {
+    resaltar(null);
+  }
+  nota.innerHTML = `<b>Dónde buscar:</b> ${esc(p.nota || "")}${p.re && !hallado ? " <i>(no aparece en este DTC)</i>" : ""}`;
+  nota.hidden = false;
+}
+
 function irADtc(el) {
   if (!el) return;
+  const cl = el.dataset.c || el.dataset.k;
+  if (PISTAS[el.dataset.k] || PISTAS[cl]) return pista(PISTAS[el.dataset.k] ? el.dataset.k : cl);
+  $("#pistaDtc").hidden = true;
+  quitarPistas();
   if (el.closest(".marco-fr") || el.closest("table.fr")) {
     const img = $$("#dtc .dtc-img")[0] || $$("#dtc table").find((t) => /CLAVE CATASTRAL/i.test(t.textContent));
     return resaltar(img);
@@ -527,6 +594,7 @@ $("#btnGenerar").addEventListener("click", async () => {
     const lote = await cargarLote();
     const sig = (lote.dtcs.find((d) => d.archivo !== actual && d.estado !== "generado") || {}).archivo;
     velo(`<h2>Convenio generado</h2><p>${esc(r.nombre)}</p><p class="tenue">Carpeta: ${esc(r.carpeta)}</p>
+      ${textoPaginas(r.paginas)}
       <p class="tenue">Ábralo en Word y dele una última lectura antes de imprimir.</p>
       <div class="pie"><button class="boton claro" id="vCerrar">Cerrar</button>
       ${sig ? `<button class="boton claro" id="vSig">Siguiente DTC</button>` : ""}
@@ -538,6 +606,33 @@ $("#btnGenerar").addEventListener("click", async () => {
     if (e.message !== "bloqueado") aviso(e.message, true);
   }
   puerta();
+});
+
+function textoPaginas(p) {
+  if (!p) return "";
+  if (p.aviso) return `<p class="nota rojo">${esc(p.aviso)}</p>`;
+  return `<p>${p.paginas} páginas${p.impar ? " (termina en página impar)" : ""}.${p.ajuste ? " " + esc(p.ajuste) : ""}</p>`;
+}
+
+// ------------------------------------------------------------------ previsualización
+$("#btnVista").addEventListener("click", async () => {
+  velo(`<div class="cargando"><div class="giro"></div><div><b>Armando la vista previa…</b><br>
+    <span class="tenue">Se arma el convenio igual que al generarlo (con Word, si está instalado), sin guardarlo como generado.</span></div></div>`);
+  try {
+    const r = await api("previsualizar", { datos: D });
+    const pend = (D.observaciones || []).filter((o) => o.nivel === "rojo" && !aceptadas.has(o.mensaje)).length;
+    $("#caja").classList.add("grande");
+    $("#caja").innerHTML = `<div class="vista-cab"><h2>Vista previa</h2>
+        ${textoPaginas(r.paginas)}
+        ${pend ? `<span class="nota rojo">Todavía hay ${pend} cosas en rojo: lo que falta sale con rayas.</span>` : ""}
+        <button class="boton" id="vListo">Cerrar vista previa</button></div>
+      ${r.tipo === "pdf" ? `<iframe class="vista-pdf" src="${r.url}#view=FitH"></iframe>`
+        : `<p class="nota">Vista aproximada (esta computadora no tiene Word: no se ven los saltos de página ni el número de páginas).</p><div class="vista-html hoja">${r.html}</div>`}`;
+    $("#vListo").onclick = () => { $("#caja").classList.remove("grande"); cerrarVelo(); };
+  } catch (e) {
+    cerrarVelo();
+    if (e.message !== "bloqueado") aviso(e.message, true);
+  }
 });
 
 // ------------------------------------------------------------------ configuración

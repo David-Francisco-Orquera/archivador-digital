@@ -161,3 +161,14 @@ table.ed.fr tr.recorte img { max-width: none; width: 1100px; }
 .aviso { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #1f2933; color: #fff;
   padding: 10px 16px; border-radius: 8px; z-index: 20; max-width: 80vw; }
 .aviso.error { background: var(--rojo); }
+
+.pista-dtc { padding: 7px 12px; background: #fff7d6; border-bottom: 1px solid #f0d88a; font-size: 12.5px; }
+mark.pista { background: #ffd54a; padding: 0 1px; border-radius: 2px; }
+#btnVista { margin-bottom: 8px; }
+.caja.grande { width: 96vw; height: 94vh; max-height: 94vh; display: flex; flex-direction: column; padding: 12px; }
+.vista-cab { display: flex; align-items: center; gap: 14px; margin-bottom: 8px; flex-wrap: wrap; }
+.vista-cab h2, .vista-cab p { margin: 0; }
+.vista-cab .boton { margin-left: auto; }
+.vista-pdf { flex: 1; width: 100%; border: 1px solid var(--borde); }
+.vista-html { flex: 1; overflow: auto; border: 1px solid var(--borde); font-family: "Times New Roman", serif; }
+.vista-html { padding: 30px max(20px, calc(50% - 430px)); }

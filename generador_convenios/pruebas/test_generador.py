@@ -177,5 +177,106 @@ def test_servidor_responde(tmp_path, monkeypatch):
         srv.shutdown()
 
 
+class _Formato:
+    def __init__(self, doc, texto):
+        self.doc, self.texto = doc, texto
+
+    @property
+    def PageBreakBefore(self):  # noqa: N802
+        return self.texto in self.doc.saltos
+
+    @PageBreakBefore.setter
+    def PageBreakBefore(self, v):  # noqa: N802
+        (self.doc.saltos.add if v else self.doc.saltos.discard)(self.texto)
+
+
+class _DocFalso:
+    """Imita lo justo de Word: el salto antes de 'CLÁUSULA DÉCIMA SEGUNDA' suma una página;
+    el de 'Para constancia' no cambia nada (ya estaba arriba de la página)."""
+
+    def __init__(self):
+        self.saltos, self.encontrado, self.cerrado = set(), None, False
+        self.Content = self
+        self.Find = self
+        self.Fields = self
+
+    def Repaginate(self):  # noqa: N802
+        pass
+
+    def ComputeStatistics(self, _):  # noqa: N802
+        return 16 + (1 if "CLÁUSULA DÉCIMA SEGUNDA" in self.saltos else 0)
+
+    # Find
+    def ClearFormatting(self):  # noqa: N802
+        pass
+
+    def Execute(self):  # noqa: N802
+        if self.encontrado is None:
+            self.encontrado = self.Text
+            return True
+        self.encontrado = None
+        return False
+
+    def Collapse(self, _):  # noqa: N802
+        pass
+
+    @property
+    def Start(self):  # noqa: N802
+        return 0
+
+    @property
+    def End(self):  # noqa: N802
+        return 1
+
+    def Range(self, a, b):  # noqa: N802
+        doc, texto = self, self.Text
+
+        class R:
+            class Paragraphs:
+                @staticmethod
+                def Item(_):  # noqa: N802
+                    class P:
+                        Format = _Formato(doc, texto)
+                    return P
+        return R
+
+    def Update(self):  # noqa: N802
+        pass
+
+    def Save(self):  # noqa: N802
+        pass
+
+    def Close(self, _):  # noqa: N802
+        self.cerrado = True
+
+
+def test_paginas_impares_con_word_falso(monkeypatch, tmp_path):
+    from conv import word
+    doc = _DocFalso()
+
+    class Word:
+        Documents = type("D", (), {"Open": staticmethod(lambda *a: doc)})
+
+        def Quit(self, _):  # noqa: N802
+            pass
+    monkeypatch.setattr(word, "_abrir_word", lambda: Word())
+    r = word.ajustar_paginas(tmp_path / "x.docx")
+    assert r["paginas"] == 17 and r["impar"]
+    assert doc.saltos == {"CLÁUSULA DÉCIMA SEGUNDA"} and doc.cerrado
+
+
+def test_formato_tablas_y_numero_de_pagina(tmp_path):
+    dtc = crear_dtc(tmp_path / "dtc.docx")
+    d = preparar(dtc)
+    salida = generar(d, dict(POR_DEFECTO), dtc, tmp_path / "conv.docx")
+    doc = docx.Document(str(salida))
+    from docx.oxml.ns import qn
+    instr = " ".join(x.text for x in doc.sections[0].footer._element.iter(qn("w:instrText")))
+    assert "PAGE" in instr and "NUMPAGES" in instr
+    for t in doc.tables:
+        assert all(tr.find(qn("w:trPr")) is not None and tr.find(qn("w:trPr")).find(qn("w:cantSplit")) is not None
+                   for tr in t._tbl.findall(qn("w:tr")))
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))

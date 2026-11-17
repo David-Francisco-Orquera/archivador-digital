@@ -254,6 +254,7 @@ def generar_convenio(d: dict, revisor: str, aceptadas: list[str]) -> dict:
     nombre = f"CONVENIO {d['numero']}-{cfg['sufijo_numero']}-{d['anio']} {calle}.docx"
     salida = carpeta / _nombre_seguro(nombre)
     generar(copy.deepcopy(d), cfg, ruta_dtc, salida)
+    paginas = paginas_impares(salida)
     nuevo = not _registro().exists()
     with _registro().open("a", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f, delimiter=";")
@@ -265,7 +266,51 @@ def generar_convenio(d: dict, revisor: str, aceptadas: list[str]) -> dict:
                     " | ".join(_cambios(d))[:2000], " | ".join(aceptadas)[:2000]])
     _borrador(d["archivo_dtc"]).write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
     log.info("generado %s por %s", salida, revisor)
-    return {"ruta": str(salida), "nombre": salida.name, "carpeta": str(carpeta)}
+    return {"ruta": str(salida), "nombre": salida.name, "carpeta": str(carpeta), "paginas": paginas}
+
+
+def paginas_impares(ruta: Path, pdf: Path | None = None) -> dict:
+    """Con Word: deja el convenio en número impar de páginas (y saca el PDF si se pide)."""
+    from .word import SinWord, ajustar_paginas
+    try:
+        return ajustar_paginas(ruta, pdf)
+    except SinWord as e:
+        log.warning("sin Word: %s", e)
+        return {"paginas": 0, "impar": None, "ajuste": "", "pdf": "",
+                "aviso": "No se pudo usar Word para contar las páginas. Al abrir el convenio, revise que "
+                         "termine en página impar (si no, pase las firmas a una página nueva)."}
+    except Exception as e:  # noqa: BLE001
+        log.exception("Word falló")
+        return {"paginas": 0, "impar": None, "ajuste": "", "pdf": "",
+                "aviso": f"Word no pudo contar las páginas ({e}). Revise a mano que termine en página impar."}
+
+
+def carpeta_vista() -> Path:
+    d = carpeta_datos() / "vista"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def previsualizar(d: dict) -> dict:
+    """Arma el convenio en una carpeta aparte (no cuenta como generado) para verlo antes."""
+    cfg = configuracion.cargar()
+    ruta_dtc = carpeta_lote() / _nombre_seguro(d["archivo_dtc"])
+    for viejo in carpeta_vista().glob("vista*"):
+        try:
+            viejo.unlink()
+        except OSError:
+            pass
+    marca = datetime.now().strftime("%H%M%S")
+    docx_v = carpeta_vista() / f"vista_{marca}.docx"
+    generar(copy.deepcopy(d), cfg, ruta_dtc, docx_v)
+    pdf = carpeta_vista() / f"vista_{marca}.pdf"
+    info = paginas_impares(docx_v, pdf)
+    r = {"paginas": info}
+    if info.get("pdf") and pdf.exists():
+        r.update(tipo="pdf", url=f"/api/vista.pdf?archivo={pdf.name}")
+    else:
+        r.update(tipo="html", html=dtc_a_html(docx_v))
+    return r
 
 
 def abrir_en_windows(ruta: str) -> None:
@@ -301,6 +346,20 @@ class Manejador(BaseHTTPRequestHandler):
 
     def do_GET(self):  # noqa: N802
         url = urlparse(self.path)
+        if url.path == "/api/vista.pdf":
+            nombre = _nombre_seguro(parse_qs(url.query).get("archivo", [""])[0])
+            ruta = carpeta_vista() / nombre
+            if not (nombre.startswith("vista_") and ruta.is_file()):
+                self.send_error(404)
+                return
+            datos = ruta.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/pdf")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(datos)))
+            self.end_headers()
+            self.wfile.write(datos)
+            return
         if url.path.startswith("/api/"):
             return self._api("GET", url)
         archivo = "index.html" if url.path in ("", "/") else unquote(url.path.lstrip("/"))
@@ -385,6 +444,9 @@ class Manejador(BaseHTTPRequestHandler):
             r = responder_datos(d, cfg)
             _borrador(d["archivo_dtc"]).write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
             return r
+        if ruta == "previsualizar":
+            with ESTADO.lock:
+                return previsualizar(datos["datos"])
         if ruta == "generar":
             return generar_convenio(datos["datos"], datos.get("revisor", ""), datos.get("aceptadas", []))
         if ruta == "abrir_archivo":
