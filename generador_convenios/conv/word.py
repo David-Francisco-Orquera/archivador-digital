@@ -20,8 +20,12 @@ WD_EXPORT_PDF = 17
 WD_PAGE_BREAK = 7
 # Lugares donde se puede empezar página nueva para que el total quede impar (del final hacia atrás).
 # Siempre queda el bloque de firmas junto con el último párrafo, como en el modelo.
-CORTES = ("Para constancia y conformidad", "CLÁUSULA DÉCIMA SEGUNDA", "REPRESENTANTE DE LA VIA",
-          "EL GAD MUNICIPAL DE IBARRA", "CLÁUSULA DÉCIMA PRIMERA", "CLÁUSULA DÉCIMA ")
+# El párrafo final con las firmas ya empieza siempre en hoja propia. Si el total sale par, se pasa a
+# página nueva una cláusula anterior (de la más cercana al final hacia atrás) hasta que quede impar.
+CORTES = ("CLÁUSULA DÉCIMA SEGUNDA", "REPRESENTANTE DE LA VIA", "EL GAD MUNICIPAL DE IBARRA",
+          "CLÁUSULA DÉCIMA PRIMERA", "CLÁUSULA DÉCIMA.", "CLÁUSULA NOVENA", "CLÁUSULA OCTAVA",
+          "CLÁUSULA SEPTIMA", "CLÁUSULA SÉPTIMA", "CLÁUSULA SEXTA")
+FINAL = "Para constancia y conformidad"
 
 
 class SinWord(RuntimeError):
@@ -65,7 +69,7 @@ def _paginas(documento) -> int:
     return int(documento.ComputeStatistics(WD_STAT_PAGES))
 
 
-def _salto_antes(documento, texto: str, poner: bool) -> bool:
+def _salto_antes(documento, texto: str, poner: bool, extra: bool = False) -> bool:
     rango = documento.Content
     f = rango.Find
     f.ClearFormatting()
@@ -80,7 +84,13 @@ def _salto_antes(documento, texto: str, poner: bool) -> bool:
     if ultimo is None:
         return False
     r = documento.Range(ultimo[0], ultimo[1])
-    r.Paragraphs.Item(1).Format.PageBreakBefore = bool(poner)
+    parrafo = r.Paragraphs.Item(1)
+    if extra:  # un salto de página más, al inicio del párrafo (deja una hoja vacía)
+        inicio = parrafo.Range
+        inicio.Collapse(1)
+        inicio.InsertBreak(WD_PAGE_BREAK)
+        return True
+    parrafo.Format.PageBreakBefore = bool(poner)
     return True
 
 
@@ -106,12 +116,10 @@ def ajustar_paginas(ruta_docx: str | Path, ruta_pdf: str | Path | None = None) -
                     n, ajuste = n2, f"Se pasó \"{texto}…\" a una página nueva para terminar en página impar."
                     break
                 _salto_antes(documento, texto, False)
-            else:  # último recurso: una página libre al final
-                fin = documento.Content
-                fin.Collapse(0)
-                fin.InsertBreak(WD_PAGE_BREAK)
-                n = _paginas(documento)
-                ajuste = "Se agregó una página en blanco al final para terminar en página impar."
+            else:  # último recurso: una hoja en blanco antes de la hoja de firmas
+                if _salto_antes(documento, FINAL, True, extra=True):
+                    n = _paginas(documento)
+                    ajuste = "Se dejó una hoja en blanco antes de la hoja de firmas para terminar en página impar."
         documento.Fields.Update()
         documento.Save()
         pdf = ""
