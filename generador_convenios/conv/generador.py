@@ -390,9 +390,14 @@ def generar(datos: dict, cfg: dict, ruta_dtc: str | Path | None, salida: str | P
     final = _buscar(doc, "Para constancia y conformidad", contiene=True)
     final.paragraph_format.page_break_before = True
     x = final._p.getprevious()  # sin renglones vacíos sueltos arriba de las firmas
-    while x is not None and x.tag == qn("w:p") and not texto_de(x).strip() and x.find(".//" + qn("w:drawing")) is None:
+    while x is not None:
         anterior = x.getprevious()
-        quitar(x)
+        if x.tag in (qn("w:bookmarkStart"), qn("w:bookmarkEnd")):
+            pass
+        elif x.tag == qn("w:p") and not texto_de(x).strip() and x.find(".//" + qn("w:drawing")) is None:
+            quitar(x)
+        else:
+            break
         x = anterior
 
     # firmas
@@ -405,6 +410,7 @@ def generar(datos: dict, cfg: dict, ruta_dtc: str | Path | None, salida: str | P
         _celda_texto(fila.cells[1]._tc, cfg[clave_cfg])
 
     tablas_sin_cortes(doc)
+    bloques_juntos(doc)
     numerar_paginas(doc)
     salida = Path(salida)
     salida.parent.mkdir(parents=True, exist_ok=True)
@@ -477,6 +483,43 @@ def tablas_sin_cortes(doc) -> None:
             prev = prev.getprevious()
         if prev is not None and prev.tag == qn("w:p"):
             _mantener_con_siguiente_p(prev)
+
+
+TITULO = re.compile(r"^(CLÁUSULA\b|[A-ZÁÉÍÓÚÑ]+\.-\s)")
+
+
+def bloques_juntos(doc) -> None:
+    """Que ninguna hoja quede con un renglón suelto: sin renglones viudos ni huérfanos, cada título
+    de cláusula va con su primer párrafo y la cláusula de domicilio (datos del GAD y del
+    representante) va entera en una misma hoja."""
+    estilo = doc.styles["Normal"].paragraph_format
+    estilo.widow_control = True
+    body = doc.element.body
+    ps = [p for p in body.iterchildren(qn("w:p"))]
+    vacio = [not texto_de(p).strip() and p.find(".//" + qn("w:drawing")) is None for p in ps]
+    for i, p in enumerate(ps):
+        t = texto_de(p).strip()
+        if TITULO.match(t):  # el título y los renglones vacíos que lo siguen, con el párrafo siguiente
+            _mantener_con_siguiente_p(p)
+            j = i + 1
+            while j < len(ps) and vacio[j] and ps[j].getnext() is not None and ps[j].getnext().tag == qn("w:p"):
+                _mantener_con_siguiente_p(ps[j])
+                j += 1
+    textos = [texto_de(p).strip() for p in ps]
+    try:  # tres bloques que no se parten: título del domicilio con su párrafo, datos del GAD, y datos
+        # del representante junto con la cláusula de aceptación (así nunca queda sola en una hoja)
+        a = next(i for i, t in enumerate(textos) if t.startswith("CLÁUSULA DÉCIMA PRIMERA"))
+        g = next(i for i in range(a, len(ps)) if textos[i].startswith("EL GAD MUNICIPAL DE IBARRA"))
+        r = next(i for i in range(g, len(ps)) if textos[i].startswith("REPRESENTANTE DE LA VIA"))
+        f = next(i for i in range(r, len(ps)) if textos[i].startswith("Para constancia y conformidad"))
+    except StopIteration:
+        return
+    ultimo = max(i for i in range(r, f) if textos[i])
+    for desde, hasta in ((a, g - 1), (g, r - 1), (r, ultimo)):
+        while hasta > desde and not textos[hasta - 1]:
+            hasta -= 1  # el renglón vacío que separa los bloques queda libre
+        for p in ps[desde:hasta]:
+            _mantener_con_siguiente_p(p)
 
 
 def _mantener_con_siguiente_p(p) -> None:

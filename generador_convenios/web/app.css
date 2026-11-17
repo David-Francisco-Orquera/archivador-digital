@@ -172,3 +172,8 @@ mark.pista { background: #ffd54a; padding: 0 1px; border-radius: 2px; }
 .vista-pdf { flex: 1; width: 100%; border: 1px solid var(--borde); }
 .vista-html { flex: 1; overflow: auto; border: 1px solid var(--borde); font-family: "Times New Roman", serif; }
 .vista-html { padding: 30px max(20px, calc(50% - 430px)); }
+.lote .rehacer { display: block; margin-top: 4px; font-size: 11px; border: 1px solid var(--primario); color: var(--primario);
+  background: #fff; border-radius: 9px; padding: 1px 8px; cursor: pointer; }
+.lote .rehacer:hover { background: var(--editado-f); }
+.rehacer-todos { width: 100%; margin-bottom: 10px; font-size: 12px; }
+#dondeGuardo { word-break: break-all; font-weight: 600; }

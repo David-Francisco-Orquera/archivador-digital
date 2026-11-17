@@ -177,92 +177,109 @@ def test_servidor_responde(tmp_path, monkeypatch):
         srv.shutdown()
 
 
-class _Formato:
-    def __init__(self, doc, texto):
-        self.doc, self.texto = doc, texto
+def test_trabajo_anterior_y_rehacer(tmp_path, monkeypatch):
+    """Lo hecho con una versión vieja (guardado dentro de su carpeta) pasa a Documentos, y un convenio
+    ya generado se vuelve a generar con esta versión guardando el de antes."""
+    import conv.rutas
+    from conv import VERSION, servidor
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    monkeypatch.setenv("GENERADOR_CONVENIOS_DATOS", str(tmp_path / "Documentos" / "Generador de convenios"))
+    viejo = tmp_path / "Descargas" / "GeneradorConvenios"
+    (viejo / "datos" / "lote").mkdir(parents=True)
+    (viejo / "datos" / "borradores").mkdir()
+    (viejo / "convenios_generados").mkdir()
+    crear_dtc(viejo / "datos" / "lote" / "Calle Ficticia DTC.docx")
+    (viejo / "datos" / "registro_revisiones.csv").write_text(
+        "fecha;dtc;convenio;numero;revisado_por;cambios_hechos;observaciones_aceptadas\n"
+        "2026-11-17 10:00;Calle Ficticia DTC.docx;viejo.docx;1-DPCYG-2026;Ana;;\n", encoding="utf-8-sig")
+    (viejo / "convenios_generados" / "viejo.docx").write_bytes(b"x")
+    base_real = conv.rutas.carpeta_base
+    monkeypatch.setattr(conv.rutas, "carpeta_base", lambda: tmp_path / "Descargas" / "GeneradorConvenios 1.4")
+    traidos = conv.rutas.traer_trabajo_anterior()
+    assert len(traidos) == 1 and conv.rutas.traer_trabajo_anterior() == []  # una sola vez
+    datos = conv.rutas.carpeta_datos()
+    assert (datos / "lote" / "Calle Ficticia DTC.docx").exists()
+    assert (conv.rutas.carpeta_salida() / "viejo.docx").exists()
+    assert "Ana" in (datos / "registro_revisiones.csv").read_text(encoding="utf-8-sig")
+    monkeypatch.setattr(conv.rutas, "carpeta_base", base_real)
 
-    @property
-    def PageBreakBefore(self):  # noqa: N802
-        return self.texto in self.doc.saltos
-
-    @PageBreakBefore.setter
-    def PageBreakBefore(self, v):  # noqa: N802
-        (self.doc.saltos.add if v else self.doc.saltos.discard)(self.texto)
-
-
-class _DocFalso:
-    """Imita lo justo de Word: el salto antes de 'CLÁUSULA DÉCIMA SEGUNDA' suma una página;
-    el de 'Para constancia' no cambia nada (ya estaba arriba de la página)."""
-
-    def __init__(self):
-        self.saltos, self.encontrado, self.cerrado = set(), None, False
-        self.Content = self
-        self.Find = self
-        self.Fields = self
-
-    def Repaginate(self):  # noqa: N802
-        pass
-
-    def ComputeStatistics(self, _):  # noqa: N802
-        return 16 + (1 if "CLÁUSULA DÉCIMA SEGUNDA" in self.saltos else 0)
-
-    # Find
-    def ClearFormatting(self):  # noqa: N802
-        pass
-
-    def Execute(self):  # noqa: N802
-        if self.encontrado is None:
-            self.encontrado = self.Text
-            return True
-        self.encontrado = None
-        return False
-
-    def Collapse(self, _):  # noqa: N802
-        pass
-
-    @property
-    def Start(self):  # noqa: N802
-        return 0
-
-    @property
-    def End(self):  # noqa: N802
-        return 1
-
-    def Range(self, a, b):  # noqa: N802
-        doc, texto = self, self.Text
-
-        class R:
-            class Paragraphs:
-                @staticmethod
-                def Item(_):  # noqa: N802
-                    class P:
-                        Format = _Formato(doc, texto)
-                    return P
-        return R
-
-    def Update(self):  # noqa: N802
-        pass
-
-    def Save(self):  # noqa: N802
-        pass
-
-    def Close(self, _):  # noqa: N802
-        self.cerrado = True
+    monkeypatch.setattr(servidor, "carpeta_datos", conv.rutas.carpeta_datos)
+    monkeypatch.setattr(servidor, "carpeta_salida", conv.rutas.carpeta_salida)
+    monkeypatch.setattr(servidor, "paginas_impares", lambda *a: {"paginas": 11, "impar": True, "ajuste": ""})
+    srv = servidor.iniciar()
+    srv.server_close()
+    d = servidor.abrir("Calle Ficticia DTC.docx")["datos"]
+    d["numero"] = "7"
+    rojas = [o["mensaje"] for o in d["observaciones"] if o["nivel"] == "rojo"]
+    r = servidor.generar_convenio(d, "Ana", rojas)
+    item = servidor.lista_lote()["dtcs"][0]
+    assert item["estado"] == "generado" and item["al_dia"] and item["version"] == VERSION
+    b = servidor._borrador("Calle Ficticia DTC.docx")  # como si lo hubiera hecho la versión anterior
+    bd = json.loads(b.read_text(encoding="utf-8"))
+    bd["_version"] = "1.3"
+    b.write_text(json.dumps(bd), encoding="utf-8")
+    assert not servidor.lista_lote()["dtcs"][0]["al_dia"]
+    t = servidor.rehacer_todos()
+    assert t["hechos"] == [r["nombre"]] and not t["problemas"] and t["lote"]["dtcs"][0]["al_dia"]
+    anteriores = list((Path(r["carpeta"]) / "versiones anteriores").glob("*.docx"))
+    assert len(anteriores) == 1 and Path(r["ruta"]).exists()
 
 
-def test_paginas_impares_con_word_falso(monkeypatch, tmp_path):
+class _PaginasFalsas:
+    """Imita a Word: 12 hojas; juntar los renglones vacíos a 9 pt o menos deja 11 hojas bien llenas;
+    pasar la cláusula décima segunda a hoja nueva da 13 pero deja una hoja casi vacía."""
+
+    def __init__(self, juntar_sirve=True):
+        self.esp, self.saltos, self.juntar_sirve, self.blanco = None, set(), juntar_sirve, False
+
+    def total(self):
+        if self.blanco:
+            return 13
+        if self.juntar_sirve and self.esp is not None and self.esp <= 9:
+            return 11
+        return 12 + len(self.saltos)
+
+    def llenado(self, n):
+        if self.saltos:
+            return [0.9] * (n - 3) + [0.05, 0.3]
+        return [0.9] * (n - 2) + [0.7]
+
+    def espacio(self, puntos):
+        self.esp = puntos
+
+    def salto(self, texto, poner):
+        (self.saltos.add if poner else self.saltos.discard)(texto)
+        return True
+
+    def hoja_en_blanco(self):
+        self.blanco = True
+        return True
+
+
+def test_paginas_impares_prefiere_hojas_llenas():
     from conv import word
-    doc = _DocFalso()
+    pg = _PaginasFalsas()
+    n, ajuste = word.impar(pg)
+    assert n == 11 and pg.esp == 9 and not pg.saltos and "juntó" in ajuste
+    pg = _PaginasFalsas(juntar_sirve=False)  # solo queda el salto (aunque deje una hoja floja)
+    n, ajuste = word.impar(pg)
+    assert n == 13 and pg.esp is None and pg.saltos == {"CLÁUSULA DÉCIMA SEGUNDA"} and not pg.blanco
 
-    class Word:
-        Documents = type("D", (), {"Open": staticmethod(lambda *a: doc)})
 
-        def Quit(self, _):  # noqa: N802
-            pass
-    monkeypatch.setattr(word, "_abrir_word", lambda: Word())
-    r = word.ajustar_paginas(tmp_path / "x.docx")
-    assert r["paginas"] == 17 and r["impar"]
-    assert doc.saltos == {"CLÁUSULA DÉCIMA SEGUNDA"} and doc.cerrado
+def test_cierre_del_convenio_sin_hojas_sueltas(tmp_path):
+    dtc = crear_dtc(tmp_path / "dtc.docx")
+    d = preparar(dtc)
+    salida = generar(d, dict(POR_DEFECTO), dtc, tmp_path / "conv.docx")
+    doc = docx.Document(str(salida))
+    ps = doc.paragraphs
+    t = [p.text.strip() for p in ps]
+    i_rep = t.index("REPRESENTANTE DE LA VIA")
+    i_fin = next(i for i, x in enumerate(t) if x.startswith("Para constancia"))
+    assert ps[i_fin].paragraph_format.page_break_before
+    assert t[i_fin - 1]  # sin renglones vacíos antes de la hoja de firmas
+    ultimo = max(i for i in range(i_rep, i_fin) if t[i])
+    assert all(ps[i].paragraph_format.keep_with_next for i in range(i_rep, ultimo))
+    assert doc.styles["Normal"].paragraph_format.widow_control
 
 
 def test_formato_tablas_y_numero_de_pagina(tmp_path):
