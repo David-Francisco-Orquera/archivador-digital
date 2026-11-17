@@ -98,6 +98,9 @@ async function cargarLote() {
   const w = l.words;
   CARPETA_WORDS = w.carpeta;
   const n = w.por_ordenar.length;
+  if (w.repetidos && w.repetidos.length) {
+    aviso(`Había convenios repetidos: quedó solo el más reciente de cada uno. Los otros (${w.repetidos.length}) pasaron a "versiones anteriores".`);
+  }
   $("#wordsEstado").innerHTML = (w.total ? `${w.total} en la carpeta. ` : "") + (n
     ? `<b>${n} por ordenar</b> con esta versión.`
     : w.total ? "Todos ordenados con esta versión." : "")

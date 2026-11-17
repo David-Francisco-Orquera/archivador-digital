@@ -368,9 +368,42 @@ def _marcar_al_dia(ruta: Path) -> None:
     _words_json().write_text(json.dumps(w, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
+_CLAVES: dict = {}
+
+
+def quitar_repetidos() -> list[str]:
+    """Si hay dos o más Word del mismo convenio (misma vía y parroquia en el título), se deja solo el
+    más reciente; los otros pasan a 'versiones anteriores'."""
+    from .importar import clave_via, titulo_de
+    grupos: dict[str, list[Path]] = {}
+    for f in _carpeta_convenios().glob("*.docx"):
+        if f.name.startswith("~$"):
+            continue
+        marca = (f.name, f.stat().st_mtime)
+        if marca not in _CLAVES:
+            try:
+                _CLAVES[marca] = clave_via(titulo_de(f))
+            except Exception:  # noqa: BLE001 - no es un Word que se pueda leer
+                _CLAVES[marca] = ""
+        if _CLAVES[marca]:
+            grupos.setdefault(_CLAVES[marca], []).append(f)
+    movidos = []
+    for archivos in grupos.values():
+        archivos.sort(key=lambda f: f.stat().st_mtime, reverse=True)
+        for viejo in archivos[1:]:
+            try:
+                _guardar_anterior(viejo)
+                movidos.append(viejo.name)
+                log.info("repetido: %s (queda %s)", viejo.name, archivos[0].name)
+            except (ValueError, OSError):
+                pass  # abierto en Word: se intenta la próxima vez
+    return movidos
+
+
 def words_en_carpeta() -> dict:
     """Los convenios Word que están en la carpeta de convenios (hechos con esta versión, con una
     anterior, o copiados ahí a mano) y cuáles faltan ordenar con esta versión."""
+    repetidos = quitar_repetidos()
     carpeta = _carpeta_convenios()
     hechos = _words_hechos()
     por_ordenar = []
@@ -382,7 +415,7 @@ def words_en_carpeta() -> dict:
         h = hechos.get(f.name) or {}
         if h.get("version") != VERSION or h.get("mtime") != int(f.stat().st_mtime):
             por_ordenar.append(f.name)
-    return {"carpeta": str(carpeta), "total": total, "por_ordenar": por_ordenar}
+    return {"carpeta": str(carpeta), "total": total, "por_ordenar": por_ordenar, "repetidos": repetidos}
 
 
 def ordenar_carpeta() -> dict:

@@ -229,6 +229,13 @@ def test_trabajo_anterior_y_rehacer(tmp_path, monkeypatch):
     r2 = servidor.generar_convenio(d, "Ana", rojas)
     assert r2["nombre"] != r["nombre"] and not Path(r["ruta"]).exists()
     assert [f.name for f in Path(r["carpeta"]).glob("*.docx")] == [r2["nombre"]]
+    import os
+    import shutil
+    copia = Path(r["carpeta"]) / "copia vieja del mismo convenio.docx"  # repetido copiado a mano
+    shutil.copy2(r2["ruta"], copia)
+    os.utime(copia, (1, 1))
+    w = servidor.words_en_carpeta()
+    assert w["repetidos"] == [copia.name] and w["total"] == 1 and not copia.exists()
 
 
 def test_ordenar_word_ya_hecho(tmp_path):

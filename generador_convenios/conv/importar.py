@@ -93,6 +93,25 @@ def leer_convenio(ruta: str | Path) -> dict:
     return r
 
 
+def titulo_de(ruta: str | Path) -> str:
+    """El título del convenio (sin leer el resto del Word)."""
+    doc = docx.Document(str(ruta))
+    for p in doc.paragraphs[:40]:
+        t = p.text.strip()
+        if t.startswith("CONVENIO DE COGESTIÓN ENTRE"):
+            return t
+    return ""
+
+
+def clave_via(titulo: str) -> str:
+    """Lo que identifica a un convenio: la vía y la parroquia del título (los barrios pueden cambiar)."""
+    m = re.search(r"Y LOS MORADORES (.+?)(?:,| DE LA PARROQUIA)", titulo)
+    p = re.search(r"DE LA PARROQUIA (.+?) DEL CANT", titulo)
+    if not m:
+        return ""
+    return clave(m.group(1)) + "|" + (clave(p.group(1)) if p else "")
+
+
 def es_del_mismo_dtc(convenio: dict, via: str) -> bool:
     """El convenio corresponde a la vía del DTC si su título la nombra."""
     return bool(via) and clave(via) in clave(convenio.get("_titulo", ""))
