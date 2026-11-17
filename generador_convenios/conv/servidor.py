@@ -520,6 +520,75 @@ def previsualizar(d: dict) -> dict:
     return r
 
 
+# ------------------------------------------------------------------ memorando -> DTC de la carpeta
+def _memorando_json() -> Path:
+    return carpeta_datos() / "memorando.json"
+
+
+def elegir_carpeta() -> str:
+    """Ventana de Windows para elegir carpeta (sin consola). '' si se cancela."""
+    if os.name != "nt":
+        raise ValueError("Escriba la ruta de la carpeta.")
+    import comtypes
+    import comtypes.client
+    comtypes.CoInitialize()
+    try:
+        shell = comtypes.client.CreateObject("Shell.Application", dynamic=True)
+        f = shell.BrowseForFolder(0, "Elija la carpeta donde están todos los DTC", 0x51, 0)
+        return str(f.Self.Path) if f is not None else ""
+    finally:
+        comtypes.CoUninitialize()
+
+
+def leer_memorando_subido(nombre: str, datos: bytes) -> dict:
+    from .memorando import leer_memorando
+    r = leer_memorando(nombre, datos)
+    r["nombre"] = nombre
+    previo = _leer_json(_memorando_json())
+    r["carpeta"] = previo.get("carpeta", "")
+    _memorando_json().write_text(json.dumps(r, ensure_ascii=False), encoding="utf-8")
+    return r
+
+
+def _leer_json(p: Path) -> dict:
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def buscar_dtcs(carpeta: str, filas: list[dict]) -> dict:
+    from .lector_dtc import leer_dtc
+    from .memorando import buscar
+    carpeta = carpeta.strip().strip('"')
+    if not carpeta:
+        raise ValueError("Elija primero la carpeta donde están los DTC.")
+    m = _leer_json(_memorando_json())
+    m.update(carpeta=carpeta, filas_elegidas=filas)
+    _memorando_json().write_text(json.dumps(m, ensure_ascii=False), encoding="utf-8")
+    encontrados = buscar(carpeta, filas, via_de=lambda f: leer_dtc(f)["via"])
+    en_lote = {f.name for f in carpeta_lote().iterdir()}
+    for e in encontrados:
+        e["en_lote"] = bool(e["dtc"]) and Path(e["dtc"]).name in en_lote
+    return {"carpeta": carpeta, "encontrados": encontrados}
+
+
+def cargar_encontrados(carpeta: str, archivos: list[str]) -> dict:
+    """Copia al lote los DTC e informes elegidos (solo si están dentro de la carpeta elegida)."""
+    base = Path(carpeta.strip().strip('"')).resolve()
+    copiados = []
+    for a in archivos:
+        f = Path(a).resolve()
+        if base not in f.parents or f.suffix.lower() != ".docx" or not f.is_file():
+            continue
+        destino = carpeta_lote() / _nombre_seguro(f.name)
+        shutil.copy2(f, destino)
+        for cache in (ESTADO.html_dtc, ESTADO.vias, ESTADO.informes):
+            cache.pop(destino.name, None)
+        copiados.append(destino.name)
+    return {"copiados": copiados, "lote": lista_lote()}
+
+
 def abrir_en_windows(ruta: str) -> None:
     if os.name == "nt":
         os.startfile(ruta)  # noqa: S606
@@ -652,6 +721,10 @@ class Manejador(BaseHTTPRequestHandler):
                 r = ordenar_carpeta()
             r["lote"] = lista_lote()
             return r
+        if ruta == "memorando" and metodo == "POST":
+            return leer_memorando_subido(_nombre_seguro(q.get("nombre", [""])[0]), self._cuerpo())
+        if ruta == "memorando_ultimo":
+            return _leer_json(_memorando_json())
         if ruta == "quitar" and metodo == "POST":
             nombre = _nombre_seguro(json.loads(self._cuerpo())["archivo"])
             for p in (carpeta_lote() / nombre, _borrador(nombre)):
@@ -662,6 +735,13 @@ class Manejador(BaseHTTPRequestHandler):
         if ruta == "abrir":
             with ESTADO.lock:
                 return abrir(datos["archivo"], datos.get("rehacer", False))
+        if ruta == "elegir_carpeta":
+            return {"carpeta": elegir_carpeta()}
+        if ruta == "buscar_dtcs":
+            return buscar_dtcs(datos.get("carpeta", ""), datos.get("filas", []))
+        if ruta == "cargar_encontrados":
+            with ESTADO.lock:
+                return cargar_encontrados(datos.get("carpeta", ""), datos.get("archivos", []))
         cfg = configuracion.cargar()
         if ruta == "revisar":
             d = datos["datos"]

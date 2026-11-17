@@ -791,3 +791,136 @@ function mostrarBloqueo() {
     await cargarLote();
   } catch (e) { if (e.message !== "bloqueado") aviso(e.message, true); }
 })();
+
+// ------------------------------------------------------------------ memorando: buscar los DTC de las calles resaltadas
+let MEMO = null;   // {numero, filas:[{calle, parroquia, resaltada}], carpeta}
+
+$("#memorando").addEventListener("change", async (e) => {
+  const f = e.target.files[0];
+  e.target.value = "";
+  if (!f) return;
+  velo(`<div class="cargando"><div class="giro"></div><div><b>Leyendo el memorando…</b><br>
+    <span class="tenue">Se lee la tabla y se miran las filas pintadas con marcador. Toma hasta un minuto.</span></div></div>`);
+  try {
+    MEMO = await api("memorando?nombre=" + encodeURIComponent(f.name), undefined, await f.arrayBuffer());
+    MEMO.filas.forEach((x) => (x.elegida = x.resaltada));
+    pantallaMemorando();
+  } catch (err) {
+    if (err.message === "bloqueado") return;
+    velo(`<h2>No se pudo leer el memorando</h2><p>${esc(err.message)}</p>
+      <div class="pie"><button class="boton" id="vListo">Cerrar</button></div>`);
+    $("#vListo").onclick = cerrarVelo;
+  }
+});
+
+function pantallaMemorando() {
+  const filas = MEMO.filas;
+  let parroquia = null;
+  const html = filas.map((x, i) => {
+    let cab = "";
+    if (x.parroquia !== parroquia) {
+      parroquia = x.parroquia;
+      cab = `<tr class="seccion"><td colspan="2">PARROQUIA ${esc(parroquia || "(sin nombre)")}</td></tr>`;
+    }
+    return cab + `<tr class="${x.resaltada ? "marcada" : ""}"><td class="chk"><input type="checkbox" data-i="${i}" ${x.elegida ? "checked" : ""}></td>
+      <td><input data-c="${i}" value="${esc(x.calle)}"></td></tr>`;
+  }).join("");
+  const n = filas.filter((x) => x.resaltada).length;
+  $("#caja").classList.add("ancha");
+  velo(`<h2>Memorando ${esc(MEMO.numero || "")}</h2>
+    <p class="tenue">${n ? `Vienen marcadas las ${n} filas pintadas con marcador (fondo amarillo).` : "No encontré filas pintadas: marque las suyas."}
+      Revise las marcas y corrija el nombre de la calle si se leyó mal (lo escrito a mano no se lee).</p>
+    <table class="ed memo"><tbody>${html}</tbody></table>
+    <button class="boton claro" id="mFila">+ Agregar una calle</button>
+    <h3>Carpeta donde están todos los DTC</h3>
+    <div class="linea-carpeta"><input id="mCarpeta" placeholder="Ej.: D:\\convenios\\bloque 2" value="${esc(MEMO.carpeta || "")}">
+      <button class="boton claro" id="mElegir">Elegir carpeta…</button></div>
+    <p class="tenue">Se busca también en las subcarpetas. No se mueve ni se cambia nada de esa carpeta.</p>
+    <div class="pie"><button class="boton claro" id="vCerrar">Cancelar</button>
+      <button class="boton" id="mBuscar">Buscar los DTC</button></div>`);
+  $$("#caja input[data-i]").forEach((c) => (c.onchange = () => (filas[c.dataset.i].elegida = c.checked)));
+  $$("#caja input[data-c]").forEach((c) => (c.oninput = () => (filas[c.dataset.c].calle = c.value)));
+  $("#mCarpeta").oninput = () => (MEMO.carpeta = $("#mCarpeta").value);
+  $("#mFila").onclick = () => {
+    const ult = filas[filas.length - 1];
+    filas.push({ calle: "", parroquia: ult ? ult.parroquia : "", resaltada: false, elegida: true });
+    pantallaMemorando();
+    const ins = $$("#caja input[data-c]");
+    ins[ins.length - 1].focus();
+  };
+  $("#mElegir").onclick = async () => {
+    try {
+      const r = await api("elegir_carpeta", {});
+      if (r.carpeta) { $("#mCarpeta").value = r.carpeta; MEMO.carpeta = r.carpeta; }
+    } catch (err) { aviso(err.message, true); }
+  };
+  $("#vCerrar").onclick = () => { $("#caja").classList.remove("ancha"); cerrarVelo(); };
+  $("#mBuscar").onclick = buscarDtcs;
+}
+
+async function buscarDtcs() {
+  MEMO.carpeta = $("#mCarpeta").value.trim();
+  const elegidas = MEMO.filas.filter((x) => x.elegida && x.calle.trim());
+  if (!elegidas.length) return aviso("Marque al menos una calle.", true);
+  if (!MEMO.carpeta) return aviso("Elija la carpeta donde están los DTC.", true);
+  velo(`<div class="cargando"><div class="giro"></div><div><b>Buscando ${elegidas.length} DTC…</b><br>
+    <span class="tenue">Se compara cada calle con los nombres de los archivos y con la vía escrita en el DTC.</span></div></div>`);
+  try {
+    const r = await api("buscar_dtcs", { carpeta: MEMO.carpeta, filas: elegidas.map(({ calle, parroquia }) => ({ calle, parroquia })) });
+    pantallaEncontrados(r);
+  } catch (err) {
+    if (err.message === "bloqueado") return;
+    aviso(err.message, true);
+    pantallaMemorando();
+  }
+}
+
+function relativo(ruta, carpeta) {
+  return ruta && ruta.toLowerCase().startsWith(carpeta.toLowerCase()) ? ruta.slice(carpeta.length).replace(/^[\\/]+/, "") : ruta;
+}
+
+function pantallaEncontrados(r) {
+  const c = r.carpeta;
+  const filas = r.encontrados.map((e, i) => {
+    const opciones = [e.dtc, ...e.otros].filter(Boolean);
+    const estado = !e.dtc ? "rojo" : e.dudosa ? "amarillo" : "";
+    const sel = opciones.length
+      ? `<select data-d="${i}">${opciones.map((o) => `<option value="${esc(o)}">${esc(relativo(o, c))}</option>`).join("")}
+         <option value="">(ninguno)</option></select>`
+      : `<span class="falta">No encontré un DTC con ese nombre</span>`;
+    const nota = !e.dtc ? "" : e.en_lote ? `<span class="tenue">ya está en la lista</span>`
+      : e.dudosa ? `<span class="tenue">hay otro parecido: revise</span>` : "";
+    return `<tr class="${estado}"><td class="chk"><input type="checkbox" data-k="${i}" ${e.dtc && !e.en_lote ? "checked" : ""} ${opciones.length ? "" : "disabled"}></td>
+      <td><b>${esc(e.calle)}</b><br><span class="tenue">${esc(e.parroquia)}</span></td>
+      <td>${sel} ${nota}${e.informe ? `<br><span class="tenue">Informe: ${esc(relativo(e.informe, c))}</span>` : ""}</td></tr>`;
+  }).join("");
+  const n = r.encontrados.filter((e) => e.dtc).length;
+  velo(`<h2>Encontré ${n} de ${r.encontrados.length}</h2>
+    <p class="tenue">En ${esc(c)}. Amarillo: hay otro parecido, elija el correcto. Rojo: no lo encontré (búsquelo a mano o abra la lista para elegir otro).</p>
+    <table class="ed memo res"><thead><tr><th></th><th>Calle del memorando</th><th>DTC</th></tr></thead><tbody>${filas}</tbody></table>
+    <div class="pie"><button class="boton claro" id="mVolver">Volver</button>
+      <button class="boton" id="mCargar">Cargar los marcados a la lista</button></div>`);
+  $$("#caja select[data-d]").forEach((s) => (s.onchange = () => {
+    $(`#caja input[data-k="${s.dataset.d}"]`).checked = !!s.value;
+  }));
+  $("#mVolver").onclick = pantallaMemorando;
+  $("#mCargar").onclick = async () => {
+    const archivos = [];
+    r.encontrados.forEach((e, i) => {
+      if (!$(`#caja input[data-k="${i}"]`).checked) return;
+      const s = $(`#caja select[data-d="${i}"]`);
+      const dtc = s ? s.value : "";
+      if (!dtc) return;
+      archivos.push(dtc);
+      if (e.informe && dtc === e.dtc) archivos.push(e.informe);
+    });
+    if (!archivos.length) return aviso("No hay nada marcado para cargar.", true);
+    try {
+      const x = await api("cargar_encontrados", { carpeta: c, archivos });
+      $("#caja").classList.remove("ancha");
+      cerrarVelo();
+      await cargarLote();
+      aviso(`Cargados ${x.copiados.length} archivos a la lista.`);
+    } catch (err) { aviso(err.message, true); }
+  };
+}

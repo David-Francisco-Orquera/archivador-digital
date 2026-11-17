@@ -179,3 +179,14 @@ mark.pista { background: #ffd54a; padding: 0 1px; border-radius: 2px; }
 #dondeGuardo { word-break: break-all; font-weight: 600; }
 .lote .words { border-top: 1px solid var(--borde); margin-top: 10px; padding-top: 6px; }
 .lote h2 { font-size: 15px; }
+/* memorando */
+.caja.ancha { width: min(900px, 96vw); }
+table.memo td.chk { width: 28px; text-align: center; vertical-align: middle; }
+table.memo tr.marcada td { background: #fff7c2; }
+table.memo.res td { padding: 4px 6px; vertical-align: top; }
+table.memo.res select { max-width: 520px; font: inherit; }
+table.memo tr.amarillo td { background: var(--amarillo-f); }
+table.memo tr.rojo td { background: var(--rojo-f); }
+table.memo .falta { color: #9b1c1c; }
+.linea-carpeta { display: flex; gap: 8px; }
+.linea-carpeta input { flex: 1; padding: 6px 8px; font: inherit; border: 1px solid #c9d1d9; border-radius: 6px; }

@@ -19,7 +19,7 @@ DESTINO = AQUI / "dist_usb"
 APP = DESTINO / "GeneradorConvenios"
 
 EXCLUIR = ["tkinter", "matplotlib", "pandas", "IPython", "pytest", "PyQt5", "PyQt6", "PySide6", "shiboken6",
-           "scipy", "sklearn", "fitz", "pymupdf", "pypdf"]
+           "scipy", "sklearn", "pypdf"]
 TESSDATA = ["spa.traineddata", "osd.traineddata", "eng.traineddata"]
 
 LEEME = """GENERADOR DE CONVENIOS (portable)
@@ -51,6 +51,13 @@ Todo lo que se cambia se guarda solo: puede cerrar y seguir después.
 Todo el trabajo (DTC cargados, revisiones, matriz, registro y convenios) se guarda en
 Documentos\\Generador de convenios, FUERA de la carpeta del programa.
 datos\\registro_revisiones.csv  quién generó cada convenio, cuándo y qué corrigió.
+
+BUSCAR MIS DTC DESDE EL MEMORANDO
+Botón "Buscar mis DTC (memorando)": elija la foto o el PDF del memorando de entrega. El programa lee
+la tabla y deja marcadas las filas pintadas con marcador (revise las marcas y corrija el nombre si se
+leyó mal). Elija la carpeta donde están todos los DTC (busca también en las subcarpetas) y pulse
+"Buscar los DTC". Amarillo = hay otro parecido, elija; rojo = no lo encontró. "Cargar los marcados"
+los copia a la lista (con su informe de viabilidad si está al lado). La carpeta original no se toca.
 
 ACTUALIZAR A UNA VERSIÓN NUEVA
 Cierre la ventana, descomprima la versión nueva donde quiera y ábrala: no se pierde nada, porque el
