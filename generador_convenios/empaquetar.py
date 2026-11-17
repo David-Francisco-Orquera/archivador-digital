@@ -58,6 +58,13 @@ trabajo está en Documentos. (Si venía de la 1.3 o anterior, la primera vez tra
 en la carpeta del programa viejo, si está al lado de la nueva o en la misma carpeta.)
 Los convenios ya generados muestran "Pasar a la versión nueva": los vuelve a generar con las
 mejoras, con lo que ya se revisó y corrigió. El archivo de antes queda en "versiones anteriores".
+
+CONVENIOS WORD HECHOS ANTES (o con la carpeta vieja borrada)
+Cópielos en Documentos\\Generador de convenios\\Convenios generados. El programa los reconoce:
+- "Ordenar las hojas" los deja bien ordenados (firmas en hoja propia, nada partido, final impar)
+  sin cambiar el texto; el de antes queda en "versiones anteriores".
+- Al abrir el DTC de uno de ellos, se trae lo que ya estaba llenado (número, fecha, representante,
+  cédula, teléfono, correo, barrios, antecedentes, memorando y objetivo).
 """
 
 

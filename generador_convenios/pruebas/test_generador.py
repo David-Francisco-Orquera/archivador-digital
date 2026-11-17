@@ -225,6 +225,59 @@ def test_trabajo_anterior_y_rehacer(tmp_path, monkeypatch):
     assert len(anteriores) == 1 and Path(r["ruta"]).exists()
 
 
+def test_ordenar_word_ya_hecho(tmp_path):
+    """Un convenio de una versión anterior, con saltos de página puestos por Word, queda ordenado sin
+    cambiar el texto."""
+    from docx.oxml.ns import qn
+    from conv.generador import ordenar_convenio
+    dtc = crear_dtc(tmp_path / "dtc.docx")
+    viejo = docx.Document(str(generar(preparar(dtc), dict(POR_DEFECTO), dtc, tmp_path / "viejo.docx")))
+    ps = viejo.paragraphs
+    fin = next(p for p in ps if p.text.startswith("Para constancia"))
+    fin.paragraph_format.page_break_before = False
+    next(p for p in ps if p.text.startswith("CLÁUSULA DÉCIMA SEGUNDA")).paragraph_format.page_break_before = True
+    from docx.enum.text import WD_BREAK
+    fin.insert_paragraph_before().add_run().add_break(WD_BREAK.PAGE)
+    viejo.save(str(tmp_path / "viejo.docx"))
+    nuevo = docx.Document(str(ordenar_convenio(tmp_path / "viejo.docx", tmp_path / "nuevo.docx")))
+    textos = lambda d: [p.text for p in d.paragraphs if p.text.strip()]  # noqa: E731
+    assert textos(nuevo) == textos(viejo)
+    saltos = [p.text[:20] for p in nuevo.paragraphs if p.paragraph_format.page_break_before]
+    assert saltos == ["Para constancia y co"]
+    assert not [b for b in nuevo.element.body.iter(qn("w:br")) if b.get(qn("w:type")) == "page"]
+    with pytest.raises(ValueError):
+        ordenar_convenio(dtc, tmp_path / "x.docx")
+
+
+def test_trae_datos_del_word_anterior(tmp_path, monkeypatch):
+    import conv.rutas
+    from conv import servidor
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    monkeypatch.setenv("GENERADOR_CONVENIOS_DATOS", str(tmp_path / "Doc"))
+    monkeypatch.setattr(servidor, "carpeta_datos", conv.rutas.carpeta_datos)
+    monkeypatch.setattr(servidor, "carpeta_salida", conv.rutas.carpeta_salida)
+    monkeypatch.setattr(servidor, "paginas_impares", lambda *a: {"paginas": 11, "impar": True, "ajuste": ""})
+    (conv.rutas.carpeta_datos() / "lote").mkdir(parents=True, exist_ok=True)
+    dtc = crear_dtc(conv.rutas.carpeta_datos() / "lote" / "Calle Ficticia DTC.docx")
+    d = preparar(dtc)
+    d.update(numero="057", fecha="2026-11-23", barrios="San Pedro", memorando_viabilidad="IMI-OP-2026-1-M")
+    d["representante"].update(nombre="PEREZ ANA", tratamiento="señora", cedula="1710034065",
+                              telefono="0991111111", correo="ana@ejemplo.com")
+    generar(d, dict(POR_DEFECTO), dtc, conv.rutas.carpeta_salida() / "CONVENIO 057 hecho antes.docx")
+    srv = servidor.iniciar()
+    srv.server_close()
+    r = servidor.abrir("Calle Ficticia DTC.docx")["datos"]
+    assert r["_importado_de"] == "CONVENIO 057 hecho antes.docx"
+    assert (r["numero"], r["fecha"], r["barrios"], r["memorando_viabilidad"]) == \
+        ("057", "2026-11-23", "SAN PEDRO", "IMI-OP-2026-1-M")
+    rep = r["representante"]
+    assert (rep["nombre"], rep["tratamiento"], rep["cedula"], rep["telefono"], rep["correo"]) == \
+        ("PEREZ ANA", "señora", "1710034065", "0991111111", "ana@ejemplo.com")
+    assert r["antecedentes"] == [a for a in d["antecedentes"] if a.strip()]
+    nueva = servidor.abrir("Calle Ficticia DTC.docx", rehacer=True)["datos"]  # empezar de cero
+    assert not nueva["numero"] and "_importado_de" not in nueva
+
+
 class _PaginasFalsas:
     """Imita a Word: 12 hojas; juntar los renglones vacíos a 9 pt o menos deja 11 hojas bien llenas;
     pasar la cláusula décima segunda a hoja nueva da 13 pero deja una hoja casi vacía."""

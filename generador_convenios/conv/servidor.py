@@ -150,7 +150,7 @@ def lista_lote() -> dict:
                 pass
         dtcs.append({"archivo": f.name, "estado": estado, "generado": generados.get(f.name, ""),
                      "version": version, "al_dia": version == VERSION})
-    return {"dtcs": dtcs, "informes": informes, "version": VERSION,
+    return {"dtcs": dtcs, "informes": informes, "version": VERSION, "words": words_en_carpeta(),
             "carpeta": str(carpeta_datos().parent),
             "matriz": {"cargada": ESTADO.matriz is not None, "filas": len(ESTADO.matriz or [])}}
 
@@ -210,6 +210,8 @@ def abrir(nombre: str, rehacer: bool = False) -> dict:
         d = preparar(ruta, ESTADO.matriz, carpeta_lote() / informe if informe else None, cfg)
         d["archivo_informe"] = informe
         d["_original"] = copy.deepcopy({k: v for k, v in d.items() if k not in ("observaciones",)})
+        if not rehacer:
+            traer_de_word_anterior(d)
         b.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
     if ruta.name not in ESTADO.html_dtc:
         ESTADO.html_dtc[ruta.name] = dtc_a_html(ruta)
@@ -217,6 +219,24 @@ def abrir(nombre: str, rehacer: bool = False) -> dict:
     r["dtc_html"] = ESTADO.html_dtc[ruta.name]
     r["informes"] = lista_lote()["informes"]
     return r
+
+
+def traer_de_word_anterior(d: dict) -> None:
+    """Si en la carpeta de convenios ya hay un Word hecho para este DTC (con cualquier versión), se
+    trae lo que se llenó a mano para no volver a escribirlo."""
+    from .importar import aplicar, es_del_mismo_dtc, leer_convenio
+    candidatos = sorted(_carpeta_convenios().glob("*.docx"), key=lambda f: f.stat().st_mtime, reverse=True)
+    for f in candidatos:
+        if f.name.startswith("~$"):
+            continue
+        try:
+            c = leer_convenio(f)
+        except Exception:  # noqa: BLE001
+            continue
+        if es_del_mismo_dtc(c, d.get("via", "")):
+            aplicar(d, c, f.name)
+            log.info("datos traídos de %s para %s", f.name, d.get("archivo_dtc"))
+            return
 
 
 def cambiar_informe(d: dict, informe: str) -> dict:
@@ -291,6 +311,7 @@ def generar_convenio(d: dict, revisor: str, aceptadas: list[str], nota: str = ""
         w.writerow([datetime.now().strftime("%Y-%m-%d %H:%M"), d["archivo_dtc"], salida.name,
                     f"{d['numero']}-{cfg['sufijo_numero']}-{d['anio']}", revisor.strip(),
                     (nota or " | ".join(_cambios(d)))[:2000], " | ".join(aceptadas)[:2000]])
+    _marcar_al_dia(salida)
     d.update(_version=VERSION, _revisor=revisor.strip(), _aceptadas=list(aceptadas))
     _borrador(d["archivo_dtc"]).write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
     log.info("generado %s por %s", salida, revisor)
@@ -318,6 +339,90 @@ def rehacer_convenio(nombre: str) -> dict:
             raise ValueError(f"{nombre}: esta versión encontró algo nuevo para revisar. Ábralo, revíselo y "
                              f"genérelo desde ahí.") from None
         raise
+
+
+def _carpeta_convenios() -> Path:
+    d = Path(configuracion.cargar().get("carpeta_salida") or carpeta_salida())
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _words_json() -> Path:
+    return carpeta_datos() / "words_ordenados.json"
+
+
+def _words_hechos() -> dict:
+    try:
+        return json.loads(_words_json().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _marcar_al_dia(ruta: Path) -> None:
+    w = _words_hechos()
+    w[ruta.name] = {"version": VERSION, "mtime": int(ruta.stat().st_mtime)}
+    _words_json().write_text(json.dumps(w, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def words_en_carpeta() -> dict:
+    """Los convenios Word que están en la carpeta de convenios (hechos con esta versión, con una
+    anterior, o copiados ahí a mano) y cuáles faltan ordenar con esta versión."""
+    carpeta = _carpeta_convenios()
+    hechos = _words_hechos()
+    por_ordenar = []
+    total = 0
+    for f in sorted(carpeta.glob("*.docx"), key=lambda x: x.name.lower()):
+        if f.name.startswith("~$"):
+            continue
+        total += 1
+        h = hechos.get(f.name) or {}
+        if h.get("version") != VERSION or h.get("mtime") != int(f.stat().st_mtime):
+            por_ordenar.append(f.name)
+    return {"carpeta": str(carpeta), "total": total, "por_ordenar": por_ordenar}
+
+
+def ordenar_carpeta() -> dict:
+    hechos, problemas = [], []
+    carpeta = _carpeta_convenios()
+    for nombre in words_en_carpeta()["por_ordenar"]:
+        try:
+            r = ordenar_word(nombre, (carpeta / nombre).read_bytes())
+            hechos.append(r)
+        except Exception as e:  # noqa: BLE001
+            log.exception("ordenar %s", nombre)
+            problemas.append(str(e))
+    return {"hechos": hechos, "problemas": problemas, "carpeta": str(carpeta)}
+
+
+def ordenar_word(nombre: str, contenido: bytes) -> dict:
+    """Un convenio Word ya hecho (de cualquier versión): se ordenan sus hojas sin tocar el texto. El
+    resultado queda en la carpeta de convenios generados; el archivo que se cargó no se modifica."""
+    from .generador import ordenar_convenio
+    nombre = _nombre_seguro(nombre)
+    if not nombre.lower().endswith(".docx"):
+        raise ValueError(f"{nombre}: solo convenios en Word (.docx).")
+    carpeta = _carpeta_convenios()
+    temporal = carpeta_vista() / ("cargado_" + nombre)
+    temporal.write_bytes(contenido)
+    salida = carpeta / nombre
+    anterior = _guardar_anterior(salida)
+    try:
+        ordenar_convenio(temporal, salida)
+    except Exception as e:  # noqa: BLE001
+        if "convenio de cogestión" in str(e):
+            raise ValueError(f"{nombre}: {e}") from None
+        log.exception("ordenar %s", nombre)
+        raise ValueError(f"{nombre}: no se pudo abrir como Word ({e}).") from None
+    finally:
+        try:
+            temporal.unlink()
+        except OSError:
+            pass
+    paginas = paginas_impares(salida)
+    _marcar_al_dia(salida)
+    log.info("hojas ordenadas: %s", salida)
+    return {"ruta": str(salida), "nombre": salida.name, "carpeta": str(carpeta), "paginas": paginas,
+            "anterior": anterior}
 
 
 def rehacer_todos() -> dict:
@@ -502,6 +607,14 @@ class Manejador(BaseHTTPRequestHandler):
                 ESTADO.vias.pop(nombre, None)
                 ESTADO.informes.pop(nombre, None)
             return lista_lote()
+        if ruta == "ordenar" and metodo == "POST":
+            with ESTADO.lock:
+                return ordenar_word(q.get("nombre", [""])[0], self._cuerpo())
+        if ruta == "ordenar_carpeta" and metodo == "POST":
+            with ESTADO.lock:
+                r = ordenar_carpeta()
+            r["lote"] = lista_lote()
+            return r
         if ruta == "quitar" and metodo == "POST":
             nombre = _nombre_seguro(json.loads(self._cuerpo())["archivo"])
             for p in (carpeta_lote() / nombre, _borrador(nombre)):

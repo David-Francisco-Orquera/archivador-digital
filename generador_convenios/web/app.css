@@ -177,3 +177,5 @@ mark.pista { background: #ffd54a; padding: 0 1px; border-radius: 2px; }
 .lote .rehacer:hover { background: var(--editado-f); }
 .rehacer-todos { width: 100%; margin-bottom: 10px; font-size: 12px; }
 #dondeGuardo { word-break: break-all; font-weight: 600; }
+.lote .words { border-top: 1px solid var(--borde); margin-top: 10px; padding-top: 6px; }
+.lote h2 { font-size: 15px; }

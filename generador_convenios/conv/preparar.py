@@ -110,6 +110,10 @@ def preparar(ruta_dtc: str | Path, matriz: list[dict] | None = None, ruta_inform
 def revisar_todo(d: dict, dtc: dict | None = None, obs_fr=None, resumen=None, informe=None) -> list[dict]:
     """Observaciones para la pantalla. Se vuelve a llamar cada vez que la persona cambia algo."""
     obs = []
+    if d.get("_importado_de"):
+        obs.append({"nivel": "amarillo", "campo": "numero",
+                    "mensaje": f"Se trajo lo que ya estaba llenado en el Word «{d['_importado_de']}» (número, fecha, "
+                               f"representante, antecedentes…). Revise que corresponda a este DTC."})
     for aviso in (dtc or {}).get("avisos", []) + d.get("frentistas", {}).get("avisos", []):
         obs.append({"nivel": "rojo", "campo": "lectura", "mensaje": aviso})
     if obs_fr is None:
