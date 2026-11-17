@@ -222,7 +222,13 @@ def test_trabajo_anterior_y_rehacer(tmp_path, monkeypatch):
     t = servidor.rehacer_todos()
     assert t["hechos"] == [r["nombre"]] and not t["problemas"] and t["lote"]["dtcs"][0]["al_dia"]
     anteriores = list((Path(r["carpeta"]) / "versiones anteriores").glob("*.docx"))
-    assert len(anteriores) == 1 and Path(r["ruta"]).exists()
+    # el Word viejo de este DTC (otro nombre) y el de antes de rehacer quedan guardados
+    assert len(anteriores) == 2 and Path(r["ruta"]).exists()
+    d = servidor.abrir("Calle Ficticia DTC.docx")["datos"]  # otro número: un solo Word del DTC
+    d["numero"] = "8"
+    r2 = servidor.generar_convenio(d, "Ana", rojas)
+    assert r2["nombre"] != r["nombre"] and not Path(r["ruta"]).exists()
+    assert [f.name for f in Path(r["carpeta"]).glob("*.docx")] == [r2["nombre"]]
 
 
 def test_ordenar_word_ya_hecho(tmp_path):
