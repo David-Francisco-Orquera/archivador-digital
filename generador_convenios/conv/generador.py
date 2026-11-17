@@ -478,9 +478,13 @@ TITULO = re.compile(r"^(CLÁUSULA\b|[A-ZÁÉÍÓÚÑ]+\.-\s)")
 
 
 def firmas_en_hoja_propia(doc) -> None:
+    """La última hoja lleva SOLO las firmas y el cuadro Elaborado/Revisado/Aprobado. El párrafo
+    'Para constancia y conformidad…' va en la hoja anterior, después de la cláusula décima segunda,
+    separado por un renglón vacío (como el modelo)."""
     final = _buscar(doc, "Para constancia y conformidad", contiene=True)
-    final.paragraph_format.page_break_before = True
-    x = final._p.getprevious()  # sin renglones vacíos sueltos arriba de las firmas
+    final.paragraph_format.page_break_before = False
+    final.paragraph_format.keep_with_next = False
+    x = final._p.getprevious()  # renglones vacíos sobrantes arriba del párrafo: se deja uno solo
     while x is not None:
         anterior = x.getprevious()
         if x.tag in (qn("w:bookmarkStart"), qn("w:bookmarkEnd")):
@@ -490,6 +494,14 @@ def firmas_en_hoja_propia(doc) -> None:
         else:
             break
         x = anterior
+    vacio = final.insert_paragraph_before()
+    vacio.paragraph_format.page_break_before = False
+    sig = final._p.getnext()
+    while sig is not None and sig.tag != qn("w:p"):
+        sig = sig.getnext()
+    if sig is None:
+        return
+    Paragraph(sig, doc).paragraph_format.page_break_before = True
 
 
 def ordenar_convenio(entrada: str | Path, salida: str | Path) -> Path:
@@ -553,9 +565,9 @@ def bloques_juntos(doc) -> None:
         f = next(i for i in range(r, len(ps)) if textos[i].startswith("Para constancia y conformidad"))
     except StopIteration:
         return
-    ultimo = max(i for i in range(r, f) if textos[i])
-    for desde, hasta in ((a, g - 1), (g, r - 1), (r, ultimo)):
-        while hasta > desde and not textos[hasta - 1]:
+    # representante + cláusula décima segunda + "Para constancia…" (que cierra esa hoja)
+    for desde, hasta in ((a, g - 1), (g, r - 1), (r, f)):
+        while hasta > desde and hasta != f and not textos[hasta - 1]:
             hasta -= 1  # el renglón vacío que separa los bloques queda libre
         for p in ps[desde:hasta]:
             _mantener_con_siguiente_p(p)

@@ -21,7 +21,8 @@ WD_PAGE_BREAK = 7
 WD_LINEA_EXACTA = 4
 WD_POS_VERTICAL = 6
 WD_IR_PAGINA = 1
-# El párrafo final con las firmas ya empieza siempre en hoja propia. Si el total sale par:
+# Las firmas ya empiezan siempre en hoja propia ("Para constancia…" queda en la hoja anterior,
+# con la cláusula décima segunda). Si el total sale par:
 # 1) se junta o se abre un poco el espacio de los renglones vacíos (igual en todo el convenio);
 # 2) si no alcanza, se pasa a página nueva una cláusula (de la más cercana al final hacia atrás).
 # De todas las formas que dejan el total impar se elige la que no deja hojas casi vacías.
@@ -147,11 +148,11 @@ class Paginas:
         return True
 
     def hoja_en_blanco(self) -> bool:
-        """Último recurso: un salto de página más antes de la hoja de firmas."""
+        """Último recurso: una hoja en blanco antes de la hoja de firmas."""
         lugar = self._buscar(FINAL)
         if lugar is None:
             return False
-        inicio = self.d.Range(*lugar).Paragraphs.Item(1).Range
+        inicio = self.d.Range(*lugar).Paragraphs.Item(1).Next(1).Range  # primer renglón de la hoja de firmas
         inicio.Collapse(1)
         inicio.InsertBreak(WD_PAGE_BREAK)
         self._vacios = None
