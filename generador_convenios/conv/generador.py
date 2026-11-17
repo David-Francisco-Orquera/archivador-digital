@@ -386,6 +386,15 @@ def generar(datos: dict, cfg: dict, ruta_dtc: str | Path | None, salida: str | P
         elif t.startswith("Mail"):
             poner_texto(p, [("Mail:", True), ("\t\t", True), (rep.get("correo") or "", False)])
 
+    # la última hoja: el párrafo final y las firmas siempre empiezan en una hoja propia (como el modelo)
+    final = _buscar(doc, "Para constancia y conformidad", contiene=True)
+    final.paragraph_format.page_break_before = True
+    x = final._p.getprevious()  # sin renglones vacíos sueltos arriba de las firmas
+    while x is not None and x.tag == qn("w:p") and not texto_de(x).strip() and x.find(".//" + qn("w:drawing")) is None:
+        anterior = x.getprevious()
+        quitar(x)
+        x = anterior
+
     # firmas
     poner_texto(_buscar(doc, "ING. ", desde=i_rep), cfg["alcalde_firma"])
     trat = "SEÑORA" if rep.get("tratamiento") == "señora" else "SEÑOR"
