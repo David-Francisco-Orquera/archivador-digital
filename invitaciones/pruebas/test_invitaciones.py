@@ -1,0 +1,139 @@
+import os
+
+import docx
+import openpyxl
+import pytest
+
+from inv import nucleo as N
+
+PLANTILLA = os.path.join(os.path.dirname(__file__), "..", "plantilla", "Plantilla invitacion.docx")
+COMUNES = {"FECHA": "18 de noviembre de 2026", "DIA": "Domingo 22 de noviembre de 2026", "HORA": "10h00",
+           "LUGAR": "Coliseo", "PERTENECE": "la Parroquia San Francisco", "FIRMA_NOMBRE": "Ing. X",
+           "FIRMA_CARGO": "DIRECTORA"}
+
+
+@pytest.fixture
+def matriz(tmp_path):
+    # mismo formato que la matriz real: título en A1, sin encabezados, columnas No|Parroquia|Calle|Representante
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["PARROQUIA SAN FRANCISCO"])
+    ws.append([55, "SAN FRANCISCO ", "PASAJE SIN NOMBRE ", "GUILLERMO VINICIO PUGA LANDETA"])
+    ws.append([56, "SAN FRANCISCO ", "RÍO PILATÓN ", "MONICA DEL PILAR CAICEDO "])
+    ws.append([57, "SAN FRANCISCO ", "RÍO PLATA ", "MONICA DEL PILAR CAICEDO ALBUJA"])
+    ws.append([58, "SAN FRANCISCO ", "RÍO  VERDE ", "MOINICA DEL PILAR CAICEDO ALBUJA "])
+    ws.append([59, "SAN FRANCISCO ", "LOS JAZMINES", None])
+    ws.append([60, "SAN FRANCISCO ", "CARRERA C1", "XIMENA MARLENE VALENCIA"])
+    p = tmp_path / "m.xlsx"
+    wb.save(p)
+    return p
+
+
+def test_lee_matriz_sin_encabezados(matriz):
+    m = N.leer_matriz(matriz)
+    assert m.titulo == "PARROQUIA SAN FRANCISCO"
+    assert len(m.filas) == 6
+    assert m.filas[0].calle == "PASAJE SIN NOMBRE"
+    assert m.filas[0].representante == "GUILLERMO VINICIO PUGA LANDETA"
+
+
+def test_lee_matriz_con_encabezados(tmp_path):
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["REPRESENTANTE", "CALLE", "BARRIO"])
+    ws.append(["ANA PEREZ", "CALLE A", "EL OLIVO"])
+    wb.save(tmp_path / "e.xlsx")
+    m = N.leer_matriz(tmp_path / "e.xlsx")
+    assert m.filas[0].representante == "ANA PEREZ" and m.filas[0].calle == "CALLE A"
+    assert m.filas[0].parroquia == "EL OLIVO"
+
+
+def test_agrupa_mismo_representante_con_errores(matriz):
+    invs = N.armar_invitaciones(N.leer_matriz(matriz), "Representante")
+    assert len(invs) == 4
+    monica = invs[1]
+    assert monica.nombre == "Monica del Pilar Caicedo Albuja"
+    assert monica.calles == ["RÍO PILATÓN", "RÍO PLATA", "RÍO VERDE"]
+    assert monica.tratamiento == "Señora."
+    assert "distinto" in monica.aviso
+    assert invs[0].tratamiento == "Señor."
+    assert invs[2].nombre == "" and "Sin representante" in invs[2].aviso
+    sin_agrupar = N.armar_invitaciones(N.leer_matriz(matriz), "R", agrupar=False)
+    assert len(sin_agrupar) == 6
+
+
+def test_no_junta_personas_distintas():
+    assert not N.mismo_representante("MONICA DEL PILAR CAICEDO", "MÓNICA PAMELA JARAMILLO TAMAYO")
+    assert not N.mismo_representante("JUAN PEREZ", "JUAN PEREA LOPEZ")
+    assert N.mismo_representante("Mónica  Caicedo", "MONICA CAICEDO")
+
+
+def test_genera_word_lleno(matriz, tmp_path):
+    invs = N.armar_invitaciones(N.leer_matriz(matriz), "Representante de los moradores")
+    r = N.generar(invs, PLANTILLA, tmp_path / "out", COMUNES, "IMI-UPC-2026-", 133)
+    assert len(r["archivos"]) == 4 and r["siguiente"] == 137
+    assert r["archivos"][1].name == "134 - Monica del Pilar Caicedo Albuja.docx"
+    texto = "\n".join(p.text for p in docx.Document(str(r["archivos"][1])).paragraphs)
+    assert "{{" not in texto
+    assert "Oficio Nro. IMI-UPC-2026-134" in texto
+    assert "Ibarra, 18 de noviembre de 2026" in texto
+    assert "Señora.\nMonica del Pilar Caicedo Albuja\nRepresentante de los moradores" in texto
+    assert "de las siguientes calles, pertenecientes a la Parroquia San Francisco." in texto
+    assert "RÍO PILATÓN, RÍO PLATA y RÍO VERDE." in texto
+    assert "Domingo 22 de noviembre de 2026" in texto and "Lugar: Coliseo" in texto
+    uno = "\n".join(p.text for p in docx.Document(str(r["archivos"][0])).paragraphs)
+    assert "de la siguiente calle, perteneciente a la Parroquia" in uno
+    # el nombre sigue en negrita como en el ejemplo
+    p_nombre = [p for p in docx.Document(str(r["archivos"][1])).paragraphs if "Monica" in p.text][0]
+    assert p_nombre.runs[0].bold
+    # todas juntas: 4 invitaciones, cada una desde hoja nueva
+    todas = docx.Document(str(r["todas"]))
+    textos = "\n".join(p.text for p in todas.paragraphs)
+    assert textos.count("INVITACIÓN\n") == 4
+    assert len(todas.element.body.xpath(".//w:pageBreakBefore")) == 3
+    ws = openpyxl.load_workbook(r["registro"]).active
+    assert ws.max_row == 5 and ws["A3"].value == "IMI-UPC-2026-134"
+
+
+def test_campo_partido_en_varios_runs(tmp_path):
+    d = docx.Document()
+    p = d.add_paragraph()
+    for t in ["Hola {", "{NOM", "BRE}", "} y {{CALLES}} fin"]:
+        p.add_run(t)
+    d.save(tmp_path / "t.docx")
+    assert N.campos_en_plantilla(tmp_path / "t.docx") == {"NOMBRE", "CALLES"}
+    out = N.llenar(tmp_path / "t.docx", {"NOMBRE": "Ana", "CALLES": "A y B."})
+    assert out.paragraphs[0].text == "Hola Ana y A y B. fin"
+
+
+def test_fechas_y_nombres():
+    import datetime as dt
+    assert N.fecha_larga(dt.date(2026, 11, 22), True) == "Domingo 22 de noviembre de 2026"
+    assert N.nombre_propio("MARTÍN DE LA TORRE") == "Martín de la Torre"
+    assert N.unir_calles(["A"]) == "A."
+    assert N.tratamiento_para("") == "Señor(a)."
+
+
+def test_ventana_carga_matriz(matriz, tmp_path, monkeypatch):
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    from PySide6.QtWidgets import QApplication
+    from inv import ventana as V
+    app = QApplication.instance() or QApplication([])
+    w = V.Ventana()
+    w.cargar_matriz(str(matriz), avisar=False)
+    assert w.tabla.rowCount() == 4
+    assert w.ed_pertenece.text() == "la Parroquia San Francisco"
+    w.tabla.item(2, 2).setText("Pedro Sánchez")
+    assert w.invitaciones[2].nombre == "Pedro Sánchez"
+    w.ed_lugar.setText("Coliseo")
+    monkeypatch.setattr(V.QMessageBox, "information", lambda *a, **k: None)
+    monkeypatch.setattr(w, "abrir", lambda *a: None)
+    w.ed_salida.setText(str(tmp_path / "salida"))
+    w.generar()
+    hechos = list((tmp_path / "salida").rglob("*.docx"))
+    assert len(hechos) == 5  # 4 + todas juntas
+    assert w.sp_numero.value() == 137
+    w.close()
+    assert V.diagnostico(True) == 0

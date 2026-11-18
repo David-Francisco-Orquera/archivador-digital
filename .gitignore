@@ -66,3 +66,9 @@ __pycache__/
 /generador_convenios/build*/
 /generador_convenios/dist*/
 /generador_convenios/tesseract_portable/
+
+# Programa aparte "Generador de invitaciones": solo el codigo (nunca matrices ni oficios reales)
+!/invitaciones/
+/invitaciones/logs/
+/invitaciones/build*/
+/invitaciones/dist*/
