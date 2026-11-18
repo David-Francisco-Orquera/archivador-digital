@@ -1,0 +1,76 @@
+# Arma el paquete portable del "Generador de invitaciones" (programa aparte, carpeta invitaciones)
+# y lo publica como GeneradorInvitaciones.zip en Releases (etiqueta generador-invitaciones).
+# Se ejecuta cuando cambia algo en invitaciones/ en "main", o a mano desde Actions.
+name: Armar Generador de invitaciones
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "invitaciones/**"
+      - ".github/workflows/armar-invitaciones.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: armar-invitaciones
+  cancel-in-progress: true
+
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: utf-8
+  QT_QPA_PLATFORM: offscreen
+
+jobs:
+  armar:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requisitos_armado.txt
+
+      - name: Instalar librerias de Python
+        run: python -m pip install -r requisitos_armado.txt
+
+      - name: Pruebas
+        shell: pwsh
+        run: |
+          python -X faulthandler -m pytest invitaciones/pruebas -q -p no:cacheprovider
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Armar paquete
+        run: python invitaciones/empaquetar.py
+
+      - name: Probar el paquete (diagnostico sin Python)
+        shell: pwsh
+        run: |
+          $p = Start-Process invitaciones\dist_usb\GeneradorInvitaciones\GeneradorInvitaciones.exe -ArgumentList "--diagnostico", "--silencioso" -Wait -PassThru
+          Get-Content invitaciones\dist_usb\GeneradorInvitaciones\logs\diagnostico.txt
+          if ($p.ExitCode -ne 0) { exit 1 }
+          Remove-Item invitaciones\dist_usb\GeneradorInvitaciones\logs\* -Force
+
+      - name: Comprimir
+        shell: pwsh
+        run: |
+          Set-Location invitaciones\dist_usb
+          7z a -tzip -mx=5 ..\..\GeneradorInvitaciones.zip GeneradorInvitaciones | Out-Null
+          Set-Location ..\..
+          "{0:N0} MB" -f ((Get-Item GeneradorInvitaciones.zip).Length / 1MB)
+
+      - name: Publicar en Releases
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $fecha = (Get-Date).ToUniversalTime().AddHours(-5).ToString("yyyy-MM-dd HH:mm")
+          $commit = "${{ github.sha }}".Substring(0, 7)
+          $notas = "Generador de invitaciones, armado automatico del $fecha (hora de Ecuador), cambio $commit.`n`nDescargue GeneradorInvitaciones.zip, descomprimalo y abra GeneradorInvitaciones.exe. Para actualizar, copie la carpeta nueva ENCIMA de la anterior: su plantilla esta en Documentos y no se pierde."
+          gh release delete generador-invitaciones --yes --cleanup-tag 2>$null
+          gh release create generador-invitaciones GeneradorInvitaciones.zip --title "Generador de invitaciones - $fecha" --notes $notas --latest=false
