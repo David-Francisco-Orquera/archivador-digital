@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QDate, QLocale, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QFont
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QDateEdit, QFileDialog, QFormLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDateEdit, QFileDialog, QFormLayout,
                                QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox,
                                QProgressDialog, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
@@ -53,6 +53,7 @@ PREDETERMINADOS = {
     "firma_nombre": "Ing. María Cecilia Carrera",
     "firma_cargo": "DIRECTORA SUBROGANTE DE PARTICIPACIÓN CIUDADANA Y GOBERNABILIDAD",
     "agrupar": True,
+    "numeracion": "seguida",
     "salida": "",
 }
 
@@ -142,7 +143,20 @@ class Ventana(QMainWindow):
         fila.addWidget(self.ed_prefijo)
         fila.addWidget(QLabel("primer número:"))
         fila.addWidget(self.sp_numero)
-        izq.addRow("Oficio Nro.:", fila)
+        izq.addRow("Código de oficio:", fila)
+        self.cb_modo = QComboBox()
+        for clave, texto in (("seguida", "Seguido: uno distinto para cada invitación (133, 134, 135…)"),
+                             ("igual", "El mismo código para todas"),
+                             ("sin", "Sin código de oficio (se quita la línea)")):
+            self.cb_modo.addItem(texto, clave)
+        i = self.cb_modo.findData(self.aj.get("numeracion", "seguida"))
+        self.cb_modo.setCurrentIndex(max(0, i))
+        self.bt_borrar_manual = QPushButton("Quitar los códigos escritos a mano")
+        self.bt_borrar_manual.clicked.connect(self.borrar_manuales)
+        fila = QHBoxLayout()
+        fila.addWidget(self.cb_modo, 1)
+        fila.addWidget(self.bt_borrar_manual)
+        izq.addRow("Numeración:", fila)
         self.fecha = QDateEdit(QDate.currentDate())
         self.fecha.setCalendarPopup(True)
         self.fecha.setDisplayFormat("dd/MM/yyyy")
@@ -211,6 +225,7 @@ class Ventana(QMainWindow):
 
         self.sp_numero.valueChanged.connect(self.renumerar)
         self.ed_prefijo.textChanged.connect(self.renumerar)
+        self.cb_modo.currentIndexChanged.connect(self.renumerar)
         self.revisar_plantilla()
         if self.aj["matriz"] and Path(self.aj["matriz"]).exists():
             self.cargar_matriz(self.aj["matriz"], avisar=False)
@@ -228,6 +243,7 @@ class Ventana(QMainWindow):
             "cargo": self.ed_cargo.text(), "pertenece": self.ed_pertenece.text(), "hora": self.ed_hora.text(),
             "lugar": self.ed_lugar.text(), "firma_nombre": self.ed_firma.text(),
             "firma_cargo": self.ed_firma_cargo.text(), "agrupar": self.ck_agrupar.isChecked(),
+            "numeracion": self.cb_modo.currentData(),
             "salida": self.ed_salida.text(),
         })
         try:
@@ -330,36 +346,58 @@ class Ventana(QMainWindow):
     def llenar_tabla(self):
         self._llenando = True
         self.tabla.setRowCount(len(self.invitaciones))
-        prefijo, n0 = self.ed_prefijo.text(), self.sp_numero.value()
         amarillo = QColor("#fff2a8")
+        cods = self.codigos()
         for i, inv in enumerate(self.invitaciones):
-            valores = [f"{prefijo}{n0 + i}", inv.tratamiento, inv.nombre, inv.cargo, " ; ".join(inv.calles),
+            valores = [cods[i], inv.tratamiento, inv.nombre, inv.cargo, " ; ".join(inv.calles),
                        inv.aviso]
             for j, t in enumerate(valores):
                 it = QTableWidgetItem(t)
-                if j in (0, 5):
+                if j == 5:
                     it.setFlags(it.flags() & ~Qt.ItemIsEditable)
                 if inv.aviso:
                     it.setBackground(amarillo)
                 self.tabla.setItem(i, j, it)
         self._llenando = False
-        QTimer.singleShot(0, self.tabla.resizeRowsToContents)
+        self.renumerar()
+        QTimer.singleShot(0, self.tabla, self.tabla.resizeRowsToContents)
         avisos = sum(1 for i in self.invitaciones if i.aviso)
         filas = len(self.matriz.filas) if self.matriz else 0
         txt = (f"<b>{len(self.invitaciones)} invitaciones</b> a partir de {filas} filas de la matriz. "
-               "Puede corregir cualquier dato con doble clic antes de generar.")
+               "Puede corregir cualquier dato con doble clic antes de generar (también el código de oficio "
+               "de una sola invitación; si lo borra, esa invitación sale sin código).")
         if avisos:
             txt += f" <span style='background:#fff2a8'>&nbsp;{avisos} en amarillo: revíselas.&nbsp;</span>"
         self.lb_resumen.setText(txt)
         self.bt_generar.setEnabled(bool(self.invitaciones))
 
+    def codigos(self) -> list[str]:
+        return N.codigos(self.invitaciones, self.ed_prefijo.text(), self.sp_numero.value(),
+                         self.cb_modo.currentData())
+
     def renumerar(self, *_):
         self._llenando = True
-        for i in range(self.tabla.rowCount()):
+        cods = self.codigos()
+        azul = QColor("#cfe5ff")
+        for i in range(min(self.tabla.rowCount(), len(cods))):
             it = self.tabla.item(i, 0)
             if it:
-                it.setText(f"{self.ed_prefijo.text()}{self.sp_numero.value() + i}")
+                inv = self.invitaciones[i]
+                it.setText(cods[i] if cods[i] else "(sin código)")
+                if inv.oficio_manual is not None:
+                    it.setBackground(azul)
+                    it.setToolTip("Escrito a mano")
+                else:
+                    it.setBackground(QColor("#fff2a8") if inv.aviso else QColor("white"))
+                    it.setToolTip("")
+        self.sp_numero.setEnabled(self.cb_modo.currentData() != "sin")
+        self.ed_prefijo.setEnabled(self.cb_modo.currentData() != "sin")
         self._llenando = False
+
+    def borrar_manuales(self):
+        for inv in self.invitaciones:
+            inv.oficio_manual = None
+        self.renumerar()
 
     def celda_cambiada(self, it):
         if self._llenando:
@@ -367,7 +405,10 @@ class Ventana(QMainWindow):
         inv = self.invitaciones[it.row()]
         t = it.text().strip()
         col = it.column()
-        if col == 1:
+        if col == 0:
+            inv.oficio_manual = "" if t == "(sin código)" else t
+            self.renumerar()
+        elif col == 1:
             inv.tratamiento = t
         elif col == 2:
             inv.nombre = t
@@ -425,7 +466,8 @@ class Ventana(QMainWindow):
 
         try:
             r = N.generar(self.invitaciones, self.ed_plantilla.text(), carpeta, self.comunes(),
-                          self.ed_prefijo.text(), self.sp_numero.value(), True, avance)
+                          self.ed_prefijo.text(), self.sp_numero.value(), True, avance,
+                          self.cb_modo.currentData())
         except PermissionError as e:
             prog.close()
             QMessageBox.warning(self, "Error", f"No se pudo guardar (¿hay un Word abierto?):\n{e}")
@@ -435,13 +477,18 @@ class Ventana(QMainWindow):
             QMessageBox.critical(self, "Error", f"{e}\n\n{traceback.format_exc()[-1500:]}")
             return
         prog.close()
-        primero, ultimo = self.sp_numero.value(), r["siguiente"] - 1
+        usados = [c for c in (i.oficio for i in self.invitaciones) if c]
+        if not usados:
+            rango = "sin código de oficio"
+        elif len(set(usados)) == 1:
+            rango = f"todas con el código {usados[0]}"
+        else:
+            rango = f"códigos {usados[0]} al {usados[-1]}"
         self.sp_numero.setValue(r["siguiente"])  # la próxima vez sigue la numeración
         self.guardar_ajustes()
-        self.llenar_tabla()
         QMessageBox.information(
             self, "Listo",
-            f"Se generaron {len(r['archivos'])} invitaciones (oficios {primero} al {ultimo}).\n\n"
+            f"Se generaron {len(r['archivos'])} invitaciones ({rango}).\n\n"
             f"• Un Word por invitación\n• «TODAS LAS INVITACIONES (para imprimir).docx»\n"
             f"• «Registro de oficios.xlsx»\n\nCarpeta:\n{carpeta}\n\n"
             f"El próximo número de oficio quedó en {r['siguiente']}.")
