@@ -13,7 +13,7 @@ import docx
 import openpyxl
 from docx.oxml import OxmlElement
 
-VERSION = "1.0"
+VERSION = "1.1"
 
 MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre",
          "octubre", "noviembre", "diciembre"]
@@ -184,6 +184,7 @@ class Invitacion:
     filas_excel: list[int]
     nombres_vistos: list[str] = field(default_factory=list)
     oficio: str = ""
+    oficio_manual: str | None = None   # código escrito a mano para esta invitación ("" = sin código)
 
     @property
     def aviso(self) -> str:
@@ -311,9 +312,16 @@ def reemplazar_en_parrafo(p, valores: dict) -> None:
     return
 
 
+SOLO_OFICIO = re.compile(r"^\s*Oficio\s+N(ro|o|°|º)?\.?\s*\{\{\s*OFICIO\s*\}\}\s*$", re.I)
+
+
 def llenar(plantilla: str | Path, valores: dict) -> docx.Document:
     d = docx.Document(str(plantilla))
     for p in _todos_los_parrafos(d):
+        if not valores.get("OFICIO") and SOLO_OFICIO.match(p.text):
+            for r in p.runs:  # sin código: no queda "Oficio Nro." suelto
+                r.text = ""
+            continue
         if "{{" in p.text:
             reemplazar_en_parrafo(p, valores)
     return d
@@ -360,18 +368,42 @@ def juntar(documentos: list) -> docx.Document:
     return base
 
 
+NUMERACION = {"seguida": "Seguida", "igual": "El mismo código para todas", "sin": "Sin código de oficio"}
+
+
+def codigos(invitaciones: list[Invitacion], prefijo: str, numero_inicial: int, modo: str = "seguida") -> list[str]:
+    """El código de oficio de cada invitación (lo escrito a mano siempre manda)."""
+    out = []
+    for k, inv in enumerate(invitaciones):
+        if inv.oficio_manual is not None:
+            out.append(inv.oficio_manual)
+        elif modo == "sin":
+            out.append("")
+        elif modo == "igual":
+            out.append(f"{prefijo}{numero_inicial}")
+        else:
+            out.append(f"{prefijo}{numero_inicial + k}")
+    return out
+
+
 def generar(invitaciones: list[Invitacion], plantilla: str | Path, carpeta: str | Path, comunes: dict,
             prefijo: str, numero_inicial: int, juntar_todas: bool = True,
-            progreso=None) -> dict:
+            progreso=None, modo: str = "seguida") -> dict:
     carpeta = Path(carpeta)
     carpeta.mkdir(parents=True, exist_ok=True)
     hechos = []
     docs = []
+    lista = codigos(invitaciones, prefijo, numero_inicial, modo)
+    usados = set()
     for k, inv in enumerate(invitaciones):
-        n = numero_inicial + k
-        inv.oficio = f"{prefijo}{n}"
+        inv.oficio = lista[k]
         d = llenar(plantilla, valores_de(inv, comunes))
-        nombre = nombre_archivo(f"{n} - {inv.nombre or 'Sin representante - ' + (inv.calles[0] if inv.calles else '')}")
+        m = re.search(r"(\d+)\s*$", inv.oficio)
+        orden = m.group(1) if (m and modo == "seguida" and inv.oficio_manual is None) else f"{k + 1:02d}"
+        nombre = nombre_archivo(f"{orden} - {inv.nombre or 'Sin representante - ' + (inv.calles[0] if inv.calles else '')}")
+        while nombre in usados:
+            nombre += " (2)"
+        usados.add(nombre)
         ruta = carpeta / f"{nombre}.docx"
         d.save(str(ruta))
         hechos.append(ruta)
@@ -385,8 +417,9 @@ def generar(invitaciones: list[Invitacion], plantilla: str | Path, carpeta: str 
         juntar(docs).save(str(todas))
     registro = carpeta / "Registro de oficios.xlsx"
     _registro_excel(registro, invitaciones, comunes)
-    return {"archivos": hechos, "todas": todas, "registro": registro,
-            "siguiente": numero_inicial + len(invitaciones)}
+    siguiente = numero_inicial + len(invitaciones) if modo == "seguida" else (
+        numero_inicial + 1 if modo == "igual" else numero_inicial)
+    return {"archivos": hechos, "todas": todas, "registro": registro, "siguiente": siguiente}
 
 
 def _registro_excel(ruta: Path, invitaciones: list[Invitacion], comunes: dict) -> None:

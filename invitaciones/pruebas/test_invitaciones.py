@@ -6,6 +6,7 @@ import pytest
 
 from inv import nucleo as N
 
+VIVAS = []
 PLANTILLA = os.path.join(os.path.dirname(__file__), "..", "plantilla", "Plantilla invitacion.docx")
 COMUNES = {"FECHA": "18 de noviembre de 2026", "DIA": "Domingo 22 de noviembre de 2026", "HORA": "10h00",
            "LUGAR": "Coliseo", "PERTENECE": "la Parroquia San Francisco", "FIRMA_NOMBRE": "Ing. X",
@@ -136,4 +137,58 @@ def test_ventana_carga_matriz(matriz, tmp_path, monkeypatch):
     assert len(hechos) == 5  # 4 + todas juntas
     assert w.sp_numero.value() == 137
     w.close()
+    VIVAS.append(w)  # que Qt las cierre al final, no el recolector de Python
     assert V.diagnostico(True) == 0
+
+
+def _textos(ruta):
+    return "\n".join(p.text for p in docx.Document(str(ruta)).paragraphs)
+
+
+def test_codigo_igual_sin_y_a_mano(matriz, tmp_path):
+    invs = N.armar_invitaciones(N.leer_matriz(matriz), "R")
+    assert N.codigos(invs, "IMI-", 10, "seguida") == ["IMI-10", "IMI-11", "IMI-12", "IMI-13"]
+    assert N.codigos(invs, "IMI-", 10, "igual") == ["IMI-10"] * 4
+    assert N.codigos(invs, "IMI-", 10, "sin") == [""] * 4
+    invs[1].oficio_manual = "OTRO-55"
+    invs[2].oficio_manual = ""  # borrado a mano
+    assert N.codigos(invs, "IMI-", 10, "seguida") == ["IMI-10", "OTRO-55", "", "IMI-13"]
+
+    r = N.generar(invs, PLANTILLA, tmp_path / "a", COMUNES, "IMI-", 10, modo="seguida")
+    assert "Oficio Nro. OTRO-55" in _textos(r["archivos"][1])
+    assert "Oficio Nro" not in _textos(r["archivos"][2])
+    assert "Oficio Nro. IMI-13" in _textos(r["archivos"][3])
+
+    for i in invs:
+        i.oficio_manual = None
+    r = N.generar(invs, PLANTILLA, tmp_path / "b", COMUNES, "IMI-", 10, modo="igual")
+    assert all("Oficio Nro. IMI-10" in _textos(a) for a in r["archivos"])
+    assert len(set(r["archivos"])) == 4 and r["siguiente"] == 11
+    r = N.generar(invs, PLANTILLA, tmp_path / "c", COMUNES, "IMI-", 10, modo="sin")
+    assert all("Oficio Nro" not in _textos(a) and "{{" not in _textos(a) for a in r["archivos"])
+    assert r["archivos"][0].name.startswith("01 - ") and r["siguiente"] == 10
+
+
+def test_ventana_codigo_a_mano(matriz, tmp_path, monkeypatch):
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    from PySide6.QtWidgets import QApplication
+    from inv import ventana as V
+    app = QApplication.instance() or QApplication([])
+    w = V.Ventana()
+    w.cargar_matriz(str(matriz), avisar=False)
+    w.ed_prefijo.setText("IMI-UPC-2026-")
+    w.sp_numero.setValue(133)
+    assert w.tabla.item(1, 0).text() == "IMI-UPC-2026-134"
+    w.tabla.item(1, 0).setText("IMI-UPC-2026-900")
+    assert w.invitaciones[1].oficio_manual == "IMI-UPC-2026-900"
+    w.cb_modo.setCurrentIndex(w.cb_modo.findData("igual"))
+    assert [w.tabla.item(i, 0).text() for i in range(4)] == ["IMI-UPC-2026-133", "IMI-UPC-2026-900",
+                                                             "IMI-UPC-2026-133", "IMI-UPC-2026-133"]
+    w.cb_modo.setCurrentIndex(w.cb_modo.findData("sin"))
+    assert w.tabla.item(0, 0).text() == "(sin código)"
+    w.borrar_manuales()
+    assert w.tabla.item(1, 0).text() == "(sin código)"
+    w.close()
+    VIVAS.append(w)  # que Qt las cierre al final, no el recolector de Python
