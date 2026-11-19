@@ -399,12 +399,53 @@ def generar(datos: dict, cfg: dict, ruta_dtc: str | Path | None, salida: str | P
         _celda_texto(fila.cells[1]._tc, cfg[clave_cfg])
 
     tablas_sin_cortes(doc)
+    marcas_de_tabla(doc)
     bloques_juntos(doc)
     numerar_paginas(doc)
     salida = Path(salida)
     salida.parent.mkdir(parents=True, exist_ok=True)
     doc.save(str(salida))
     return salida
+
+
+def marcas_de_tabla(doc) -> None:
+    """En las celdas, la marca de fin de párrafo toma la letra del texto de la celda: si quedaba con
+    la letra grande del documento, la fila salía más alta de lo necesario (y cada programa la medía
+    distinto)."""
+    for tbl in doc.element.body.iter(qn("w:tbl")):
+        for p in tbl.iter(qn("w:p")):
+            r = next((r for r in p.iter(qn("w:r")) if "".join(t.text or "" for t in r.iter(qn("w:t"))).strip()),
+                     None)
+            rpr = r.find(qn("w:rPr")) if r is not None else None
+            if rpr is None:
+                continue
+            ppr = _ppr(p)
+            marca = ppr.find(qn("w:rPr"))
+            if marca is None:
+                marca = ppr.makeelement(qn("w:rPr"), {})
+                cambio = ppr.find(qn("w:pPrChange"))
+                sect = ppr.find(qn("w:sectPr"))
+                (cambio if cambio is not None else sect).addprevious(marca) if (cambio is not None or sect is not None) \
+                    else ppr.append(marca)
+            for etq in ("w:rFonts", "w:sz", "w:szCs"):
+                for viejo in marca.findall(qn(etq)):
+                    marca.remove(viejo)
+            orden = ["rStyle", "rFonts", "b", "bCs", "i", "iCs", "caps", "smallCaps", "strike", "dstrike", "outline",
+                     "shadow", "emboss", "imprint", "noProof", "snapToGrid", "vanish", "webHidden", "color", "spacing",
+                     "w", "kern", "position", "sz", "szCs"]
+            for etq in ("w:rFonts", "w:sz", "w:szCs"):
+                e = rpr.find(qn(etq))
+                if e is None:
+                    continue
+                nuevo = copy.deepcopy(e)
+                pos = orden.index(etq[2:])
+                for i, h in enumerate(marca):
+                    n = h.tag.split("}")[1]
+                    if n not in orden or orden.index(n) > pos:
+                        marca.insert(i, nuevo)
+                        break
+                else:
+                    marca.append(nuevo)
 
 
 # ------------------------------------------------------------------ presentación
@@ -501,7 +542,50 @@ def firmas_en_hoja_propia(doc) -> None:
         sig = sig.getnext()
     if sig is None:
         return
-    Paragraph(sig, doc).paragraph_format.page_break_before = True
+    Paragraph(sig, doc).paragraph_format.page_break_before = False
+    seccion_impar_para_firmas(doc, final._p)
+
+
+ORDEN_SECTPR = ["headerReference", "footerReference", "footnotePr", "endnotePr", "type", "pgSz", "pgMar",
+                "paperSrc", "pgBorders", "lnNumType", "pgNumType", "cols", "formProt", "vAlign", "noEndnote",
+                "titlePg", "textDirection", "bidi", "rtlGutter", "docGrid", "printerSettings", "sectPrChange"]
+
+
+def seccion_impar_para_firmas(doc, p_final) -> None:
+    """La hoja de firmas es una sección aparte que empieza SIEMPRE en página impar: aunque algo
+    cambie al abrirlo en otra computadora, Word nunca la deja en página par."""
+    body = doc.element.body
+    sect = body.find(qn("w:sectPr"))
+    if sect is None:
+        return
+    ppr = p_final.find(qn("w:pPr"))
+    if ppr is None:
+        ppr = p_final.makeelement(qn("w:pPr"), {})
+        p_final.insert(0, ppr)
+    for viejo in ppr.findall(qn("w:sectPr")):
+        ppr.remove(viejo)
+    copia = copy.deepcopy(sect)
+    for t in copia.findall(qn("w:type")):
+        copia.remove(t)
+    for t in copia.findall(qn("w:titlePg")):
+        copia.remove(t)
+    ppr.append(copia)  # sectPr va casi al final de pPr (antes de pPrChange)
+    cambio = ppr.find(qn("w:pPrChange"))
+    if cambio is not None:
+        cambio.addprevious(copia)
+    for t in sect.findall(qn("w:type")):
+        sect.remove(t)
+    for t in sect.findall(qn("w:titlePg")):  # la hoja de firmas lleva el mismo encabezado
+        sect.remove(t)
+    tipo = sect.makeelement(qn("w:type"), {qn("w:val"): "oddPage"})
+    pos = ORDEN_SECTPR.index("type")
+    for i, h in enumerate(sect):
+        n = h.tag.split("}")[1]
+        if n in ORDEN_SECTPR and ORDEN_SECTPR.index(n) > pos:
+            sect.insert(i, tipo)
+            break
+    else:
+        sect.append(tipo)
 
 
 def ordenar_convenio(entrada: str | Path, salida: str | Path) -> Path:
@@ -531,6 +615,7 @@ def ordenar_convenio(entrada: str | Path, salida: str | Path) -> Path:
                 quitar(p)  # el párrafo solo tenía el salto
     firmas_en_hoja_propia(doc)
     tablas_sin_cortes(doc)
+    marcas_de_tabla(doc)
     bloques_juntos(doc)
     numerar_paginas(doc)
     salida = Path(salida)

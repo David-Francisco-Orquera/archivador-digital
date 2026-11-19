@@ -9,6 +9,7 @@ from pathlib import Path
 from threading import Thread
 
 import docx
+from docx.oxml.ns import qn
 import pytest
 
 AQUI = Path(__file__).resolve().parent
@@ -256,8 +257,12 @@ def test_ordenar_word_ya_hecho(tmp_path):
     textos = lambda d: [p.text for p in d.paragraphs if p.text.strip()]  # noqa: E731
     assert textos(nuevo) == textos(viejo)
     ps = nuevo.paragraphs
-    saltos = [i for i, p in enumerate(ps) if p.paragraph_format.page_break_before]
-    assert len(saltos) == 1 and ps[saltos[0] - 1].text.startswith("Para constancia")
+    assert not [p for p in ps if p.paragraph_format.page_break_before]
+    secciones = [p for p in ps if p._p.find(qn("w:pPr")) is not None and p._p.find(qn("w:pPr")).find(qn("w:sectPr")) is not None]
+    assert len(secciones) == 1 and secciones[0].text.startswith("Para constancia")
+    # ordenar dos veces no agrega otra sección
+    otra = docx.Document(str(ordenar_convenio(tmp_path / "nuevo.docx", tmp_path / "otra.docx")))
+    assert len(list(otra.element.body.iter(qn("w:sectPr")))) == 2
     assert not [b for b in nuevo.element.body.iter(qn("w:br")) if b.get(qn("w:type")) == "page"]
     with pytest.raises(ValueError):
         ordenar_convenio(dtc, tmp_path / "x.docx")
@@ -292,47 +297,6 @@ def test_trae_datos_del_word_anterior(tmp_path, monkeypatch):
     assert not nueva["numero"] and "_importado_de" not in nueva
 
 
-class _PaginasFalsas:
-    """Imita a Word: 12 hojas; juntar los renglones vacíos a 9 pt o menos deja 11 hojas bien llenas;
-    pasar la cláusula décima segunda a hoja nueva da 13 pero deja una hoja casi vacía."""
-
-    def __init__(self, juntar_sirve=True):
-        self.esp, self.saltos, self.juntar_sirve, self.blanco = None, set(), juntar_sirve, False
-
-    def total(self):
-        if self.blanco:
-            return 13
-        if self.juntar_sirve and self.esp is not None and self.esp <= 9:
-            return 11
-        return 12 + len(self.saltos)
-
-    def llenado(self, n):
-        if self.saltos:
-            return [0.9] * (n - 3) + [0.05, 0.3]
-        return [0.9] * (n - 2) + [0.7]
-
-    def espacio(self, puntos):
-        self.esp = puntos
-
-    def salto(self, texto, poner):
-        (self.saltos.add if poner else self.saltos.discard)(texto)
-        return True
-
-    def hoja_en_blanco(self):
-        self.blanco = True
-        return True
-
-
-def test_paginas_impares_prefiere_hojas_llenas():
-    from conv import word
-    pg = _PaginasFalsas()
-    n, ajuste = word.impar(pg)
-    assert n == 11 and pg.esp == 9 and not pg.saltos and "juntó" in ajuste
-    pg = _PaginasFalsas(juntar_sirve=False)  # solo queda el salto (aunque deje una hoja floja)
-    n, ajuste = word.impar(pg)
-    assert n == 13 and pg.esp is None and pg.saltos == {"CLÁUSULA DÉCIMA SEGUNDA"} and not pg.blanco
-
-
 def test_cierre_del_convenio_sin_hojas_sueltas(tmp_path):
     dtc = crear_dtc(tmp_path / "dtc.docx")
     d = preparar(dtc)
@@ -343,12 +307,13 @@ def test_cierre_del_convenio_sin_hojas_sueltas(tmp_path):
     i_rep = t.index("REPRESENTANTE DE LA VIA")
     i_fin = next(i for i, x in enumerate(t) if x.startswith("Para constancia"))
     assert not ps[i_fin].paragraph_format.page_break_before  # va con la cláusula décima segunda
-    assert ps[i_fin + 1].paragraph_format.page_break_before  # la última hoja: solo las firmas
+    sect = ps[i_fin]._p.find(qn("w:pPr")).find(qn("w:sectPr"))  # la hoja de firmas: sección aparte
+    assert sect is not None and sect.find(qn("w:type")) is None
+    assert doc.element.body.find(qn("w:sectPr")).find(qn("w:type")).get(qn("w:val")) == "oddPage"
     assert not t[i_fin - 1] and t[i_fin - 2]  # un solo renglón vacío antes del párrafo
     assert all(ps[i].paragraph_format.keep_with_next for i in range(i_rep, i_fin))
     assert not ps[i_fin].paragraph_format.keep_with_next
-    saltos = [i for i, p in enumerate(ps) if p.paragraph_format.page_break_before]
-    assert saltos == [i_fin + 1]
+    assert not [i for i, p in enumerate(ps) if p.paragraph_format.page_break_before]
     assert doc.styles["Normal"].paragraph_format.widow_control
 
 

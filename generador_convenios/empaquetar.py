@@ -44,8 +44,9 @@ USO
    Con "Previsualizar convenio" se ve el convenio tal como saldrá, antes de generarlo.
 6. El Word queda en Documentos\\Generador de convenios\\Convenios generados. Ábralo y dele una
    última lectura.
-   Si la computadora tiene Word, el programa cuenta las páginas y deja el convenio terminando en
-   página impar (como el modelo); si no, lo avisa para revisarlo a mano.
+   La hoja de firmas queda SIEMPRE en página impar (es una sección que empieza en página impar) y
+   el programa reparte el espacio de forma pareja para que la hoja anterior quede llena. Si la
+   computadora tiene Word, lo usa para medir las hojas exactas; si no, las calcula solo.
 
 Todo lo que se cambia se guarda solo: puede cerrar y seguir después.
 Todo el trabajo (DTC cargados, revisiones, matriz, registro y convenios) se guarda en
