@@ -140,7 +140,7 @@ $("#listaLote").addEventListener("click", async (e) => {
 });
 
 $("#btnRehacerTodos").addEventListener("click", async () => {
-  velo(`<h2>Generando de nuevo todos los convenios…</h2><p class="tenue">Con lo que ya se revisó en cada uno, con las mejoras de esta versión. Puede tardar un poco (Word cuenta las páginas de cada uno).</p>`);
+  velo(`<h2>Generando de nuevo todos los convenios…</h2><p class="tenue">Con lo que ya se revisó en cada uno, con las mejoras de esta versión. Puede tardar un poco (se acomodan las hojas de cada uno).</p>`);
   try {
     const r = await api("rehacer_todos", {});
     velo(`<h2>Listo</h2><p>${r.hechos.length} convenios actualizados.</p>
@@ -678,6 +678,8 @@ async function revisarAhora(extra = {}, repintar = false) {
 // ------------------------------------------------------------------ generar
 $("#btnGenerar").addEventListener("click", async () => {
   $("#btnGenerar").disabled = true;
+  velo(`<div class="cargando"><div class="giro"></div><div><b>Generando el convenio…</b><br>
+    <span class="tenue">Se acomodan las hojas para que la de firmas quede en página impar y la anterior bien llena. Con Word puede tardar hasta un minuto.</span></div></div>`);
   try {
     const r = await api("generar", { datos: D, revisor: $("#revisor").value, aceptadas: [...aceptadas] });
     const lote = await cargarLote();
@@ -693,7 +695,7 @@ $("#btnGenerar").addEventListener("click", async () => {
     $("#vAbrir").onclick = () => { api("abrir_archivo", { ruta: r.ruta }).catch((e) => aviso(e.message, true)); cerrarVelo(); };
     if (sig) $("#vSig").onclick = () => abrirDtc(sig);
   } catch (e) {
-    if (e.message !== "bloqueado") aviso(e.message, true);
+    if (e.message !== "bloqueado") { cerrarVelo(); aviso(e.message, true); }
   }
   puerta();
 });
@@ -701,7 +703,9 @@ $("#btnGenerar").addEventListener("click", async () => {
 function textoPaginas(p) {
   if (!p) return "";
   if (p.aviso) return `<p class="nota rojo">${esc(p.aviso)}</p>`;
-  return `<p>${p.paginas} páginas${p.impar ? " (termina en página impar)" : ""}.${p.ajuste ? " " + esc(p.ajuste) : ""}</p>`;
+  const lleno = p.llenado ? ` La hoja antes de las firmas queda ${Math.round(p.llenado * 100)} % llena.` : "";
+  const como = p.metodo === "Word" ? " (medido con Word)" : "";
+  return `<p>${p.paginas} páginas${p.impar ? ", las firmas en página impar" : ""}${como}.${lleno}${p.ajuste ? " " + esc(p.ajuste) : ""}</p>`;
 }
 
 // ------------------------------------------------------------------ previsualización

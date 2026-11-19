@@ -477,19 +477,15 @@ def rehacer_todos() -> dict:
 
 
 def paginas_impares(ruta: Path, pdf: Path | None = None) -> dict:
-    """Con Word: deja el convenio en número impar de páginas (y saca el PDF si se pide)."""
-    from .word import SinWord, ajustar_paginas
+    """Firmas en página impar y la hoja anterior llena (con Word si está; si no, calculado)."""
+    from .hojas import ajustar
     try:
-        return ajustar_paginas(ruta, pdf)
-    except SinWord as e:
-        log.warning("sin Word: %s", e)
-        return {"paginas": 0, "impar": None, "ajuste": "", "pdf": "",
-                "aviso": "No se pudo usar Word para contar las páginas. Al abrir el convenio, revise que "
-                         "termine en página impar (si no, pase las firmas a una página nueva)."}
+        return ajustar(ruta, pdf)
     except Exception as e:  # noqa: BLE001
-        log.exception("Word falló")
+        log.exception("ajuste de hojas")
         return {"paginas": 0, "impar": None, "ajuste": "", "pdf": "",
-                "aviso": f"Word no pudo contar las páginas ({e}). Revise a mano que termine en página impar."}
+                "aviso": f"No se pudo ajustar las hojas ({e}). Las firmas igual empiezan en página impar; "
+                         f"revise que la hoja anterior no quede con mucho espacio en blanco."}
 
 
 def carpeta_vista() -> Path:

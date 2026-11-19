@@ -35,6 +35,23 @@ def diagnostico() -> int:
         import pytesseract
         return f"{ruta} {pytesseract.get_tesseract_version()}"
     prueba("tesseract", tess)
+    prueba("pymupdf (medir hojas)", lambda: __import__("pymupdf").__doc__.split(":")[0])
+
+    def letras():
+        from conv.paginado import archivo_fuente
+        r = [str(archivo_fuente(f, False, False) or "FALTA") for f in ("Times New Roman", "Calibri", "Arial")]
+        return ", ".join(r)
+    prueba("letras para calcular páginas", letras)
+
+    def word():  # informativo: sin Word el programa calcula las páginas solo
+        try:
+            from conv.hojas import MedidorWord
+            with MedidorWord():
+                pass
+            lineas.append("OK   Word: se puede usar para medir las hojas")
+        except Exception as e:  # noqa: BLE001
+            lineas.append(f"AVISO Word no disponible ({e}): las hojas se calculan sin Word")
+    word()
 
     def servidor():
         from conv.servidor import iniciar

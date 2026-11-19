@@ -1,2 +1,2 @@
 """Generador de convenios de cogestión (adoquinado) a partir del DTC."""
-VERSION = "1.9"
+VERSION = "2.0"
