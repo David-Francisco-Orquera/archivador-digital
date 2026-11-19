@@ -72,3 +72,9 @@ __pycache__/
 /invitaciones/logs/
 /invitaciones/build*/
 /invitaciones/dist*/
+
+# Programa aparte "Base de convenios": solo el codigo (nunca convenios reales)
+!/base_convenios/
+/base_convenios/logs/
+/base_convenios/build*/
+/base_convenios/dist*/
