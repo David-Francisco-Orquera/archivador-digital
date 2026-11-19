@@ -1,0 +1,97 @@
+# Arma el paquete portable de "Base de convenios" (programa aparte, carpeta base_convenios)
+# y lo publica como BaseConvenios.zip en Releases (etiqueta base-convenios).
+# Se ejecuta cuando cambia algo en base_convenios/ en "main", o a mano desde Actions.
+name: Armar Base de convenios
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "base_convenios/**"
+      - ".github/workflows/armar-base-convenios.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: armar-base-convenios
+  cancel-in-progress: true
+
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: utf-8
+  QT_QPA_PLATFORM: offscreen
+  TESSERACT_URL: https://github.com/UB-Mannheim/tesseract/releases/download/v5.4.0.20240606/tesseract-ocr-w64-setup-5.4.0.20240606.exe
+
+jobs:
+  armar:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requisitos_armado.txt
+
+      - name: Instalar librerias de Python
+        run: python -m pip install -r requisitos_armado.txt
+
+      - name: Instalar Tesseract en tesseract_portable
+        shell: pwsh
+        run: |
+          Invoke-WebRequest $env:TESSERACT_URL -OutFile tesseract-setup.exe
+          $dest = "$env:GITHUB_WORKSPACE\tesseract_portable"
+          $p = Start-Process -FilePath .\tesseract-setup.exe -ArgumentList "/S", "/D=$dest" -Wait -PassThru
+          for ($i = 0; $i -lt 36 -and -not (Test-Path "$dest\tesseract.exe") -and -not (Test-Path "$env:ProgramFiles\Tesseract-OCR\tesseract.exe"); $i++) { Start-Sleep 5 }
+          Start-Sleep 10
+          if (-not (Test-Path "$dest\tesseract.exe")) {
+            foreach ($c in "$env:ProgramFiles\Tesseract-OCR", "${env:ProgramFiles(x86)}\Tesseract-OCR") {
+              if (Test-Path "$c\tesseract.exe") { Copy-Item "$c\*" $dest -Recurse -Force }
+            }
+          }
+          if (-not (Test-Path "$dest\tesseract.exe")) {
+            7z x tesseract-setup.exe "-o$dest" -y -x!`$PLUGINSDIR | Out-Null
+          }
+          git checkout -- tesseract_portable/tessdata
+          & .\tesseract_portable\tesseract.exe --version
+
+      - name: Pruebas
+        shell: pwsh
+        run: |
+          python -X faulthandler -m pytest base_convenios/pruebas -q -p no:cacheprovider
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Armar paquete
+        run: python base_convenios/empaquetar.py
+
+      - name: Probar el paquete (diagnostico sin Python)
+        shell: pwsh
+        run: |
+          $p = Start-Process base_convenios\dist_usb\BaseConvenios\BaseConvenios.exe -ArgumentList "--diagnostico", "--silencioso" -Wait -PassThru
+          Get-Content base_convenios\dist_usb\BaseConvenios\logs\diagnostico.txt
+          if ($p.ExitCode -ne 0) { exit 1 }
+          Remove-Item base_convenios\dist_usb\BaseConvenios\logs\* -Force
+          Remove-Item base_convenios\dist_usb\BaseConvenios\datos -Recurse -Force -ErrorAction SilentlyContinue
+
+      - name: Comprimir
+        shell: pwsh
+        run: |
+          Set-Location base_convenios\dist_usb
+          7z a -tzip -mx=5 ..\..\BaseConvenios.zip BaseConvenios | Out-Null
+          Set-Location ..\..
+          "{0:N0} MB" -f ((Get-Item BaseConvenios.zip).Length / 1MB)
+
+      - name: Publicar en Releases
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $fecha = (Get-Date).ToUniversalTime().AddHours(-5).ToString("yyyy-MM-dd HH:mm")
+          $commit = "${{ github.sha }}".Substring(0, 7)
+          $notas = "Base de convenios, armado automatico del $fecha (hora de Ecuador), cambio $commit.`n`nDescargue BaseConvenios.zip, descomprimalo y abra BaseConvenios.exe. Para actualizar, copie la carpeta nueva ENCIMA de la anterior: su lista y lo corregido estan en Documentos\Base de convenios y no se pierden."
+          gh release delete base-convenios --yes --cleanup-tag 2>$null
+          gh release create base-convenios BaseConvenios.zip --title "Base de convenios - $fecha" --notes $notas --latest=false
