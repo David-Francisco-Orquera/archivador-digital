@@ -117,7 +117,9 @@ try {
 
     Paso "Descomprimiendo..."
     $nuevo = Join-Path $tmp "nuevo"
-    Expand-Archive -Path $zip -DestinationPath $nuevo -Force
+    # .NET directo: Expand-Archive falla en algunos Windows ("Cannot find an overload for ExtractToDirectory")
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $nuevo)
     $exeNuevo = Get-ChildItem -Path $nuevo -Recurse -Filter $exe | Select-Object -First 1
     if (-not $exeNuevo) { throw "El zip bajado no trae $exe (¿link equivocado?)." }
     $origen = $exeNuevo.DirectoryName

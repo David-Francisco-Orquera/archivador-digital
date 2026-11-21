@@ -117,6 +117,7 @@ def test_licencia(tmp_path):
     # archivo editado a mano: bloquea
     lic2 = Licencia("Prueba2", sal, hu, sitios=[tmp_path / "c.dat"])
     lic2.estado(hoy)
+    Licencia._oculto(tmp_path / "c.dat", False)  # en Windows queda oculto y no se puede sobrescribir
     (tmp_path / "c.dat").write_bytes(b"cualquier cosa")
     assert not lic2.estado(hoy)["activo"]
 
