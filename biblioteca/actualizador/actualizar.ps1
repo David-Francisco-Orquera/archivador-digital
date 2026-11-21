@@ -98,6 +98,30 @@ function Esperar-Libre([string]$ruta) {
     Reintentar { $f = [IO.File]::Open($ruta, "Open", "ReadWrite", "None"); $f.Close() } 45 2
 }
 
+# Descarga: del repositorio PRIVADO de descargas con la llave de solo lectura (cfg.repo, cfg.etiqueta,
+# cfg.archivo, cfg.token), o de un link directo (cfg.zip). La llave nunca se escribe en el log.
+function Bajar-Zip([string]$destino) {
+    if ($cfg.repo -and $cfg.token) {
+        $cab = @{ Authorization = "Bearer " + $cfg.token; Accept = "application/vnd.github+json"; "User-Agent" = "actualizador" }
+        $rel = Invoke-RestMethod -Uri ("https://api.github.com/repos/{0}/releases/tags/{1}" -f $cfg.repo, $cfg.etiqueta) -Headers $cab -UseBasicParsing
+        $asset = $rel.assets | Where-Object { $_.name -eq $cfg.archivo } | Select-Object -First 1
+        if (-not $asset) { throw "La publicación $($cfg.etiqueta) no trae $($cfg.archivo)." }
+        # GitHub responde con un salto a un link temporal: se pide sin seguirlo y se baja ese link SIN la llave
+        $req = [System.Net.HttpWebRequest]::Create($asset.url)
+        $req.Headers.Add("Authorization", "Bearer " + $cfg.token)
+        $req.Accept = "application/octet-stream"
+        $req.UserAgent = "actualizador"
+        $req.AllowAutoRedirect = $false
+        $resp = $req.GetResponse()
+        $link = $resp.Headers["Location"]
+        $resp.Close()
+        if (-not $link) { throw "GitHub no dio el link de descarga." }
+        (New-Object System.Net.WebClient).DownloadFile($link, $destino)
+    } elseif ($cfg.zip) {
+        (New-Object System.Net.WebClient).DownloadFile($cfg.zip, $destino)
+    } else { throw "actualizacion.json no dice de dónde bajar." }
+}
+
 $tmp = Join-Path $env:TEMP ("actualizar_" + [guid]::NewGuid().ToString("N").Substring(0, 8))
 $anterior = Join-Path $Carpeta "_anterior"
 $copiados = @()
@@ -113,7 +137,7 @@ try {
 
     Paso "Bajando la versión nueva...`n(puede tardar unos minutos)"
     $zip = Join-Path $tmp "nuevo.zip"
-    Reintentar { Invoke-WebRequest -Uri $cfg.zip -OutFile $zip -UseBasicParsing } 3 5
+    Reintentar { Bajar-Zip $zip } 3 5
 
     Paso "Descomprimiendo..."
     $nuevo = Join-Path $tmp "nuevo"

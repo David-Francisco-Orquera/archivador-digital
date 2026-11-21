@@ -12,8 +12,9 @@ for arriba in (AQUI.parent, AQUI.parent.parent):
 from app import EXE, NOMBRE, VERSION  # noqa: E402
 from piezas.empaquetar import Paquete, armar  # noqa: E402
 
-# Repo PÚBLICO solo de descargas (el código sigue privado). Cambiar ETIQUETA por programa.
-DESCARGAS = "https://github.com/David-Francisco-Orquera/descargas/releases/download"
+# Repo PRIVADO solo de descargas; el programa lleva una llave de solo lectura (secreto DESCARGAS_LECTURA,
+# la pone GitHub al armar). Cambiar ETIQUETA por programa.
+DESCARGAS = "David-Francisco-Orquera/descargas"
 ETIQUETA = "programa-modelo"
 
 LEEME = f"""{NOMBRE.upper()} {VERSION} (portable)
@@ -30,5 +31,4 @@ el programa, cambia los archivos y lo vuelve a abrir. Sus datos (Documentos\\{NO
 if __name__ == "__main__":
     armar(Paquete(nombre=EXE, script=AQUI / "Programa.pyw", carpeta=AQUI, version=VERSION, titulo=NOMBRE,
                   leeme=LEEME, con_tesseract=False, usa_office=False,
-                  actualizacion={"zip": f"{DESCARGAS}/{ETIQUETA}/{EXE}.zip",
-                                 "version_url": f"{DESCARGAS}/{ETIQUETA}/version.txt"}))
+                  actualizacion={"repo": DESCARGAS, "etiqueta": ETIQUETA}))

@@ -3,11 +3,15 @@
 Pareja de biblioteca/actualizador/actualizar.ps1 + actualizar.bat (empaquetar.agregar_actualizador
 los pone en el paquete junto con actualizacion.json y version.txt).
 
-actualizacion.json (al lado del .exe):
+actualizacion.json (al lado del .exe; lo escribe empaquetar.py):
     {"programa": "Generador de oficios", "exe": "GeneradorOficios.exe",
-     "zip": "https://github.com/<dueño>/<repo-descargas>/releases/download/<etiqueta>/GeneradorOficios.zip",
-     "version_url": "https://github.com/<dueño>/<repo-descargas>/releases/download/<etiqueta>/version.txt",
+     "repo": "David-Francisco-Orquera/descargas",      # repositorio PRIVADO solo de descargas
+     "etiqueta": "generador-oficios", "archivo": "GeneradorOficios.zip",
+     "token": "<llave de SOLO LECTURA de ese repo>",    # la pone GitHub Actions al armar (secreto DESCARGAS_LECTURA)
      "conservar": []}
+  La publicación (release) en el repo de descargas se llama exactamente como la versión ("1.3").
+  También acepta "zip" (link directo) y "version_url" (texto con la versión) en vez de repo/token.
+  La llave solo sirve para LEER ese repositorio de descargas: nunca para ver el código ni cambiar nada.
 
 Uso dentro del programa:
     from piezas import actualizacion
@@ -47,14 +51,27 @@ def _numeros(v: str) -> tuple:
     return tuple(int(x) if x.isdigit() else 0 for x in v.strip().lstrip("vV").split("."))
 
 
+def version_remota(cfg: dict, tiempo: float = 8.0) -> str:
+    """La versión publicada: nombre de la publicación en el repo de descargas (con la llave), o version_url."""
+    if cfg.get("repo") and cfg.get("token"):
+        url = f"https://api.github.com/repos/{cfg['repo']}/releases/tags/{cfg['etiqueta']}"
+        req = urllib.request.Request(url, headers={"Authorization": "Bearer " + cfg["token"], "User-Agent": "actualizador",
+                                                   "Accept": "application/vnd.github+json"})
+        with urllib.request.urlopen(req, timeout=tiempo) as r:  # noqa: S310
+            return str(json.loads(r.read().decode("utf-8")).get("name") or "").strip()
+    if cfg.get("version_url"):
+        with urllib.request.urlopen(cfg["version_url"], timeout=tiempo) as r:  # noqa: S310
+            return r.read().decode("utf-8-sig").strip()
+    return ""
+
+
 def hay_version_nueva(tiempo: float = 8.0) -> str | None:
     cfg = configuracion()
-    if not cfg or not cfg.get("version_url"):
+    if not cfg:
         return None
     try:
-        with urllib.request.urlopen(cfg["version_url"], timeout=tiempo) as r:  # noqa: S310
-            remota = r.read().decode("utf-8-sig").strip()
-    except Exception:  # noqa: BLE001 - sin internet o bloqueado: no molestar
+        remota = version_remota(cfg, tiempo)
+    except Exception:  # noqa: BLE001 - sin internet, llave vencida o bloqueado: no molestar
         return None
     local = version_local()
     return remota if remota and (not local or _numeros(remota) > _numeros(local)) else None

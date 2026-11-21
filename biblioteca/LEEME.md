@@ -76,8 +76,17 @@ Si uno de estos se vuelve a necesitar en un segundo programa, se pasa a `piezas/
 - Ningún dato inventado: lo que no se encuentra queda vacío y amarillo para revisar.
 - Las pruebas y el diagnóstico usan datos ficticios, nunca documentos reales.
 
-## Pendiente
+## Descargas y actualización (repositorio PRIVADO)
 
-- Repo PÚBLICO de descargas (`David-Francisco-Orquera/descargas`) y secreto `DESCARGAS_TOKEN` en este repo:
-  hasta que existan, el workflow publica solo en las Releases de este repo y el actualizador no
-  encuentra el zip (el link de `empaquetar.py` apunta al repo de descargas).
+Los zips de los programas nuevos se publican en un repositorio PRIVADO solo de descargas
+(`David-Francisco-Orquera/descargas`; el código sigue en este repo). Cada programa lleva dentro una
+llave de SOLO LECTURA de ese repositorio, así `actualizar.bat` baja la versión nueva sin pedir
+contraseña. La llave no sirve para ver el código ni para cambiar nada; si alguien la saca, se crea
+otra y se arma de nuevo.
+
+Secretos en este repo (Settings > Secrets and variables > Actions):
+- `DESCARGAS_TOKEN`: llave con permiso de escribir en `descargas` (GitHub la usa para publicar).
+- `DESCARGAS_LECTURA`: llave de solo lectura de `descargas` (va dentro de cada programa).
+La publicación en `descargas` se llama exactamente como la versión ("1.3"): así el programa sabe si hay una nueva.
+Si una llave vence, el programa sigue funcionando pero deja de encontrar actualizaciones: crear otra,
+cambiar el secreto y volver a armar.

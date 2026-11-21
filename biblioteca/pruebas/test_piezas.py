@@ -301,3 +301,16 @@ def test_actualizador_windows(tmp_path):
     assert (app / "viejo.txt").read_text() == "v2"
     assert (app / "datos" / "mio.txt").read_text() == "no tocar"
     assert not (app / "_anterior").exists()
+
+
+def test_actualizacion_lleva_llave_de_lectura(tmp_path, monkeypatch):
+    import json
+    from piezas.empaquetar import Paquete, agregar_actualizador
+    monkeypatch.setenv("DESCARGAS_LECTURA", "llave-de-prueba")
+    p = Paquete("Prog", tmp_path / "p.pyw", tmp_path, "1.0", titulo="Prog",
+                actualizacion={"repo": "dueno/descargas", "etiqueta": "prog"})
+    agregar_actualizador(tmp_path, p)
+    cfg = json.loads((tmp_path / "actualizacion.json").read_text(encoding="utf-8"))
+    assert cfg == {"programa": "Prog", "exe": "Prog.exe", "archivo": "Prog.zip", "conservar": [],
+                   "repo": "dueno/descargas", "etiqueta": "prog", "token": "llave-de-prueba"}
+    assert (tmp_path / "actualizar.bat").exists() and (tmp_path / "actualizar.ps1").exists()

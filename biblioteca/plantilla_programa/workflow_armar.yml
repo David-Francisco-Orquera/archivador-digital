@@ -2,7 +2,10 @@
 # cambiar: CARPETA, EXE, ETIQUETA (y quitar el paso de Tesseract si el programa no lee escaneados).
 # Arma en Windows, prueba (pytest + diagnóstico del .exe sin Python), comprime y publica:
 #   - en las Releases de este repo (privado), etiqueta ETIQUETA
-#   - en el repo PÚBLICO de descargas (si existe el secreto DESCARGAS_TOKEN), para el actualizador
+#   - en el repo PRIVADO de descargas (si existe el secreto DESCARGAS_TOKEN), para el actualizador
+# Secretos (Settings > Secrets and variables > Actions de ESTE repo):
+#   DESCARGAS_TOKEN    llave con permiso de ESCRIBIR en el repo de descargas (solo para publicar)
+#   DESCARGAS_LECTURA  llave de SOLO LECTURA del repo de descargas (va dentro del programa)
 name: Armar Programa modelo
 
 on:
@@ -67,6 +70,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Armar paquete
+        env:
+          DESCARGAS_LECTURA: ${{ secrets.DESCARGAS_LECTURA }}
         run: python ${{ env.CARPETA }}/empaquetar.py
 
       - name: Probar el paquete (diagnostico sin Python)
@@ -102,5 +107,5 @@ jobs:
           if ($env:DESCARGAS_TOKEN) {
             $env:GH_TOKEN = $env:DESCARGAS_TOKEN
             gh release delete $env:ETIQUETA --repo $env:DESCARGAS_REPO --yes --cleanup-tag 2>$null
-            gh release create $env:ETIQUETA "$env:EXE.zip" version.txt --repo $env:DESCARGAS_REPO --title "$env:EXE $v" --notes $notas --latest=false
+            gh release create $env:ETIQUETA "$env:EXE.zip" --repo $env:DESCARGAS_REPO --title "$v" --notes $notas --latest=false   # el titulo = version (lo lee el programa)
           } else { Write-Output "Sin DESCARGAS_TOKEN: solo se publico en este repo." }

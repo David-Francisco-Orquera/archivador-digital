@@ -8,7 +8,7 @@ Se usa desde el empaquetar.py de cada programa (ver plantilla_programa/empaqueta
     armar(Paquete(nombre="GeneradorOficios", script=AQUI / "GeneradorOficios.pyw", carpeta=AQUI,
                   version="1.0", titulo="Generador de oficios", leeme=LEEME,
                   datos=[(AQUI / "plantilla", "plantilla")], con_tesseract=False,
-                  actualizacion={"zip": URL_ZIP, "version_url": URL_VERSION}))
+                  actualizacion={"repo": "David-Francisco-Orquera/descargas", "etiqueta": "generador-oficios"}))
 Resultado: <carpeta>/dist_usb/<nombre>/  (el workflow lo comprime y publica)
 """
 from __future__ import annotations
@@ -44,7 +44,7 @@ class Paquete:
     recoger_datos: list[str] = field(default_factory=lambda: ["docx"])  # --collect-data
     con_tesseract: bool = False
     usa_office: bool = False         # comtypes para Word/Excel por COM
-    actualizacion: dict | None = None  # {"zip": url, "version_url": url, "conservar": [...]}
+    actualizacion: dict | None = None  # {"repo": "dueño/descargas", "etiqueta": "...", "conservar": [...]}
     icono: Path | None = None
 
 
@@ -73,8 +73,14 @@ def agregar_actualizador(app: Path, p: Paquete) -> None:
     shutil.copy2(act / "actualizar.bat", app / "actualizar.bat")
     texto = (act / "actualizar.ps1").read_text(encoding="utf-8-sig")
     (app / "actualizar.ps1").write_text(texto, encoding="utf-8-sig", newline="\r\n")
-    cfg = {"programa": p.titulo or p.nombre, "exe": p.nombre + ".exe", "conservar": []}
+    cfg = {"programa": p.titulo or p.nombre, "exe": p.nombre + ".exe", "archivo": p.nombre + ".zip", "conservar": []}
     cfg.update(p.actualizacion or {})
+    # llave de SOLO LECTURA del repo de descargas: viene del secreto DESCARGAS_LECTURA (nunca está en el repo)
+    token = os.environ.get("DESCARGAS_LECTURA", "").strip()
+    if token:
+        cfg["token"] = token
+    elif cfg.get("repo"):
+        print("AVISO: sin DESCARGAS_LECTURA: este paquete no podrá actualizarse solo.")
     (app / "actualizacion.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
 

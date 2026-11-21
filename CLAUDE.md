@@ -22,7 +22,8 @@ un programa (sección 2), se usa eso: no se reescribe desde cero.
 - NUNCA ventanas negras de consola: PyInstaller sin consola, todo subprocess con `piezas.sin_consola`.
 - Los programas nuevos se cierran de verdad (hilos, procesos hijos, Word/Excel COM, archivos):
   `piezas.cierre` y `ventana_qt.arrancar`.
-- Programas nuevos con actualizador de doble clic (`biblioteca/actualizador/`) y zips publicados.
+- Programas nuevos con actualizador de doble clic (`biblioteca/actualizador/`); zips publicados en el
+  repo PRIVADO `descargas`, con llave de solo lectura dentro del programa (ver biblioteca/LEEME.md).
 - No pedir confirmación para publicar versiones nuevas: armar el zip apenas esté probado y pasar el
   link con pasos rápidos para actualizar.
 - Datos del usuario en `Documentos\<Programa>`; nunca documentos reales, salida, logs ni correcciones en el repo.
