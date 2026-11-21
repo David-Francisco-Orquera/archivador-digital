@@ -1,0 +1,302 @@
+"""Pruebas de la biblioteca con datos FICTICIOS. Correr: python -m pytest biblioteca/pruebas -q"""
+import datetime as dt
+import os
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from piezas import cierre, excel, letras, rutas, textos
+from piezas import plantilla_word as pw
+from piezas.licencia import Licencia, nueva_huella
+from piezas.sin_consola import abrir, ejecutar
+
+
+@pytest.fixture(autouse=True)
+def trabajo(tmp_path, monkeypatch):
+    rutas.NOMBRE = "Prueba Biblioteca"
+    monkeypatch.setenv("PRUEBA_BIBLIOTECA_DATOS", str(tmp_path / "trabajo"))
+    cierre._cerrando.clear()
+    yield
+    cierre.cerrar_todo(1)
+    cierre._cerrando.clear()
+
+
+# ----------------------------------------------------------------------------- textos y letras
+def test_textos():
+    assert textos.cedula_valida("1710034065")
+    assert not textos.cedula_valida("1710034066")
+    assert "10" in textos.problema_cedula("123")
+    assert textos.problema_celular("987654321") == "le falta el 0 inicial"
+    assert textos.arreglar_celular("987654321") == "0987654321"
+    assert textos.clave("José  Peña, Ibarra!") == "JOSE PEÑA IBARRA"
+    assert textos.parecido("Pérez Juan", "Juan Perez") == 1.0
+    assert textos.parroquia_de_texto("barrio del priorato") == "La Dolorosa del Priorato"
+    assert textos.fecha_larga(dt.date(2026, 11, 21)) == "21 de noviembre de 2026"
+    assert textos.fecha_larga(dt.date(2026, 11, 21), con_dia=True).startswith("Sábado")
+    assert textos.tratamiento_para("MARIA LOPEZ") == "Señora."
+    assert textos.tratamiento_para("JUAN LOPEZ") == "Señor."
+    assert textos.nombre_propio("MONICA DEL PILAR CAICEDO") == "Monica del Pilar Caicedo"
+    assert textos.mismo_representante("MONICA DEL PILAR CAICEDO", "MONICA DEL PILAR CAICEDO ALBUJA")
+    assert textos.unir_calles(["A", "B", "C"]) == "A, B y C."
+
+
+def test_letras():
+    assert letras.entero_en_letras(21000) == "VEINTIÚN MIL"
+    assert letras.dolares_en_letras("397.850,74").startswith("TRESCIENTOS NOVENTA Y SIETE MIL OCHOCIENTOS CINCUENTA CON 74/100")
+    assert letras.formato_numero(397850.74) == "397.850,74"
+    assert letras.a_decimal("USD 1,470.00") == letras.a_decimal("1470")
+    assert letras.fecha_comparecencia(5, 11, 2026) == "a los 05 días del mes de noviembre del dos mil veintiséis"
+
+
+# ----------------------------------------------------------------------------- rutas
+def test_rutas(tmp_path):
+    assert rutas.carpeta_trabajo() == tmp_path / "trabajo"
+    assert rutas.carpeta_datos().is_dir()
+    assert rutas.nombre_archivo_seguro('a/b:c*"d?.') == "a b c d"
+    assert rutas.nombre_archivo_seguro("") == "sin nombre"
+
+
+# ----------------------------------------------------------------------------- sin consola y cierre
+def test_ejecutar_oculto():
+    r = ejecutar([sys.executable, "-c", "print('hola')"], timeout=30)
+    assert r.returncode == 0 and b"hola" in r.stdout
+    assert not cierre._procesos
+
+
+def test_timeout_no_deja_proceso():
+    with pytest.raises(subprocess.TimeoutExpired):
+        ejecutar([sys.executable, "-c", "import time; time.sleep(60)"], timeout=1)
+    assert not cierre._procesos
+
+
+def test_cerrar_todo_mata_hijos_hilos_y_acciones():
+    p = abrir([sys.executable, "-c", "import time; time.sleep(60)"])
+    hechos = []
+
+    class Hilo(threading.Thread):
+        parar = False
+
+        def run(self):
+            while not self.parar:
+                time.sleep(0.05)
+            hechos.append("hilo")
+
+    h = Hilo()
+    h.start()
+    cierre.registrar_hilo(h)
+    cierre.al_cerrar(lambda: hechos.append("accion"))
+    cierre.cerrar_todo(5)
+    p.wait(10)
+    assert p.poll() is not None
+    assert not h.is_alive()
+    assert hechos == ["hilo", "accion"]
+    assert cierre.cerrando()
+
+
+# ----------------------------------------------------------------------------- licencia
+def test_licencia(tmp_path):
+    sal, hu = nueva_huella("clave de prueba")
+    sitios = [tmp_path / "a" / "uno.dat", tmp_path / "b" / "dos.bin"]
+    lic = Licencia("Prueba", sal, hu, dias=30, sitios=sitios)
+    hoy = dt.date(2026, 1, 1)
+    e = lic.estado(hoy)
+    assert e["activo"] and e["hasta"] == "2026-01-31" and e["dias_restantes"] == 30
+    assert not lic.estado(dt.date(2026, 2, 5))["activo"]
+    assert not lic.desbloquear("otra", dt.date(2026, 2, 5))
+    assert lic.desbloquear(' "clave de prueba" ', dt.date(2026, 2, 5))
+    assert lic.estado(dt.date(2026, 2, 6))["activo"]
+    # borrar un archivo: se recupera del otro
+    sitios[0].unlink()
+    assert lic.estado(dt.date(2026, 2, 7))["activo"]
+    # reloj atrasado: bloquea
+    assert not lic.estado(dt.date(2026, 1, 10))["activo"]
+    # archivo editado a mano: bloquea
+    lic2 = Licencia("Prueba2", sal, hu, sitios=[tmp_path / "c.dat"])
+    lic2.estado(hoy)
+    (tmp_path / "c.dat").write_bytes(b"cualquier cosa")
+    assert not lic2.estado(hoy)["activo"]
+
+
+# ----------------------------------------------------------------------------- Word
+def _plantilla(ruta: Path):
+    import docx
+    d = docx.Document()
+    p = d.add_paragraph()
+    p.add_run("Señor {{NOM")
+    p.add_run("BRE}}, de ")
+    p.add_run("{{CALLE}}").bold = True
+    t = d.add_table(rows=1, cols=1)
+    t.cell(0, 0).text = "Fecha: {{FECHA}}"
+    d.sections[0].header.paragraphs[0].text = "Oficio {{OFICIO}}"
+    d.save(str(ruta))
+
+
+def test_plantilla_word(tmp_path):
+    _plantilla(tmp_path / "p.docx")
+    assert pw.campos_en_plantilla(tmp_path / "p.docx") == {"NOMBRE", "CALLE", "FECHA", "OFICIO"}
+    d = pw.llenar(tmp_path / "p.docx", {"NOMBRE": "Ana", "CALLE": "Bolívar", "FECHA": "hoy"})
+    texto = "\n".join(p.text for p in pw.todos_los_parrafos(d))
+    assert "Señor Ana, de Bolívar" in texto and "Fecha: hoy" in texto
+    assert pw.faltantes(d) == {"OFICIO"}
+    assert d.paragraphs[0].runs[2].bold  # conserva el formato
+    d2 = pw.llenar(tmp_path / "p.docx", {"NOMBRE": "Luis", "CALLE": "Sucre", "FECHA": "x", "OFICIO": "1"})
+    todos = pw.juntar([d, d2])
+    todos.save(str(tmp_path / "todos.docx"))
+    assert "pageBreakBefore" in todos.element.body.xml
+
+
+def test_leer_word_y_pdf(tmp_path):
+    import docx
+    import pymupdf
+    from piezas.leer_documentos import buscar_archivos, leer
+    d = docx.Document()
+    d.add_paragraph("CONVENIO NRO. 999")
+    t = d.add_table(rows=2, cols=2)
+    t.cell(0, 0).text, t.cell(0, 1).text = "ALCALDE", "SEÑOR PEDRO"
+    t.cell(1, 0).text, t.cell(1, 1).text = "GAD", "C.C. 1710034065"
+    d.save(str(tmp_path / "c.docx"))
+    doc = leer(tmp_path / "c.docx")
+    assert doc.tipo == "Word" and "SEÑOR PEDRO\nC.C. 1710034065" in doc.todo()
+
+    pdf = pymupdf.open()
+    pdf.new_page().insert_text((50, 70), "Texto de prueba en un PDF con texto suficiente para no ser escaneado " * 2)
+    pdf.save(str(tmp_path / "t.pdf"))
+    doc = leer(tmp_path / "t.pdf")
+    assert doc.tipo == "PDF" and "Texto de prueba" in doc.inicio(1)
+    doc.cerrar()
+    (tmp_path / "~$c.docx").write_text("x")
+    assert sorted(Path(x).name for x in buscar_archivos([tmp_path])) == ["c.docx", "t.pdf"]
+
+
+def test_ocr_escaneado(tmp_path):
+    import pymupdf
+    from piezas import ocr
+    from piezas.leer_documentos import leer
+    if not ocr.disponible():
+        pytest.skip("sin Tesseract en esta máquina")
+    pdf = pymupdf.open()
+    pag = pdf.new_page()
+    pag.insert_text((50, 80), "CONVENIO DE PRUEBA 998", fontsize=20)
+    pix = pag.get_pixmap(dpi=200)
+    img = pymupdf.open()
+    img.new_page().insert_image(img[0].rect, stream=pix.tobytes("png"))
+    img.save(str(tmp_path / "esc.pdf"))
+    doc = leer(tmp_path / "esc.pdf")
+    assert doc.tipo == "PDF escaneado (OCR)"
+    assert "998" in doc.inicio(1) and doc.ocr_hojas == [1]
+    doc.cerrar()
+
+
+# ----------------------------------------------------------------------------- Excel
+def test_excel(tmp_path):
+    from openpyxl import load_workbook
+    h = excel.Hoja("Personas", [("Cédula", 13), ("Nombre", 30), ("Fecha", 12)],
+                   [["1710034065", "Ana", dt.date(2026, 1, 2)], ["123", "Luis", None]], amarillas={(1, 0)})
+    excel.guardar([h], tmp_path / "x.xlsx")
+    ws = load_workbook(tmp_path / "x.xlsx")["Personas"]
+    assert ws["A3"].fill.fgColor.rgb.endswith("FFF2CC") and ws.freeze_panes == "A2"
+    # tabla con título arriba (como la matriz de invitaciones)
+    from openpyxl import Workbook
+    wb = Workbook()
+    wb.active.append(["PARROQUIA SAN FRANCISCO"])
+    wb.active.append([])
+    wb.active.append(["No.", "Calle", "Representante"])
+    wb.active.append([1, "Bolívar", "Ana"])
+    wb.save(tmp_path / "m.xlsx")
+    filas = excel.leer_tabla(tmp_path / "m.xlsx")
+    assert filas == [{"No.": 1, "Calle": "Bolívar", "Representante": "Ana", "_fila": 4}]
+
+
+# ----------------------------------------------------------------------------- actualización y empaquetado
+def test_actualizacion_sin_configuracion(tmp_path, monkeypatch):
+    from piezas import actualizacion
+    monkeypatch.setattr(rutas, "carpeta_programa", lambda: tmp_path)
+    assert actualizacion.configuracion() is None and actualizacion.hay_version_nueva() is None
+    (tmp_path / "version.txt").write_text("1.2")
+    assert actualizacion.version_local() == "1.2"
+    assert actualizacion._numeros("1.10") > actualizacion._numeros("1.9")
+
+
+def test_argumentos_sin_consola(tmp_path):
+    from piezas.empaquetar import BIBLIOTECA, Paquete, argumentos
+    a = argumentos(Paquete("X", tmp_path / "x.pyw", tmp_path, "1.0"), tmp_path / "d", tmp_path / "b")
+    assert "--noconsole" in a and "--windowed" in a and str(BIBLIOTECA) in a
+    assert "pytesseract" in a  # sin Tesseract se excluye
+
+
+def test_actualizar_ps1_con_bom():
+    from piezas.empaquetar import BIBLIOTECA
+    assert (BIBLIOTECA / "actualizador" / "actualizar.ps1").read_bytes()[:3] == b"\xef\xbb\xbf"
+
+
+# ----------------------------------------------------------------------------- ventana
+def test_ventana_trabajo_y_cierre(monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from piezas import ventana_qt as vq
+    app = QApplication.instance() or QApplication([])
+    w = vq.VentanaBase("Prueba Biblioteca", "1.0")
+    resultado = []
+
+    def trabajo(t, n):
+        for i in range(n):
+            t.avisar(i + 1, n, "x")
+        return n * 2
+
+    t = w.en_segundo_plano(trabajo, 5, al_terminar=resultado.append)
+    limite = time.time() + 10
+    while not resultado and time.time() < limite:
+        app.processEvents()
+        time.sleep(0.01)
+    assert resultado == [10] and not w.ocupado()
+
+    def largo(t):
+        while not t.parar:
+            time.sleep(0.05)
+
+    t = w.en_segundo_plano(largo)
+    time.sleep(0.2)
+    monkeypatch.setattr(w, "pregunta", lambda *_: True)
+    w.close()
+    assert not t.isRunning()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="actualizar.ps1 solo corre en Windows")
+def test_actualizador_windows(tmp_path):
+    """El actualizador cierra el programa abierto, cambia archivos, conserva datos y no deja _anterior."""
+    import json
+    import shutil
+    import zipfile
+    from piezas.empaquetar import BIBLIOTECA
+    app = tmp_path / "Prog"
+    app.mkdir()
+    exe = app / "Prog.exe"
+    shutil.copy2(Path(os.environ["SystemRoot"]) / "System32" / "ping.exe", exe)
+    (app / "viejo.txt").write_text("v1")
+    (app / "datos").mkdir()
+    (app / "datos" / "mio.txt").write_text("no tocar")
+    nuevo = tmp_path / "nuevo" / "Prog"
+    nuevo.mkdir(parents=True)
+    shutil.copy2(exe, nuevo / "Prog.exe")
+    (nuevo / "viejo.txt").write_text("v2")
+    (nuevo / "datos").mkdir()
+    (nuevo / "datos" / "mio.txt").write_text("PISADO")
+    with zipfile.ZipFile(tmp_path / "n.zip", "w") as z:
+        for f in nuevo.rglob("*"):
+            z.write(f, f.relative_to(nuevo.parent))
+    (app / "actualizacion.json").write_text(json.dumps({"programa": "Prog", "exe": "Prog.exe",
+                                                        "zip": (tmp_path / "n.zip").as_uri()}), encoding="utf-8")
+    abierto = subprocess.Popen([str(exe), "-n", "120", "127.0.0.1"], creationflags=0x08000000)
+    r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                        str(BIBLIOTECA / "actualizador" / "actualizar.ps1"), "-Carpeta", str(app),
+                        "-Silencioso", "-NoAbrir"], capture_output=True, timeout=300, creationflags=0x08000000)
+    salida = r.stdout.decode("mbcs", "replace") + r.stderr.decode("mbcs", "replace")
+    assert r.returncode == 0, salida
+    assert abierto.poll() is not None
+    assert (app / "viejo.txt").read_text() == "v2"
+    assert (app / "datos" / "mio.txt").read_text() == "no tocar"
+    assert not (app / "_anterior").exists()

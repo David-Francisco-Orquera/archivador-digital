@@ -78,3 +78,10 @@ __pycache__/
 /base_convenios/logs/
 /base_convenios/build*/
 /base_convenios/dist*/
+
+# Biblioteca de piezas probadas (solo codigo) y guia para trabajar en el repo
+!/CLAUDE.md
+!/biblioteca/
+/biblioteca/**/build*/
+/biblioteca/**/dist*/
+/biblioteca/**/logs/

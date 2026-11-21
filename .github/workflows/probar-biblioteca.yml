@@ -1,0 +1,48 @@
+# Prueba la biblioteca de piezas en Windows (incluye el actualizador de doble clic de verdad).
+# No arma ni publica nada.
+name: Probar biblioteca
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "biblioteca/**"
+      - ".github/workflows/probar-biblioteca.yml"
+  pull_request:
+    paths:
+      - "biblioteca/**"
+      - ".github/workflows/probar-biblioteca.yml"
+  workflow_dispatch:
+
+jobs:
+  probar:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requisitos_armado.txt
+      - name: Instalar librerias de Python
+        run: python -m pip install -r requisitos_armado.txt
+      - name: Pruebas de la biblioteca y del programa modelo
+        shell: pwsh
+        run: |
+          python -X faulthandler -m pytest biblioteca/pruebas biblioteca/plantilla_programa/pruebas -q -p no:cacheprovider -rs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Armar el programa modelo (sin consola) y probar su diagnostico
+        shell: pwsh
+        run: |
+          python biblioteca/plantilla_programa/empaquetar.py
+          $app = "biblioteca\plantilla_programa\dist_usb\ProgramaModelo"
+          $p = Start-Process "$app\ProgramaModelo.exe" -ArgumentList "--diagnostico", "--silencioso" -Wait -PassThru
+          Get-Content "$app\logs\diagnostico.txt"
+          if ($p.ExitCode -ne 0) { exit 1 }
+          Start-Sleep 2
+          if (Get-Process -Name ProgramaModelo -ErrorAction SilentlyContinue) { Write-Error "El .exe quedo abierto"; exit 1 }
+          Get-ChildItem $app -Name
