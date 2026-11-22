@@ -20,8 +20,9 @@ from .procesar import VERSION_LECTOR, procesar
 
 COLS = [("Archivo", "archivo"), ("Tipo", "tipo"), ("Número", "numero"), ("Fecha", "fecha"), ("Parroquia", "parroquia"),
         ("Barrio(s)  (separe con coma)", "barrios"), ("Calle(s)", "calles"), ("Tramo completo", "tramo"),
-        ("Persona que suscribe", "persona"), ("Cédula", "cedula"), ("Revisar", "revisar")]
-EDITABLES = {"numero", "fecha", "parroquia", "barrios", "calles", "tramo", "persona", "cedula"}
+        ("Persona que suscribe", "persona"), ("Cédula", "cedula"), ("Beneficiarios", "beneficiarios"),
+        ("Revisar", "revisar")]
+EDITABLES = {"numero", "fecha", "parroquia", "barrios", "calles", "tramo", "persona", "cedula", "beneficiarios"}
 C_AMARILLO, C_AZUL, C_GRIS = QColor("#FFF2CC"), QColor("#DDEBF7"), QColor("#F2F2F2")
 
 
@@ -152,7 +153,7 @@ class Ventana(QMainWindow):
         self.tabla.setWordWrap(True)
         self.tabla.setSortingEnabled(False)
         h = self.tabla.horizontalHeader()
-        for j, ancho in enumerate([200, 90, 130, 85, 160, 200, 200, 260, 210, 95, 320]):
+        for j, ancho in enumerate([200, 90, 130, 85, 160, 200, 200, 260, 210, 95, 95, 320]):
             self.tabla.setColumnWidth(j, ancho)
         h.setSectionResizeMode(QHeaderView.Interactive)
         h.setStretchLastSection(True)
@@ -186,6 +187,10 @@ class Ventana(QMainWindow):
         for fila in self._leer_json("lista.json", []):
             self.filas.append(fila)
         self.refrescar()
+        viejas = [f["archivo"] for f in self.filas if "claves" not in f and Path(f["archivo"]).exists()]
+        if viejas:  # hechas con la versión anterior: se vuelven a leer para contar los beneficiarios
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(300, lambda: self.leer(viejas))
 
     # ------------------------------------------------------------ guardar estado
     def _leer_json(self, nombre, defecto):
@@ -259,6 +264,13 @@ class Ventana(QMainWindow):
     def en_fila(self, fila):
         for k, f in enumerate(self.filas):  # al volver a leer, reemplaza
             if f["archivo"] == fila["archivo"]:
+                for c in f.get("editado", []):  # lo corregido a mano se conserva
+                    fila["valores"][c] = f["valores"].get(c, "")
+                    fila["revisar"].pop(c, None)
+                if f.get("editado"):
+                    fila["editado"] = list(f["editado"])
+                    if "barrios" in f["editado"]:
+                        fila["barrios_lista"] = f.get("barrios_lista", [])
                 self.filas[k] = fila
                 break
         else:
@@ -379,7 +391,7 @@ class Ventana(QMainWindow):
         nuevo = it.text().strip()
         if campo == "fecha":
             nuevo = _fecha_iso(nuevo)
-        elif campo != "cedula":
+        elif campo not in ("cedula", "beneficiarios"):
             nuevo = nuevo.upper()
         if campo == "parroquia" and nuevo:
             nuevo = campos.normalizar_parroquia(nuevo)[0]
@@ -464,6 +476,12 @@ def convenio_de_prueba(carpeta: Path) -> Path:
                     "DESCENTRALIZADO MUNICIPAL DE SAN MIGUEL DE IBARRA, representado legalmente por el Alcalde; y, "
                     "por otra parte, el señor PEDRO PRUEBA FICTICIO en su calidad de representante de la Calle "
                     "Ficticia desde la Calle Uno hasta la Calle Dos de la Parroquia San Francisco del Cantón Ibarra.")
+    d.add_paragraph("Nº FRENTISTAS = 2")
+    fr = d.add_table(rows=3, cols=3)
+    for j, fila in enumerate([("CLAVE CATASTRAL", "CEDULA", "NOMBRES"), ("100101010010010000", "1710034065", "PRUEBA UNO"),
+                              ("100101010010020000", "1710034065", "PRUEBA DOS")]):
+        for k, x in enumerate(fila):
+            fr.cell(j, k).text = x
     for _ in range(3):
         d.add_paragraph("")
     tabla = d.add_table(rows=3, cols=2)
@@ -501,9 +519,10 @@ def diagnostico(silencioso: bool) -> int:
         tmp = Path(tempfile.mkdtemp(prefix="bc_diag_"))
         f = procesar(convenio_de_prueba(tmp))
         v = f["valores"]
-        lineas.append(f"Word: {v['numero']} | {v['parroquia']} | {v['barrios']} | {v['calles']} | {v['persona']} | {v['cedula']}")
+        lineas.append(f"Word: {v['numero']} | {v['parroquia']} | {v['barrios']} | {v['calles']} | {v['persona']} | {v['cedula']} | beneficiarios {v['beneficiarios']}")
         ok = (v["numero"] == "999-DPCYG-2026" and v["parroquia"] == "SAN FRANCISCO" and v["barrios"] == "EL PRUEBA"
-              and v["calles"] == "CALLE FICTICIA" and v["persona"] == "PEDRO PRUEBA FICTICIO" and v["cedula"] == "1710034065")
+              and v["calles"] == "CALLE FICTICIA" and v["persona"] == "PEDRO PRUEBA FICTICIO" and v["cedula"] == "1710034065"
+              and v["beneficiarios"] == "2")
         tess = lectura.localizar_tesseract()
         lineas.append(f"Tesseract: {tess or 'NO ENCONTRADO'}")
         if tess:
