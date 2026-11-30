@@ -16,7 +16,7 @@ Uso mínimo (ver plantilla_programa/app/ventana.py):
             self.en_segundo_plano(trabajo, lista, al_terminar=self.mostrar)   # trabajo(t, lista)
         # dentro de trabajo: t.avisar(i, n, "archivo.pdf"); if t.parar: return
 
-    def main(): return vq.arrancar(Ventana, diagnostico=mi_diagnostico, licencia=LIC)
+    def main(): return vq.arrancar(Ventana, diagnostico=mi_diagnostico, licencia=LIC, caducidad=CAD)
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ import logging
 import sys
 import traceback
 
-from PySide6.QtCore import QLocale, Qt, QThread, QUrl, Signal
+from PySide6.QtCore import QLocale, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (QApplication, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
                                QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QWidget)
@@ -192,9 +192,38 @@ def pedir_clave_si_hace_falta(lic, padre=None) -> bool:
         QMessageBox.warning(padre, "Clave", "La clave no es correcta.")
 
 
-def arrancar(clase_ventana, diagnostico=None, licencia=None, nombre: str | None = None) -> int:
+def revisar_caducidad(cad, padre=None) -> bool:
+    """False si el programa ya caducó (después de mostrar el aviso). Los últimos días solo avisa."""
+    if cad is None:
+        return True
+    est = cad.estado()
+    texto = cad.mensaje(est)
+    if not est["vigente"]:
+        QMessageBox.critical(padre, "Programa vencido", texto)
+        return False
+    if texto:
+        QMessageBox.information(padre, "Aviso", texto)
+    return True
+
+
+def _vigilar_caducidad(cad, ventana) -> None:
+    """Si el programa queda abierto y pasa el último día, se cierra solo (revisa cada 30 min)."""
+    if cad is None:
+        return
+    def _revisar():
+        est = cad.estado()
+        if not est["vigente"]:
+            QMessageBox.critical(ventana, "Programa vencido", cad.mensaje(est))
+            ventana.close()
+    ventana._timer_caducidad = QTimer(ventana)
+    ventana._timer_caducidad.timeout.connect(_revisar)
+    ventana._timer_caducidad.start(30 * 60 * 1000)
+
+
+def arrancar(clase_ventana, diagnostico=None, licencia=None, nombre: str | None = None, caducidad=None) -> int:
     """main() de todos los programas: --diagnostico [--silencioso], idioma español, estilo Fusion,
-    errores en ventana y en el log, licencia, y salida completa (sin procesos colgados)."""
+    errores en ventana y en el log, caducidad, licencia, y salida completa (sin procesos colgados).
+    El diagnóstico (datos ficticios) corre aunque el programa haya caducado."""
     if nombre:
         rutas.NOMBRE = nombre
     if "--diagnostico" in sys.argv and diagnostico is not None:
@@ -213,10 +242,13 @@ def arrancar(clase_ventana, diagnostico=None, licencia=None, nombre: str | None 
 
     codigo = 1
     try:
+        if not revisar_caducidad(caducidad):
+            cierre.salida_final(0)
         if not pedir_clave_si_hace_falta(licencia):
             cierre.salida_final(0)
         w = clase_ventana()
         w.menu_ayuda(diagnostico)
+        _vigilar_caducidad(caducidad, w)
         w.show()
         codigo = app.exec()
     except Exception:  # noqa: BLE001

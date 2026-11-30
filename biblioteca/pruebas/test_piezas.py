@@ -11,6 +11,7 @@ import pytest
 
 from piezas import cierre, excel, letras, rutas, textos
 from piezas import plantilla_word as pw
+from piezas.caducidad import Caducidad
 from piezas.licencia import Licencia, nueva_huella
 from piezas.sin_consola import abrir, ejecutar
 
@@ -120,6 +121,32 @@ def test_licencia(tmp_path):
     Licencia._oculto(tmp_path / "c.dat", False)  # en Windows queda oculto y no se puede sobrescribir
     (tmp_path / "c.dat").write_bytes(b"cualquier cosa")
     assert not lic2.estado(hoy)["activo"]
+
+
+# ----------------------------------------------------------------------------- caducidad
+def test_caducidad(tmp_path):
+    sitios = [tmp_path / "a" / "uno.dat", tmp_path / "b" / "dos.bin"]
+    cad = Caducidad("Prueba", "2026-12-30", sitios=sitios)
+    e = cad.estado(dt.date(2026, 11, 30))
+    assert e["vigente"] and e["dias_restantes"] == 30 and cad.mensaje(e) == ""
+    e = cad.estado(dt.date(2026, 12, 27))
+    assert e["vigente"] and "quedan 3 días" in cad.mensaje(e)
+    e = cad.estado(dt.date(2026, 12, 30))           # último día: todavía funciona
+    assert e["vigente"] and "último día" in cad.mensaje(e)
+    e = cad.estado(dt.date(2026, 12, 31))           # desde el 31: ya no
+    assert not e["vigente"] and e["motivo"] == "fecha" and "ya no se puede usar" in cad.mensaje(e)
+    # atrasar el reloj después de haberlo visto vencido: tampoco
+    e = cad.estado(dt.date(2026, 12, 1))
+    assert not e["vigente"] and e["motivo"] == "reloj"
+    # borrar un archivo: se recupera del otro
+    sitios[0].unlink()
+    assert not cad.estado(dt.date(2026, 12, 1))["vigente"]
+    # archivo editado a mano: no abre
+    cad2 = Caducidad("Prueba2", "2026-12-30", sitios=[tmp_path / "c.dat"])
+    cad2.estado(dt.date(2026, 11, 30))
+    Caducidad._oculto(tmp_path / "c.dat", False)
+    (tmp_path / "c.dat").write_bytes(b"cualquier cosa")
+    assert cad2.estado(dt.date(2026, 11, 30))["motivo"] == "alterado"
 
 
 # ----------------------------------------------------------------------------- Word

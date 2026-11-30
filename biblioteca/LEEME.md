@@ -28,6 +28,7 @@ código hasta que se decida pasarlos a la biblioteca.
 | `textos.py` | Cédula de Ecuador (dígito verificador), celular, comparar sin tildes, nombres parecidos, parroquias de Ibarra, barrios, fecha larga en español, Señor./Señora., unir calles | Registro de Personas, Invitaciones | Registro, Invitaciones |
 | `letras.py` | Números y dólares en letras (léxico del convenio), formato 397.850,74, fecha de comparecencia | Generador de convenios | Generador |
 | `licencia.py` | Bloqueo por días con clave (30 días libres por PC, luego clave; la clave nunca se guarda, solo su huella) | Generador de convenios | Generador |
+| `caducidad.py` | Fecha de caducidad: funciona hasta un último día fijo y después no abre (aviso los últimos 7 días, se cierra solo si queda abierto, detecta reloj atrasado y archivo editado). `actualizar.bat` sigue funcionando | regla de David 2026-11-30 (nuevo) | — (todos los programas nuevos, por la plantilla) |
 | `diagnostico.py` | Autoprueba del .exe con datos ficticios → `logs\diagnostico.txt`; GitHub no publica si falla | todos | todos |
 | `ventana_qt.py` | Ventana tipo PySide6: trabajo en segundo plano con barra de progreso, avisos, menú Ayuda (carpeta, diagnóstico, buscar actualización), pedir clave, `arrancar()` con cierre completo | Base de convenios, Invitaciones | — (programas nuevos) |
 | `actualizacion.py` + `actualizador/` | Actualizar con doble clic (`actualizar.bat`) o desde el menú: baja el zip, cierra el programa y sus hijos, espera que se suelten los archivos, reintenta, y si algo falla deja todo como estaba; nunca toca `datos` | regla de David 2026-11-20 (nuevo) | — (programas nuevos) |
@@ -60,7 +61,7 @@ Si uno de estos se vuelve a necesitar en un segundo programa, se pasa a `piezas/
 ## 3. Cómo empezar un programa nuevo
 
 1. Copiar `biblioteca/plantilla_programa/` a una carpeta nueva en la raíz del repo (p. ej. `generador_oficios/`).
-2. Cambiar `NOMBRE`, `EXE` y `VERSION` en `app/__init__.py`, el nombre del `.pyw`, y `ETIQUETA` en `empaquetar.py`.
+2. Cambiar `NOMBRE`, `EXE` y `VERSION` en `app/__init__.py` (y revisar `ULTIMO_DIA`: hoy `2026-12-30`), el nombre del `.pyw`, y `ETIQUETA` en `empaquetar.py`.
 3. Poner la lógica propia en `app/nucleo.py` (sin ventana, para poder probarla) y la pantalla en `app/ventana.py`.
    Todo lo común se toma de `piezas/`: no se reescribe.
 4. Pruebas con datos FICTICIOS en `pruebas/`; el diagnóstico también usa datos ficticios.
@@ -75,6 +76,8 @@ Si uno de estos se vuelve a necesitar en un segundo programa, se pasa a `piezas/
 - Actualizador de doble clic que no deja la instalación a medias.
 - Ningún dato inventado: lo que no se encuentra queda vacío y amarillo para revisar.
 - Las pruebas y el diagnóstico usan datos ficticios, nunca documentos reales.
+- Todo programa nuevo trae fecha de caducidad (`ULTIMO_DIA` en `app/__init__.py`, hoy `2026-12-30`).
+  Nunca se pone en DAVHID ni en los programas que ya existían.
 
 ## Descargas y actualización (repositorio PRIVADO)
 

@@ -9,10 +9,11 @@ from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QTableWidget, QTableWidg
 
 from piezas import rutas
 from piezas import ventana_qt as vq
+from piezas.caducidad import Caducidad
 from piezas.diagnostico import Diagnostico
 from piezas.leer_documentos import EXTENSIONES, buscar_archivos
 
-from . import EXE, NOMBRE, VERSION, nucleo  # noqa: F401
+from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, nucleo  # noqa: F401
 
 rutas.NOMBRE = NOMBRE
 COLS = ["archivo", "tipo", "hojas", "cedula", "revisar"]
@@ -67,8 +68,10 @@ def diagnostico(silencioso: bool) -> int:
     dg.prueba("Cédula encontrada", lambda: bool(filas) and filas[0]["cedula"] == "1710034065")
     dg.prueba("Guardar Excel", lambda: nucleo.guardar_excel(filas or [], tmp / "p.xlsx").exists())
     dg.prueba("Carpeta de trabajo", lambda: str(rutas.carpeta_trabajo()))
+    dg.prueba("Fecha de caducidad", lambda: ULTIMO_DIA)
     return dg.terminar(silencioso)
 
 
 def main() -> int:
-    return vq.arrancar(Ventana, diagnostico=diagnostico, nombre=NOMBRE)
+    return vq.arrancar(Ventana, diagnostico=diagnostico, nombre=NOMBRE,
+                       caducidad=Caducidad(NOMBRE, ULTIMO_DIA))
