@@ -1,0 +1,285 @@
+"""Pantalla "Paquete para informe de cierre": de la carpeta escaneada de un convenio a un
+texto compacto para mandar a Claude (ahorra tokens). Motor: salida/paquete_cierre.py.
+No modifica ningun PDF."""
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QThread, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication
+from PySide6.QtWidgets import (
+    QAbstractItemView, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
+    QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+)
+
+from config.cargador import cargarConfig
+from gui.herramientas_comun import guardar_json, leer_json, ruta_datos
+from salida.paquete_cierre import armarPaquete
+
+PREFS = "paquete_cierre.json"
+COLOR = {"Está": "#2E7D32", "Solo citado": "#EF6C00", "No hallado": "#C62828"}
+
+
+def _boton(texto: str, principal: bool = False) -> QPushButton:
+    b = QPushButton(texto)
+    b.setMinimumHeight(38)
+    if principal:
+        b.setObjectName("principal")
+    return b
+
+
+def _miles(n: int) -> str:
+    return f"{n:,}".replace(",", ".")
+
+
+class _Trabajo(QObject):
+    avance = Signal(str)
+    terminado = Signal(object)
+    fallo = Signal(str)
+
+    def __init__(self, entradas: list[str], convenio: str):
+        super().__init__()
+        self.entradas, self.convenio = entradas, convenio
+        self.parar = threading.Event()
+
+    def ejecutar(self):
+        try:
+            r = armarPaquete(self.entradas, cargarConfig(), convenio=self.convenio,
+                             cache_ruta=ruta_datos("cache_ocr_paquete.json"),
+                             avance=self.avance.emit, cancelado=self.parar.is_set)
+            self.terminado.emit(r)
+        except Exception as e:  # se muestra al usuario
+            if type(e).__name__ == "CanceladoPorUsuario":
+                self.fallo.emit("")
+            else:
+                self.fallo.emit(str(e) or type(e).__name__)
+
+
+class PantallaPaquete(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setAcceptDrops(True)
+        self.hilo: QThread | None = None
+        self.trabajo: _Trabajo | None = None
+        self.ultimo: dict | None = None
+        self.parte_a_copiar = 0
+        v = QVBoxLayout(self)
+        titulo = QLabel("Paquete para informe de cierre")
+        titulo.setObjectName("titulo")
+        v.addWidget(titulo)
+        ayuda = QLabel(
+            "Agregue los PDF escaneados de la carpeta del convenio (o la carpeta entera). El "
+            "programa los lee (OCR), quita páginas repetidas, separa los documentos y arma un "
+            "texto corto con el índice, el checklist A01-A13, los montos, la línea de tiempo y "
+            "el texto de los documentos clave. Mande ese texto a Claude en vez de los PDF: "
+            "gasta muchos menos tokens. Lo ya leído se guarda: si agrega un PDF nuevo, solo se "
+            "lee lo nuevo.")
+        ayuda.setWordWrap(True)
+        v.addWidget(ayuda)
+
+        self.lista = QListWidget()
+        self.lista.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.lista.setMaximumHeight(130)
+        v.addWidget(self.lista)
+        fila = QHBoxLayout()
+        for texto, accion in (("Agregar PDF…", self._agregarPdfs), ("Agregar carpeta…", self._agregarCarpeta),
+                              ("Quitar de la lista", self._quitar)):
+            b = QPushButton(texto)
+            b.clicked.connect(accion)
+            fila.addWidget(b)
+        fila.addSpacing(20)
+        fila.addWidget(QLabel("Nro. de convenio:"))
+        self.e_convenio = QLineEdit()
+        self.e_convenio.setPlaceholderText("opcional, ej. 179-GPI-PS-2020")
+        fila.addWidget(self.e_convenio, 1)
+        v.addLayout(fila)
+
+        fila2 = QHBoxLayout()
+        self.lbl = QLabel("")
+        self.lbl.setWordWrap(True)
+        self.lbl.setObjectName("resumen")
+        fila2.addWidget(self.lbl, 1)
+        self.b_detener = _boton("Detener")
+        self.b_detener.setEnabled(False)
+        self.b_detener.clicked.connect(self._detener)
+        self.b_armar = _boton("Armar paquete", principal=True)
+        self.b_armar.clicked.connect(self._armar)
+        fila2.addWidget(self.b_detener)
+        fila2.addWidget(self.b_armar)
+        v.addLayout(fila2)
+
+        self.tabla = QTableWidget(0, 4)
+        self.tabla.setHorizontalHeaderLabels(["ID", "Checklist", "Estado (automático)", "Dónde"])
+        h = self.tabla.horizontalHeader()
+        h.setSectionResizeMode(1, QHeaderView.Stretch)
+        h.setSectionResizeMode(3, QHeaderView.Stretch)
+        self.tabla.setColumnWidth(0, 50)
+        self.tabla.setColumnWidth(2, 150)
+        self.tabla.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.tabla.verticalHeader().setVisible(False)
+        v.addWidget(self.tabla, 1)
+
+        fila3 = QHBoxLayout()
+        self.b_copiar = _boton("Copiar paquete")
+        self.b_carpeta = _boton("Abrir carpeta del paquete")
+        self.b_indice = _boton("Abrir índice Excel")
+        fila3.addStretch()
+        for x in (self.b_copiar, self.b_carpeta, self.b_indice):
+            x.setEnabled(False)
+            fila3.addWidget(x)
+        self.b_copiar.clicked.connect(self._copiar)
+        self.b_carpeta.clicked.connect(lambda: self.ultimo and self._abrir(self.ultimo["carpeta"]))
+        self.b_indice.clicked.connect(lambda: self.ultimo and self.ultimo["indice"]
+                                      and self._abrir(self.ultimo["indice"]))
+        v.addLayout(fila3)
+
+        prefs = leer_json(PREFS)
+        for r in prefs.get("entradas", []):
+            if Path(r).exists():
+                self.lista.addItem(r)
+        self.e_convenio.setText(prefs.get("convenio", ""))
+
+    # -------------------------------------------------------------- lista
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        self._agregar([u.toLocalFile() for u in e.mimeData().urls()])
+        e.acceptProposedAction()
+
+    def _agregar(self, rutas: list[str]):
+        ya = {self.lista.item(i).text().lower() for i in range(self.lista.count())}
+        for r in rutas:
+            p = Path(r)
+            if not r or not p.exists() or (p.is_file() and p.suffix.lower() != ".pdf"):
+                continue
+            if str(p).lower() not in ya:
+                self.lista.addItem(str(p))
+                ya.add(str(p).lower())
+
+    def _inicio(self) -> str:
+        return self.lista.item(self.lista.count() - 1).text() if self.lista.count() else ""
+
+    def _agregarPdfs(self):
+        rutas, _ = QFileDialog.getOpenFileNames(self, "PDF del convenio", self._inicio(),
+                                                "Documentos PDF (*.pdf)")
+        self._agregar(rutas)
+
+    def _agregarCarpeta(self):
+        r = QFileDialog.getExistingDirectory(self, "Carpeta del convenio", self._inicio())
+        if r:
+            self._agregar([r])
+
+    def _quitar(self):
+        for it in self.lista.selectedItems():
+            self.lista.takeItem(self.lista.row(it))
+
+    # -------------------------------------------------------------- acciones
+    @staticmethod
+    def _abrir(ruta):
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(ruta)))
+
+    def _armar(self):
+        entradas = [self.lista.item(i).text() for i in range(self.lista.count())]
+        if not entradas:
+            QMessageBox.information(self, "Faltan los PDF",
+                                    "Agregue los PDF escaneados del convenio o su carpeta.")
+            return
+        convenio = self.e_convenio.text().strip()
+        guardar_json(PREFS, {"entradas": entradas, "convenio": convenio})
+        self.b_armar.setEnabled(False)
+        self.b_detener.setEnabled(True)
+        for x in (self.b_copiar, self.b_carpeta, self.b_indice):
+            x.setEnabled(False)
+        self.tabla.setRowCount(0)
+        self.lbl.setText("Empezando…")
+        self.hilo = QThread(self)
+        self.trabajo = _Trabajo(entradas, convenio)
+        self.trabajo.moveToThread(self.hilo)
+        self.hilo.started.connect(self.trabajo.ejecutar)
+        self.trabajo.avance.connect(self.lbl.setText)
+        self.trabajo.terminado.connect(self._alTerminar)
+        self.trabajo.fallo.connect(self._alFallar)
+        self.trabajo.terminado.connect(self.hilo.quit)
+        self.trabajo.fallo.connect(self.hilo.quit)
+        self.hilo.finished.connect(self.trabajo.deleteLater)
+        self.hilo.start()
+
+    def _detener(self):
+        if self.trabajo:
+            self.trabajo.parar.set()
+            self.lbl.setText("Deteniendo… (lo ya leído queda guardado)")
+
+    def _alFallar(self, msg: str):
+        self.b_armar.setEnabled(True)
+        self.b_detener.setEnabled(False)
+        if not msg:
+            self.lbl.setText("Detenido. Las páginas ya leídas quedan guardadas para la próxima vez.")
+            return
+        self.lbl.setText("")
+        QMessageBox.critical(self, "No se pudo armar el paquete", msg)
+
+    def _alTerminar(self, r: dict):
+        self.b_armar.setEnabled(True)
+        self.b_detener.setEnabled(False)
+        self.ultimo = r
+        self.parte_a_copiar = 0
+        s = r["resumen"]
+        if not self.e_convenio.text().strip() and s["Convenio"] != "(no detectado)":
+            self.e_convenio.setText(s["Convenio"])
+        ahorro = 100 - round(100 * s["Tokens del paquete (aprox.)"] / max(1, s["Tokens mandando los PDF (aprox.)"]))
+        texto = (f"Listo: {s['Páginas']} páginas, {s['Documentos']} documentos "
+                 f"({s['Resumidos']} resumidos, {s['Copias omitidas']} copias omitidas, "
+                 f"{s['Páginas repetidas quitadas']} páginas repetidas quitadas). Paquete de unos "
+                 f"{_miles(s['Tokens del paquete (aprox.)'])} tokens en vez de unos "
+                 f"{_miles(s['Tokens mandando los PDF (aprox.)'])} mandando los PDF "
+                 f"(ahorro aprox. {max(ahorro, 0)} %).")
+        if s["Partes"] > 1:
+            texto += f" Está en {s['Partes']} partes: mándelas en orden."
+        self.lbl.setText(texto)
+        for c in r["checklist"]:
+            i = self.tabla.rowCount()
+            self.tabla.insertRow(i)
+            for col, val in enumerate([c["id"], c["nombre"], c["estado"], c["donde"]]):
+                it = QTableWidgetItem(val)
+                it.setToolTip(val)
+                if col == 2:
+                    it.setForeground(QColor(COLOR.get(c["estado"], "#000000")))
+                    f = it.font()
+                    f.setBold(True)
+                    it.setFont(f)
+                self.tabla.setItem(i, col, it)
+        self._textoCopiar()
+        for x in (self.b_copiar, self.b_carpeta):
+            x.setEnabled(True)
+        self.b_indice.setEnabled(bool(r["indice"]))
+
+    def _textoCopiar(self):
+        partes = self.ultimo["partes"] if self.ultimo else []
+        if len(partes) <= 1:
+            self.b_copiar.setText("Copiar paquete")
+        else:
+            n = self.parte_a_copiar % len(partes) + 1
+            self.b_copiar.setText(f"Copiar parte {n} de {len(partes)}")
+
+    def _copiar(self):
+        if not self.ultimo:
+            return
+        partes = self.ultimo["partes"]
+        k = self.parte_a_copiar % len(partes)
+        try:
+            texto = Path(partes[k]).read_text(encoding="utf-8")
+        except OSError as e:
+            QMessageBox.critical(self, "No se pudo copiar", str(e))
+            return
+        QGuiApplication.clipboard().setText(texto)
+        msg = "Paquete copiado" if len(partes) == 1 else f"Parte {k + 1} de {len(partes)} copiada"
+        self.lbl.setText(msg + ": péguelo en el chat de Claude con Ctrl+V (o adjunte el archivo "
+                         f"«{Path(partes[k]).name}» de la carpeta del paquete).")
+        self.parte_a_copiar += 1
+        self._textoCopiar()
+
+    def ocupado(self) -> bool:
+        return self.hilo is not None and self.hilo.isRunning()

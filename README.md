@@ -19,6 +19,7 @@ extrae tipo / número / fecha y genera un PDF buscable por documento con un
 | 8 | Páginas repetidas y orden automático de páginas | lista para revisión |
 | 9 | Buscar en el índice y Quitar repetidos integrados (pantallas 5 y 6) | lista para revisión |
 | 10 | Revisar escaneado contra la carpeta de entrega (pantalla 7) | lista para revisión |
+| 11 | Paquete para informe de cierre: texto compacto para Claude (pantalla 8) | lista para revisión |
 
 ## Estructura del proyecto
 ```
@@ -38,6 +39,7 @@ gui/trabajador.py              <- procesa el lote en un hilo aparte (no se conge
 gui/buscador.py                <- pantalla Buscar en el índice (motor: herramientas/buscador_motor.py)
 gui/repetidos.py               <- pantalla Quitar repetidos (motor: herramientas/repetidos_motor.py)
 gui/escaneado.py               <- pantalla Revisar escaneado (motor: salida/escaneado.py)
+gui/paquete.py                 <- pantalla Paquete para informe de cierre (motor: salida/paquete_cierre.py)
 gui/revision.py                <- pantalla Revisión (vista previa, editar, unir, dividir, mover)
 salida/revision.py             <- operaciones de corrección + registro en SQLite
 utilidades/diagnostico.py      <- comprueba si el equipo puede usar el programa
@@ -120,6 +122,22 @@ con menos parecido. Resultado por documento: *Está*, *Incompleto* (faltan pági
 entrega (o todo un índice) se buscan por número, fecha y monto. Informe:
 `<escaneado>_REVISION.xlsx` (al lado del escaneado); "Juntar faltantes" crea
 `<escaneado>_FALTANTES.pdf`. No modifica ningún archivo.
+
+## Paquete para informe de cierre (pantalla 8)
+Módulo `salida/paquete_cierre.py`, reglas en `config/reglas/paquete_cierre.json`. Objetivo:
+ahorrar tokens al llenar el REGISTRO MAESTRO y el informe de cierre con Claude. Se eligen los
+PDF escaneados de la carpeta del convenio; se leen (texto del PDF u OCR con cache en
+`datos/cache_ocr_paquete.json`), se quitan páginas repetidas y se separan los documentos con
+las mismas piezas del lote. Por documento: tipo, número, fecha, montos (USD/$ y líneas con
+palabras de monto), códigos (procesos SERCOP, contratos, RUC) y copias entre PDF. Salida en
+`<carpeta>_PAQUETE_CIERRE/`:
+- `PAQUETE_PARA_CLAUDE.md`: índice, checklist preliminar A01-A13 (Está / Solo citado / No
+  hallado), línea de tiempo, montos y el texto limpio (sin membretes, pies ni ruido de OCR)
+  de los documentos clave; planillas, facturas y documentos largos van resumidos (primeras y
+  última página + líneas con montos). Se parte en varias partes si es muy grande.
+- `TEXTO_COMPLETO.md`: todo el texto, por si Claude pide una página omitida.
+- `INDICE_CARPETA.xlsx`: Documentos, Checklist, Montos y Línea de tiempo.
+No modifica ningún PDF.
 
 ## Páginas repetidas y orden de páginas
 Módulo `segmentacion/ordenador.py`, reglas en `config/reglas/orden_y_repetidas.json`.

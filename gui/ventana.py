@@ -3,8 +3,8 @@
 Pantallas: (1) Cargar archivos, (2) Progreso, (3) Revision (gui/revision.py),
 (4) Carpeta de entrega (gui/entrega.py), (5) Buscar en el indice (gui/buscador.py),
 (6) Quitar repetidos (gui/repetidos.py), (7) Revisar escaneado (gui/escaneado.py),
-(8) Configuracion. Pensada para personal administrativo: textos en español,
-botones grandes y sin terminos tecnicos. El procesamiento corre en un hilo
+(8) Paquete para informe de cierre (gui/paquete.py), (9) Configuracion.
+Pensada para personal administrativo: textos en español, botones grandes y sin terminos tecnicos. El procesamiento corre en un hilo
 aparte (gui/trabajador.py) para que la ventana no se congele.
 """
 from __future__ import annotations
@@ -24,6 +24,7 @@ from config.cargador import VALORES_DEFECTO, _copiaProfunda, cargarConfig, guard
 from gui.buscador import PantallaBuscador
 from gui.entrega import PantallaEntrega
 from gui.escaneado import PantallaEscaneado
+from gui.paquete import PantallaPaquete
 from gui.repetidos import PantallaRepetidos
 from gui.revision import PantallaRevision
 from gui.trabajador import TrabajadorLote
@@ -75,7 +76,7 @@ class VentanaPrincipal(QMainWindow):
         self.menu.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         for t in ("1. Cargar archivos", "2. Progreso", "3. Revisión", "4. Carpeta de entrega",
                   "5. Buscar en el índice", "6. Quitar repetidos", "7. Revisar escaneado",
-                  "8. Configuración"):
+                  "8. Paquete informe de cierre", "9. Configuración"):
             self.menu.addItem(t)
         self.paginas = QStackedWidget()
         self.paginas.addWidget(self._pantallaCargar())
@@ -89,6 +90,8 @@ class VentanaPrincipal(QMainWindow):
         self.paginas.addWidget(_conDesplazamiento(self.repetidos))
         self.escaneado = PantallaEscaneado()
         self.paginas.addWidget(self.escaneado)
+        self.paquete = PantallaPaquete()
+        self.paginas.addWidget(self.paquete)
         self.paginas.addWidget(self._pantallaConfig())
         self.menu.currentRowChanged.connect(self.paginas.setCurrentIndex)
         self.menu.setCurrentRow(0)
@@ -489,6 +492,11 @@ class VentanaPrincipal(QMainWindow):
         if self.escaneado.ocupado():
             QMessageBox.information(self, "Revisando el escaneado",
                                     "Espere a que termine (o pulse Detener en la pantalla 7).")
+            e.ignore()
+            return
+        if self.paquete.ocupado():
+            QMessageBox.information(self, "Armando el paquete",
+                                    "Espere a que termine (o pulse Detener en la pantalla 8).")
             e.ignore()
             return
         if self.entrega.ocupado():

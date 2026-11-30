@@ -78,6 +78,18 @@ REVISAR ESCANEADO (pantalla 7)
 - Las paginas ya leidas se guardan en datos\\cache_ocr_escaneado.json: al revisar de
   nuevo despues de escanear mas hojas, solo se leen las nuevas.
 
+PAQUETE PARA INFORME DE CIERRE (pantalla 8)
+- Agregue los PDF escaneados de la carpeta de un convenio (o la carpeta) y pulse
+  "Armar paquete". El programa los lee, quita paginas repetidas, separa los documentos
+  y arma un texto corto para mandar a Claude en vez de los PDF (gasta muchos menos tokens).
+- Queda en <carpeta>_PAQUETE_CIERRE: PAQUETE_PARA_CLAUDE.md (lo que se manda; con
+  "Copiar paquete" se pega directo en el chat), TEXTO_COMPLETO.md (todo el texto, por si
+  Claude pide una pagina) e INDICE_CARPETA.xlsx (indice, checklist A01-A13, montos y
+  linea de tiempo para revisar a mano).
+- El checklist y los datos son AUTOMATICOS: sirven de guia, hay que verificarlos.
+- Reglas editables: config\\reglas\\paquete_cierre.json. Lo leido se guarda en
+  datos\\cache_ocr_paquete.json.
+
 ACTUALIZAR A UNA VERSION NUEVA SIN PERDER LO APRENDIDO
 1. Cierre Archivador.exe.
 2. Copie la carpeta "Archivador" nueva ENCIMA de la que ya tiene y elija
