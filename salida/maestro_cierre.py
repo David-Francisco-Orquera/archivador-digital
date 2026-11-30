@@ -311,7 +311,8 @@ def crearMaestro(paquete: dict, ruta: str | Path, modalidad: str | None = None) 
 MARCA = "_maestro_generado.json"
 
 
-def rutaLibre(carpeta: Path, convenio: str) -> Path:
+def rutaLibre(carpeta: Path, convenio: str, nombre: str = "00_REGISTRO-MAESTRO_borrador",
+              ext: str = ".xlsx") -> Path:
     """Nunca pisa un maestro que el usuario ya pudo haber editado: el borrador anterior solo se
     reemplaza si sigue tal como lo dejo el programa (misma fecha de modificacion)."""
     import json
@@ -320,12 +321,12 @@ def rutaLibre(carpeta: Path, convenio: str) -> Path:
         marca = json.loads((carpeta / MARCA).read_text(encoding="utf-8"))
     except Exception:
         marca = {}
-    ruta = carpeta / f"{base}_00_REGISTRO-MAESTRO_borrador.xlsx"
+    ruta = carpeta / f"{base}_{nombre}{ext}"
     n = 2
     while ruta.exists():
         if marca.get(ruta.name) == ruta.stat().st_mtime_ns:
             return ruta
-        ruta = carpeta / f"{base}_00_REGISTRO-MAESTRO_borrador_{n}.xlsx"
+        ruta = carpeta / f"{base}_{nombre}_{n}{ext}"
         n += 1
     return ruta
 

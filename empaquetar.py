@@ -90,6 +90,13 @@ PAQUETE PARA INFORME DE CIERRE (pantalla 8)
   listas y formulas, con lo que se encontro en AMARILLO y su fuente (documento y pagina).
   Lo que no se encontro queda vacio. Si usted ya edito el borrador, no se reemplaza.
 - El checklist y los datos son AUTOMATICOS: sirven de guia, hay que verificarlos.
+- PASO 2 (informe Word): cuando el Excel maestro ya este completo, eligalo abajo y pulse
+  "Generar informe Word". Sale <NRO>_INFORME_TECNICO_ECONOMICO_borrador.docx con el
+  formato del informe (membrete, secciones 1-12, tablas y cifras del Excel) y en AMARILLO
+  lo que hay que redactar. "Copiar texto para Claude" copia <NRO>_PARA_CLAUDE_redaccion.md:
+  pide solo esa redaccion, con los datos justos (pocos tokens). Si usted ya edito el
+  informe borrador, no se reemplaza (sale _borrador_2). Plantilla:
+  config\\plantillas\\informe_cierre.docx.
 - Reglas editables: config\\reglas\\paquete_cierre.json. Lo leido se guarda en
   datos\\cache_ocr_paquete.json.
 
@@ -130,6 +137,7 @@ def main() -> int:
         "--specpath", str(TRABAJO),
         "--paths", str(RAIZ),
         "--hidden-import", "main",
+        "--hidden-import", "generador_convenios.conv.letras",   # monto en letras del informe de cierre
     ]
     for m in EXCLUIR:
         args += ["--exclude-module", m]
@@ -142,6 +150,9 @@ def main() -> int:
     for regla in (RAIZ / "config" / "reglas").glob("*.json"):
         if regla.name not in NO_COPIAR:
             shutil.copy2(regla, APP / "config" / "reglas" / regla.name)
+    (APP / "config" / "plantillas").mkdir(parents=True, exist_ok=True)
+    for plantilla in (RAIZ / "config" / "plantillas").glob("*.docx"):
+        shutil.copy2(plantilla, APP / "config" / "plantillas" / plantilla.name)
     # (la clave de API, si existiera, NO se copia)
 
     tess_origen = RAIZ / "tesseract_portable"

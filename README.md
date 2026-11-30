@@ -21,6 +21,7 @@ extrae tipo / número / fecha y genera un PDF buscable por documento con un
 | 10 | Revisar escaneado contra la carpeta de entrega (pantalla 7) | lista para revisión |
 | 11 | Informe de cierre (pantalla 8): paquete compacto para Claude | lista para revisión |
 | 12 | Informe de cierre: Excel REGISTRO MAESTRO pre-llenado | lista para revisión |
+| 13 | Informe de cierre: Word del informe desde el Excel maestro | lista para revisión |
 
 ## Estructura del proyecto
 ```
@@ -147,6 +148,16 @@ palabras de monto), códigos (procesos SERCOP, contratos, RUC) y copias entre PD
   AMARILLO, con su fuente y estado «Por confirmar». Lo no hallado queda vacío («Por completar»).
   Modalidad A (ejecuta la parroquia) o B (ejecuta el GPI), automática o elegida. Un borrador que el
   usuario ya modificó nunca se reemplaza (se crea `_borrador_2`).
+- **Paso 2, informe Word** (módulo `salida/informe_cierre.py`, plantilla
+  `config/plantillas/informe_cierre.docx` con membrete, pie, estilos y numeración): desde el
+  Excel maestro ya completo arma `<NRO>_INFORME_TECNICO_ECONOMICO_borrador.docx` con las
+  secciones 1-12 del informe (datos generales, antecedentes, compromisos, condiciones 4.1/4.2,
+  plazo, liquidación de plazos, análisis económico 7.1-7.5 según modalidad A o B, avance
+  físico, aspecto técnico 9.1/9.2, memoria fotográfica, aclaraciones, conclusiones con el
+  reintegro en letras y firmas). Tablas y cifras salen del Excel (las fórmulas se calculan
+  aunque el Excel no se haya abierto). Lo que necesita redacción o criterio queda en AMARILLO
+  como `[R1 – …]`, y `<NRO>_PARA_CLAUDE_redaccion.md` pide solo esa redacción con los datos
+  justos. Un informe borrador ya editado no se reemplaza.
 No modifica ningún PDF.
 
 ## Páginas repetidas y orden de páginas

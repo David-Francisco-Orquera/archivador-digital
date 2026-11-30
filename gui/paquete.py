@@ -6,15 +6,16 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QThread, QUrl, Signal
+from PySide6.QtCore import QObject, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
+    QAbstractItemView, QApplication, QCheckBox, QFrame, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
     QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from config.cargador import cargarConfig
 from gui.herramientas_comun import guardar_json, leer_json, ruta_datos
+from salida.informe_cierre import generarInforme
 from salida.maestro_cierre import MODALIDAD_A, MODALIDAD_B, crearMaestro, rutaLibre
 from salida.paquete_cierre import armarPaquete
 
@@ -162,7 +163,52 @@ class PantallaPaquete(QWidget):
                                        and self._abrir(self.ultimo["maestro"]))
         v.addLayout(fila3)
 
+        # ---------------- paso 2: Word del informe desde el Excel maestro ya completado
+        linea = QFrame()
+        linea.setFrameShape(QFrame.HLine)
+        v.addWidget(linea)
+        paso2 = QLabel("<b>Paso 2 · Informe Word desde el Excel maestro.</b> Cuando el Excel maestro ya "
+                       "esté completo (revisado con Claude y con las visitas), elíjalo aquí: el programa "
+                       "arma el INFORME TÉCNICO ECONÓMICO con su formato, llena tablas y cifras, y deja "
+                       "resaltado en amarillo lo que hay que redactar. El texto «PARA CLAUDE» pide "
+                       "solo esa redacción (pocos tokens).")
+        paso2.setWordWrap(True)
+        v.addWidget(paso2)
+        fila4 = QHBoxLayout()
+        fila4.addWidget(QLabel("Excel maestro:"))
+        self.e_excel = QLineEdit()
+        self.e_excel.setPlaceholderText("…_00_REGISTRO-MAESTRO.xlsx")
+        fila4.addWidget(self.e_excel, 1)
+        b = QPushButton("Elegir…")
+        b.clicked.connect(self._elegirExcel)
+        fila4.addWidget(b)
+        v.addLayout(fila4)
+        fila5 = QHBoxLayout()
+        fila5.addWidget(QLabel("Elaborado por:"))
+        self.e_elaborado = QLineEdit()
+        self.e_elaborado.setPlaceholderText("Ing. Nombre Apellido; Título; Dirección  (separe las líneas con ;)")
+        fila5.addWidget(self.e_elaborado, 1)
+        self.b_informe = _boton("Generar informe Word", principal=True)
+        self.b_informe.clicked.connect(self._generarInforme)
+        fila5.addWidget(self.b_informe)
+        v.addLayout(fila5)
+        fila6 = QHBoxLayout()
+        self.lbl_inf = QLabel("")
+        self.lbl_inf.setWordWrap(True)
+        fila6.addWidget(self.lbl_inf, 1)
+        self.b_abrir_inf = _boton("Abrir informe")
+        self.b_copiar_red = _boton("Copiar texto para Claude")
+        for x in (self.b_abrir_inf, self.b_copiar_red):
+            x.setEnabled(False)
+            fila6.addWidget(x)
+        self.b_abrir_inf.clicked.connect(lambda: self.informe and self._abrir(self.informe["informe"]))
+        self.b_copiar_red.clicked.connect(self._copiarRedaccion)
+        v.addLayout(fila6)
+        self.informe = None
+
         prefs = leer_json(PREFS)
+        self.e_excel.setText(prefs.get("excel", ""))
+        self.e_elaborado.setText(prefs.get("elaborado_por", ""))
         for r in prefs.get("entradas", []):
             if Path(r).exists():
                 self.lista.addItem(r)
@@ -217,8 +263,7 @@ class PantallaPaquete(QWidget):
                                     "Agregue los PDF escaneados del convenio o su carpeta.")
             return
         convenio = self.e_convenio.text().strip()
-        guardar_json(PREFS, {"entradas": entradas, "convenio": convenio,
-                             "maestro": self.c_maestro.isChecked()})
+        self._guardarPrefs(entradas=entradas, convenio=convenio, maestro=self.c_maestro.isChecked())
         self.b_armar.setEnabled(False)
         self.b_detener.setEnabled(True)
         for x in (self.b_copiar, self.b_carpeta, self.b_indice, self.b_maestro):
@@ -292,6 +337,8 @@ class PantallaPaquete(QWidget):
             x.setEnabled(True)
         self.b_indice.setEnabled(bool(r["indice"]))
         self.b_maestro.setEnabled(bool(r.get("maestro")))
+        if r.get("maestro") and not self.e_excel.text().strip():
+            self.e_excel.setText(str(r["maestro"]))
 
     def _textoCopiar(self):
         partes = self.ultimo["partes"] if self.ultimo else []
@@ -317,6 +364,66 @@ class PantallaPaquete(QWidget):
                          f"«{Path(partes[k]).name}» de la carpeta del paquete).")
         self.parte_a_copiar += 1
         self._textoCopiar()
+
+    # -------------------------------------------------------------- paso 2
+    def _guardarPrefs(self, **cambios):
+        prefs = leer_json(PREFS)
+        prefs.update(cambios)
+        guardar_json(PREFS, prefs)
+
+    def _elegirExcel(self):
+        inicio = self.e_excel.text().strip() or (str(self.ultimo["carpeta"]) if self.ultimo else self._inicio())
+        ruta, _ = QFileDialog.getOpenFileName(self, "Excel REGISTRO MAESTRO", inicio, "Excel (*.xlsx *.xlsm)")
+        if ruta:
+            self.e_excel.setText(ruta)
+
+    def _generarInforme(self):
+        ruta = self.e_excel.text().strip()
+        if not ruta and self.ultimo and self.ultimo.get("maestro"):
+            ruta = str(self.ultimo["maestro"])
+            self.e_excel.setText(ruta)
+        if not ruta or not Path(ruta).is_file():
+            QMessageBox.information(self, "Falta el Excel maestro",
+                                    "Elija el Excel REGISTRO MAESTRO del convenio (ya completado).")
+            return
+        elaborado = self.e_elaborado.text().strip()
+        self._guardarPrefs(excel=ruta, elaborado_por=elaborado)
+        self.lbl_inf.setText("Armando el informe…")
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            r = generarInforme(ruta, elaborado_por=[x for x in elaborado.split(";") if x.strip()])
+        except PermissionError:
+            self.lbl_inf.setText("")
+            QMessageBox.warning(self, "Archivo abierto",
+                                "No se pudo leer el Excel o guardar el informe porque está abierto. "
+                                "Ciérrelo en Excel o Word y vuelva a intentar.")
+            return
+        except Exception as e:
+            self.lbl_inf.setText("")
+            QMessageBox.critical(self, "No se pudo armar el informe",
+                                 f"{e}\n\n¿Es el Excel REGISTRO MAESTRO (hojas FICHA, LIQUIDACION…)?")
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.informe = r
+        self.lbl_inf.setText(
+            f"Listo: «{Path(r['informe']).name}» (modalidad {r['modalidad']}). Quedan {r['marcadores']} "
+            "partes en amarillo para redactar: copie el texto para Claude, péguelo en el chat junto con "
+            "el informe y reemplace lo amarillo con lo que le devuelva. Revise siempre las cifras.")
+        for x in (self.b_abrir_inf, self.b_copiar_red):
+            x.setEnabled(True)
+
+    def _copiarRedaccion(self):
+        if not self.informe:
+            return
+        try:
+            texto = Path(self.informe["redaccion"]).read_text(encoding="utf-8")
+        except OSError as e:
+            QMessageBox.critical(self, "No se pudo copiar", str(e))
+            return
+        QGuiApplication.clipboard().setText(texto)
+        self.lbl_inf.setText("Texto copiado: péguelo en el chat de Claude con Ctrl+V (o adjunte "
+                             f"«{Path(self.informe['redaccion']).name}»).")
 
     def ocupado(self) -> bool:
         return self.hilo is not None and self.hilo.isRunning()
