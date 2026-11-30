@@ -92,7 +92,7 @@ def test_paquete_completo(carpeta):
     texto = r["partes"][0].read_text(encoding="utf-8")
     assert "## Índice" in texto and "## Checklist preliminar" in texto
     assert "## Línea de tiempo preliminar" in texto and "24/08/2020" in texto
-    assert "CLÁUSULA OCTAVA" in texto and "[bibliorato 1.pdf pág. 2]" in texto
+    assert "CLÁUSULA OCTAVA" in texto and "[P1 p.2]" in texto and "P2 = bibliorato 2.pdf" in texto
     assert "www.ibarra.gob.ec" not in texto        # el pie se quita
     assert texto.count("Partida 00.00.F211.312.7306") == 1   # la copia no se repite
     assert "001-MCO-GADAM-2021" in texto

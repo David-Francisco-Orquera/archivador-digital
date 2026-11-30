@@ -5,6 +5,7 @@
   "maximo_caracteres_por_parte": 160000,
   "confianza_ocr_dudosa": 60,
   "similitud_documento_repetido": 0.9,
+  "similitud_mismo_numero": 0.7,
 
   "tipos_completos": [
     "Convenio", "Convenio modificatorio", "Certificación presupuestaria", "Resolución",

@@ -401,8 +401,19 @@ def armarPaquete(entradas: list[str | Path], config: dict, convenio: str = "",
             "resumen": resumen, "docs": docs, "checklist": checklist, "bytes": caracteres}
 
 
+def claveNumero(numero: str) -> str:
+    """'IMI-0C-2021-00098-O' y 'IMI-OC-2021-00098-O' (o ERTG/ERTC) son el mismo numero leido
+    distinto por el OCR."""
+    t = sinTildes(numero.upper()).replace("0", "O").replace("G", "C").replace("1", "I")
+    return re.sub(r"[^A-Z0-9]", "", t)
+
+
 def _marcarCopias(docs: list[DocPaquete], reglas: dict) -> None:
+    """Copias: texto casi igual (>= similitud_documento_repetido), o mismo tipo, numero, fecha
+    y paginas con texto bastante parecido (>= similitud_mismo_numero): suele ser la misma
+    hoja con otro sello de recibido o leida distinto por el OCR."""
     umbral = float(reglas["similitud_documento_repetido"])
+    umbral_num = float(reglas.get("similitud_mismo_numero", 0.7))
     palabras = [_palabras(" ".join(d.textos)) for d in docs]
     for j, b in enumerate(docs):
         pb = palabras[j]
@@ -410,13 +421,18 @@ def _marcarCopias(docs: list[DocPaquete], reglas: dict) -> None:
             continue
         for i in range(j):
             a, pa = docs[i], palabras[i]
-            if a.detalle == COPIA or len(pa) < 40 or min(len(pa), len(pb)) / max(len(pa), len(pb)) < 0.85:
+            if a.detalle == COPIA or len(pa) < 40:
+                continue
+            mismo = (a.numero and b.numero and claveNumero(a.numero) == claveNumero(b.numero)
+                     and a.tipo == b.tipo and a.fecha == b.fecha and len(a.paginas) == len(b.paginas))
+            if not mismo and min(len(pa), len(pb)) / max(len(pa), len(pb)) < 0.85:
                 continue
             sim = len(pa & pb) / len(pa | pb)
-            if sim >= umbral:
+            if sim >= umbral or (mismo and sim >= umbral_num):
                 b.detalle, b.copia_de = COPIA, a.id
                 b.paginas_incluidas = []
-                b.notas.append(f"copia de {a.id} (texto igual en un {sim:.0%})")
+                b.notas.append(f"copia de {a.id} (texto igual en un {sim:.0%}"
+                               + (", mismo número y fecha)" if mismo and sim < umbral else ")"))
                 break
 
 
@@ -438,40 +454,45 @@ def armarChecklist(docs: list[DocPaquete], reglas: dict) -> list[dict]:
         if estan:
             estado = "Está"
             donde = "; ".join(f"{d.id} ({d.pdf} pág. {d.pags})" for d in estan[:4])
+            corto = ", ".join(d.id for d in estan[:6])
         elif citan:
             estado = "Solo citado"
-            donde = "citado en " + ", ".join(d.id for d in citan[:6])
+            donde = corto = "citado en " + ", ".join(d.id for d in citan[:6])
         else:
-            estado, donde = "No hallado", ""
-        filas.append({"id": item["id"], "nombre": item["nombre"], "estado": estado, "donde": donde})
+            estado, donde, corto = "No hallado", "", ""
+        filas.append({"id": item["id"], "nombre": item["nombre"], "estado": estado, "donde": donde,
+                      "corto": corto})
     return filas
 
 
 # ====================================================================== escritura
-def _lineaIndice(d: DocPaquete) -> str:
+def _lineaIndice(d: DocPaquete, alias: dict[str, str]) -> str:
     principales = sorted((m for m in d.montos if m.con_moneda), key=lambda m: -m.valor)[:2] or \
         sorted(d.montos, key=lambda m: -m.valor)[:1]
     montos = ", ".join(textoMonto(m.valor) for m in principales)
     extra = {COMPLETO: "", RESUMIDO: "resumido", COPIA: f"copia de {d.copia_de}"}[d.detalle]
-    return " | ".join([d.id, d.pdf, d.pags, d.tipo, d.numero or "-", fechaCorta(d.fecha) or "-",
-                       montos or "-", extra])
+    return " | ".join([d.id, alias[d.pdf], d.pags, d.tipo, d.numero or "-", fechaCorta(d.fecha) or "-",
+                       montos or "-"] + ([extra] if extra else []))
 
 
 def escribirMarkdown(carpeta: Path, datos: dict, reglas: dict) -> list[Path]:
     docs: list[DocPaquete] = datos["docs"]
+    alias = {n: f"P{i}" for i, n in enumerate(datos["pdfs"], start=1)}
+    dudosa = float(reglas["confianza_ocr_dudosa"])
     cab = [f"# Paquete de lectura – convenio {datos['convenio'] or '(sin número)'}",
            f"Generado por el Archivador el {datos['fecha']:%d/%m/%Y %H:%M}. "
            f"{len(datos['pdfs'])} PDF, {datos['paginas']} páginas, {len(docs)} documentos.",
+           "Archivos: " + "; ".join(f"{a} = {n}" for n, a in alias.items()) + ".",
            "Texto leído por OCR (puede tener errores de lectura). Cada página va marcada "
-           "[archivo pág. N]: úsala como fuente. Lo «resumido» y las copias no traen todo el "
+           "[P1 p.N] = archivo P1, página N del PDF: úsala como fuente. Lo «resumido» y las copias no traen todo el "
            "texto; si un dato clave falta o se ve dudoso, pide esa página (está en TEXTO_COMPLETO.md).",
            "", "## Índice (id | archivo | págs | tipo | número | fecha | montos USD | nota)"]
-    cab += [_lineaIndice(d) for d in docs]
+    cab += [_lineaIndice(d, alias) for d in docs]
     if datos["quitadas"]:
         cab += ["", "Páginas repetidas quitadas: " + "; ".join(
-            f"{q['pdf']} pág. {q['pagina'] + 1} = pág. {q['igual_a'] + 1}" for q in datos["quitadas"])]
+            f"{alias[q['pdf']]} p.{q['pagina'] + 1} = p.{q['igual_a'] + 1}" for q in datos["quitadas"])]
     cab += ["", "## Checklist preliminar (automático, verificar)"]
-    cab += [f"{c['id']} {c['nombre']}: {c['estado']}" + (f" – {c['donde']}" if c["donde"] else "")
+    cab += [f"{c['id']} {c['nombre']}: {c['estado']}" + (f" – {c['corto']}" if c["corto"] else "")
             for c in datos["checklist"]]
     linea = sorted((d for d in docs if d.fecha and d.detalle != COPIA), key=lambda d: (d.fecha, d.id))
     if linea:
@@ -487,7 +508,7 @@ def escribirMarkdown(carpeta: Path, datos: dict, reglas: dict) -> list[Path]:
     for d in docs:
         if d.detalle == COPIA:
             continue
-        b = [f"## {d.id} {d.titulo()} – {d.pdf} pág. {d.pags}"]
+        b = [f"## {d.id} {d.titulo()} – {alias[d.pdf]} p.{d.pags}"]
         if d.codigos:
             b.append("Códigos: " + ", ".join(d.codigos))
         for nota in d.notas:
@@ -496,10 +517,19 @@ def escribirMarkdown(carpeta: Path, datos: dict, reglas: dict) -> list[Path]:
         repetidas = datos["membretes"]
         for k in d.paginas_incluidas:
             texto = textoLimpio(d.textos[k], repetidas)
-            b.append(f"[{d.pdf} pág. {d.paginas[k] + 1}]")
+            conf = d.confianzas[k]
+            marca = f"[{alias[d.pdf]} p.{d.paginas[k] + 1}]"
+            if texto and 0 < conf < dudosa:
+                # tablas y hojas mal escaneadas: el OCR sale ilegible y gasta tokens sin servir
+                lineas = texto.splitlines()
+                pag = d.paginas[k] + 1
+                con_monto = [m.linea for m in d.montos if m.pagina == pag]
+                texto = "\n".join(lineas[:6] + [x for x in con_monto if x not in lineas[:6]][:15])
+                marca += f" (OCR dudoso {conf:.0f} %: solo el comienzo y líneas con montos; pida la página si hace falta)"
+            b.append(marca)
             b.append(texto or "(página sin texto legible)")
         if omitidas:
-            b.append(f"[págs. {rangos(omitidas)} omitidas ({len(omitidas)})]")
+            b.append(f"[{alias[d.pdf]} p.{rangos(omitidas)} omitidas ({len(omitidas)})]")
             lineas = [f"p.{m.pagina}: {m.linea}" for m in d.montos if m.pagina in omitidas]
             if lineas:
                 b.append("Líneas con montos de las páginas omitidas:")

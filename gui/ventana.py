@@ -76,7 +76,7 @@ class VentanaPrincipal(QMainWindow):
         self.menu.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         for t in ("1. Cargar archivos", "2. Progreso", "3. Revisión", "4. Carpeta de entrega",
                   "5. Buscar en el índice", "6. Quitar repetidos", "7. Revisar escaneado",
-                  "8. Paquete informe de cierre", "9. Configuración"):
+                  "8. Informe de cierre", "9. Configuración"):
             self.menu.addItem(t)
         self.paginas = QStackedWidget()
         self.paginas.addWidget(self._pantallaCargar())
