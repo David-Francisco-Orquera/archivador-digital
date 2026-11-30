@@ -331,6 +331,21 @@ def rutaLibre(carpeta: Path, convenio: str, nombre: str = "00_REGISTRO-MAESTRO_b
     return ruta
 
 
+def maestroEditado(carpeta: Path) -> Path | None:
+    """El Excel maestro de la carpeta que el usuario ya modifico (o None si no hay o sigue intacto)."""
+    import json
+    try:
+        marca = json.loads((Path(carpeta) / MARCA).read_text(encoding="utf-8"))
+    except Exception:
+        marca = {}
+    for x in sorted(Path(carpeta).glob("*REGISTRO-MAESTRO*.xls*")):
+        if x.name.startswith("~$"):
+            continue
+        if marca.get(x.name) != x.stat().st_mtime_ns:
+            return x
+    return None
+
+
 def recordarGenerado(ruta: Path) -> None:
     import json
     marca_ruta = ruta.parent / MARCA

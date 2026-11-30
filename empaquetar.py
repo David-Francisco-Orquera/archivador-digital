@@ -90,6 +90,12 @@ PAQUETE PARA INFORME DE CIERRE (pantalla 8)
   listas y formulas, con lo que se encontro en AMARILLO y su fuente (documento y pagina).
   Lo que no se encontro queda vacio. Si usted ya edito el borrador, no se reemplaza.
 - El checklist y los datos son AUTOMATICOS: sirven de guia, hay que verificarlos.
+- EXPEDIENTE POR PARTES: si primero llega solo el expediente de Financiero y despues
+  los demas, arme el paquete con el primero y luego elija el convenio en "Convenio en
+  curso", indique de donde viene el expediente nuevo, agregue sus PDF y pulse "Agregar
+  al convenio". Solo se lee lo nuevo y sale NOVEDADES_<n>_<origen>.md: mande eso a
+  Claude en la misma conversacion ("Copiar novedades"). No borre SEGUIMIENTO.json ni la
+  carpeta _lecturas: son la memoria del convenio.
 - PASO 2 (informe Word): cuando el Excel maestro ya este completo, eligalo abajo y pulse
   "Generar informe Word". Sale <NRO>_INFORME_TECNICO_ECONOMICO_borrador.docx con el
   formato del informe (membrete, secciones 1-12, tablas y cifras del Excel) y en AMARILLO

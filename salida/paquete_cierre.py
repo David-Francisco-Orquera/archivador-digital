@@ -309,7 +309,10 @@ def armarPaquete(entradas: list[str | Path], config: dict, convenio: str = "",
                  destino: str | Path | None = None, cache_ruta: str | Path | None = None,
                  avance: Callable[[str], None] | None = None,
                  cancelado: Callable[[], bool] | None = None,
-                 reglas: dict | None = None) -> dict:
+                 reglas: dict | None = None,
+                 previas: list[tuple[str, list[tuple[str, float]]]] | None = None) -> dict:
+    """previas: PDF ya leidos antes (nombre, [(texto, confianza) por pagina]), van primero y no se
+    vuelven a leer (los usa el seguimiento por expedientes de salida/seguimiento_cierre.py)."""
     from salida.escaneado import CacheOcr
     from salida.lote import listarPdfs
 
@@ -317,7 +320,8 @@ def armarPaquete(entradas: list[str | Path], config: dict, convenio: str = "",
     reglas = reglas or cargarReglas()
     pdfs = listarPdfs(entradas)
     pdfs = [p for p in pdfs if SUFIJO_CARPETA not in str(p.parent)]
-    if not pdfs:
+    previas = list(previas or [])
+    if not pdfs and not previas:
         raise ValueError("No se encontraron archivos PDF en lo elegido.")
     cache = CacheOcr(Path(cache_ruta) if cache_ruta else None)
 
@@ -325,10 +329,23 @@ def armarPaquete(entradas: list[str | Path], config: dict, convenio: str = "",
     quitadas_total: list[dict] = []
     total_paginas = 0
     todos_textos: list[str] = []
-    for n, pdf in enumerate(pdfs, start=1):
-        etiqueta = f"[{n}/{len(pdfs)}] {pdf.name}: "
-        avance(etiqueta + "leyendo…")
-        leidas = _leerPdf(pdf, config, cache, avance, cancelado, etiqueta)
+    nombres: list[str] = []
+    lecturas: list[tuple[str, list[tuple[str, float]]]] = []
+    fuentes = [(nombre, leidas, None) for nombre, leidas in previas] + [(None, None, p) for p in pdfs]
+    for n, (nombre, leidas, pdf) in enumerate(fuentes, start=1):
+        etiqueta = f"[{n}/{len(fuentes)}] {pdf.name if pdf is not None else nombre}: "
+        if pdf is not None:
+            avance(etiqueta + "leyendo…")
+            leidas = _leerPdf(pdf, config, cache, avance, cancelado, etiqueta)
+            nombre = pdf.name
+        # dos expedientes pueden traer un "escaneo.pdf" cada uno: nombres unicos
+        base, k = nombre, 2
+        while nombre in nombres:
+            nombre = f"{Path(base).stem} ({k}){Path(base).suffix}"
+            k += 1
+        nombres.append(nombre)
+        leidas = [(t, float(c)) for t, c in leidas]
+        lecturas.append((nombre, leidas))
         textos = [t for t, _ in leidas]
         confs = [c for _, c in leidas]
         total_paginas += len(textos)
@@ -336,11 +353,11 @@ def armarPaquete(entradas: list[str | Path], config: dict, convenio: str = "",
         avance(etiqueta + "separando documentos…")
         documentos, quitadas = separarDocumentos(textos, confs)
         for q in quitadas:
-            quitadas_total.append(dict(q, pdf=pdf.name))
+            quitadas_total.append(dict(q, pdf=nombre))
         for d in documentos:
             meta = d.metadatos
             docs.append(DocPaquete(
-                id="", pdf=pdf.name, paginas=list(d.paginas),
+                id="", pdf=nombre, paginas=list(d.paginas),
                 tipo=meta["tipo"]["valor"] or "Otro", numero=meta["numero"]["valor"] or "",
                 fecha=meta["fecha"]["valor"] or "",
                 textos=[textos[p] for p in d.paginas], confianzas=[confs[p] for p in d.paginas]))
@@ -359,7 +376,7 @@ def armarPaquete(entradas: list[str | Path], config: dict, convenio: str = "",
     membretes = lineasRepetidas(todos_textos)
 
     convenio = (convenio or "").strip() or adivinarConvenio(
-        todos_textos, [p.parent.name for p in pdfs] + [p.stem for p in pdfs])
+        todos_textos, [p.parent.name for p in pdfs] + [p.stem for p in pdfs] + [Path(x).stem for x, _ in previas])
     checklist = armarChecklist(docs, reglas)
 
     if destino:
@@ -371,7 +388,7 @@ def armarPaquete(entradas: list[str | Path], config: dict, convenio: str = "",
     carpeta.mkdir(parents=True, exist_ok=True)
 
     avance("Escribiendo el paquete…")
-    datos = {"convenio": convenio, "pdfs": [p.name for p in pdfs], "paginas": total_paginas,
+    datos = {"convenio": convenio, "pdfs": nombres, "paginas": total_paginas,
              "docs": docs, "checklist": checklist, "quitadas": quitadas_total,
              "membretes": membretes, "fecha": _dt.datetime.now()}
     partes = escribirMarkdown(carpeta, datos, reglas)
@@ -386,7 +403,7 @@ def armarPaquete(entradas: list[str | Path], config: dict, convenio: str = "",
     tokens_imagen = total_paginas * int(reglas["tokens_por_pagina_imagen"])
     resumen = {
         "Convenio": convenio or "(no detectado)",
-        "PDF leídos": len(pdfs),
+        "PDF leídos": len(nombres),
         "Páginas": total_paginas,
         "Páginas repetidas quitadas": len(quitadas_total),
         "Documentos": len(docs),
@@ -398,7 +415,7 @@ def armarPaquete(entradas: list[str | Path], config: dict, convenio: str = "",
         "Partes": len(partes),
     }
     return {"carpeta": carpeta, "partes": partes, "completo": completo, "indice": indice,
-            "convenio": convenio, "pdfs": [p.name for p in pdfs],
+            "convenio": convenio, "pdfs": nombres, "lecturas": lecturas, "datos": datos,
             "resumen": resumen, "docs": docs, "checklist": checklist, "bytes": caracteres}
 
 
@@ -476,6 +493,36 @@ def _lineaIndice(d: DocPaquete, alias: dict[str, str]) -> str:
                        montos or "-"] + ([extra] if extra else []))
 
 
+def bloqueDocumento(d: DocPaquete, alias: dict[str, str], repetidas: set[str], dudosa: float) -> str:
+    """Texto de un documento para el paquete: encabezado, codigos, notas y sus paginas."""
+    b = [f"## {d.id} {d.titulo()} – {alias[d.pdf]} p.{d.pags}"]
+    if d.codigos:
+        b.append("Códigos: " + ", ".join(d.codigos))
+    for nota in d.notas:
+        b.append(f"Nota: {nota}")
+    omitidas = [d.paginas[k] + 1 for k in range(len(d.paginas)) if k not in d.paginas_incluidas]
+    for k in d.paginas_incluidas:
+        texto = textoLimpio(d.textos[k], repetidas)
+        conf = d.confianzas[k]
+        marca = f"[{alias[d.pdf]} p.{d.paginas[k] + 1}]"
+        if texto and 0 < conf < dudosa:
+            # tablas y hojas mal escaneadas: el OCR sale ilegible y gasta tokens sin servir
+            lineas = texto.splitlines()
+            pag = d.paginas[k] + 1
+            con_monto = [m.linea for m in d.montos if m.pagina == pag]
+            texto = "\n".join(lineas[:6] + [x for x in con_monto if x not in lineas[:6]][:15])
+            marca += f" (OCR dudoso {conf:.0f} %: solo el comienzo y líneas con montos; pida la página si hace falta)"
+        b.append(marca)
+        b.append(texto or "(página sin texto legible)")
+    if omitidas:
+        b.append(f"[{alias[d.pdf]} p.{rangos(omitidas)} omitidas ({len(omitidas)})]")
+        lineas = [f"p.{m.pagina}: {m.linea}" for m in d.montos if m.pagina in omitidas]
+        if lineas:
+            b.append("Líneas con montos de las páginas omitidas:")
+            b += lineas[:40]
+    return "\n".join(b) + "\n"
+
+
 def escribirMarkdown(carpeta: Path, datos: dict, reglas: dict) -> list[Path]:
     docs: list[DocPaquete] = datos["docs"]
     alias = {n: f"P{i}" for i, n in enumerate(datos["pdfs"], start=1)}
@@ -505,37 +552,7 @@ def escribirMarkdown(carpeta: Path, datos: dict, reglas: dict) -> list[Path]:
         cab += [f"{d.id} p.{m.pagina}: {textoMonto(m.valor)} – {m.linea}" for d, m in montos[:120]]
     cab.append("")
 
-    bloques = []
-    for d in docs:
-        if d.detalle == COPIA:
-            continue
-        b = [f"## {d.id} {d.titulo()} – {alias[d.pdf]} p.{d.pags}"]
-        if d.codigos:
-            b.append("Códigos: " + ", ".join(d.codigos))
-        for nota in d.notas:
-            b.append(f"Nota: {nota}")
-        omitidas = [d.paginas[k] + 1 for k in range(len(d.paginas)) if k not in d.paginas_incluidas]
-        repetidas = datos["membretes"]
-        for k in d.paginas_incluidas:
-            texto = textoLimpio(d.textos[k], repetidas)
-            conf = d.confianzas[k]
-            marca = f"[{alias[d.pdf]} p.{d.paginas[k] + 1}]"
-            if texto and 0 < conf < dudosa:
-                # tablas y hojas mal escaneadas: el OCR sale ilegible y gasta tokens sin servir
-                lineas = texto.splitlines()
-                pag = d.paginas[k] + 1
-                con_monto = [m.linea for m in d.montos if m.pagina == pag]
-                texto = "\n".join(lineas[:6] + [x for x in con_monto if x not in lineas[:6]][:15])
-                marca += f" (OCR dudoso {conf:.0f} %: solo el comienzo y líneas con montos; pida la página si hace falta)"
-            b.append(marca)
-            b.append(texto or "(página sin texto legible)")
-        if omitidas:
-            b.append(f"[{alias[d.pdf]} p.{rangos(omitidas)} omitidas ({len(omitidas)})]")
-            lineas = [f"p.{m.pagina}: {m.linea}" for m in d.montos if m.pagina in omitidas]
-            if lineas:
-                b.append("Líneas con montos de las páginas omitidas:")
-                b += lineas[:40]
-        bloques.append("\n".join(b) + "\n")
+    bloques = [bloqueDocumento(d, alias, datos["membretes"], dudosa) for d in docs if d.detalle != COPIA]
 
     tope = int(reglas["maximo_caracteres_por_parte"])
     texto_cab = "\n".join(cab)

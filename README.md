@@ -22,6 +22,7 @@ extrae tipo / número / fecha y genera un PDF buscable por documento con un
 | 11 | Informe de cierre (pantalla 8): paquete compacto para Claude | lista para revisión |
 | 12 | Informe de cierre: Excel REGISTRO MAESTRO pre-llenado | lista para revisión |
 | 13 | Informe de cierre: Word del informe desde el Excel maestro | lista para revisión |
+| 14 | Informe de cierre: convenio en curso, expedientes por partes (novedades) | lista para revisión |
 
 ## Estructura del proyecto
 ```
@@ -148,6 +149,15 @@ palabras de monto), códigos (procesos SERCOP, contratos, RUC) y copias entre PD
   AMARILLO, con su fuente y estado «Por confirmar». Lo no hallado queda vacío («Por completar»).
   Modalidad A (ejecuta la parroquia) o B (ejecuta el GPI), automática o elegida. Un borrador que el
   usuario ya modificó nunca se reemplaza (se crea `_borrador_2`).
+- **Convenio en curso** (módulo `salida/seguimiento_cierre.py`): el expediente suele llegar por
+  partes (Financiero, luego Participación, Obras Públicas, el GAD Parroquial…). En la carpeta del
+  paquete quedan `SEGUIMIENTO.json` (expedientes agregados, origen, fecha, documentos nuevos y
+  estado del checklist) y `_lecturas/` (el texto ya leído de cada PDF, así el PDF original puede
+  devolverse). Al elegir el convenio en curso y agregar un expediente: solo se leen los PDF nuevos
+  (los ya agregados se reconocen por contenido), el paquete completo se rearma con la misma
+  numeración D01… y sale `NOVEDADES_<n>_<origen>.md` con solo lo nuevo: cambios del checklist, datos
+  nuevos para el Excel maestro, índice, línea de tiempo y texto de los documentos nuevos (las copias
+  de lo que ya se tenía solo se nombran). El Excel maestro que el usuario ya editó no se toca.
 - **Paso 2, informe Word** (módulo `salida/informe_cierre.py`, plantilla
   `config/plantillas/informe_cierre.docx` con membrete, pie, estilos y numeración): desde el
   Excel maestro ya completo arma `<NRO>_INFORME_TECNICO_ECONOMICO_borrador.docx` con las

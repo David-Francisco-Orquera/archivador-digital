@@ -16,8 +16,8 @@ from PySide6.QtWidgets import (
 from config.cargador import cargarConfig
 from gui.herramientas_comun import guardar_json, leer_json, ruta_datos
 from salida.informe_cierre import generarInforme
-from salida.maestro_cierre import MODALIDAD_A, MODALIDAD_B, crearMaestro, rutaLibre
-from salida.paquete_cierre import armarPaquete
+from salida.maestro_cierre import MODALIDAD_A, MODALIDAD_B, crearMaestro, maestroEditado, rutaLibre
+from salida.seguimiento_cierre import ORIGENES, agregarExpediente, cargar, resumen
 
 PREFS = "paquete_cierre.json"
 COLOR = {"Está": "#2E7D32", "Solo citado": "#EF6C00", "No hallado": "#C62828"}
@@ -41,19 +41,24 @@ class _Trabajo(QObject):
     fallo = Signal(str)
 
     def __init__(self, entradas: list[str], convenio: str, maestro: bool = True,
-                 modalidad: str | None = None):
+                 modalidad: str | None = None, origen: str = "", carpeta: str | None = None):
         super().__init__()
         self.entradas, self.convenio = entradas, convenio
         self.maestro, self.modalidad = maestro, modalidad
+        self.origen, self.carpeta = origen, carpeta
         self.parar = threading.Event()
 
     def ejecutar(self):
         try:
-            r = armarPaquete(self.entradas, cargarConfig(), convenio=self.convenio,
-                             cache_ruta=ruta_datos("cache_ocr_paquete.json"),
-                             avance=self.avance.emit, cancelado=self.parar.is_set)
+            r = agregarExpediente(self.entradas, self.origen, cargarConfig(), convenio=self.convenio,
+                                  carpeta=self.carpeta, cache_ruta=ruta_datos("cache_ocr_paquete.json"),
+                                  avance=self.avance.emit, cancelado=self.parar.is_set)
             r["maestro"] = None
-            if self.maestro:
+            editado = maestroEditado(r["carpeta"])
+            if self.maestro and editado:
+                # el usuario ya trabaja en su maestro: no se toca ni se crea otro borrador
+                r["maestro_editado"] = editado
+            elif self.maestro:
                 self.avance.emit("Creando el Excel maestro pre-llenado…")
                 try:
                     r["maestro"] = crearMaestro(r, rutaLibre(r["carpeta"], r["convenio"]), self.modalidad)
@@ -84,10 +89,27 @@ class PantallaPaquete(QWidget):
             "programa los lee (OCR), quita páginas repetidas, separa los documentos y arma un "
             "texto corto con el índice, el checklist A01-A13, los montos, la línea de tiempo y "
             "el texto de los documentos clave. Mande ese texto a Claude en vez de los PDF: "
-            "gasta muchos menos tokens. Lo ya leído se guarda: si agrega un PDF nuevo, solo se "
-            "lee lo nuevo.")
+            "gasta muchos menos tokens. Si el expediente llega por partes (primero Financiero, "
+            "luego Participación…), elija el convenio en curso y agregue solo el expediente nuevo: "
+            "el programa recuerda lo anterior y arma un texto de NOVEDADES con solo lo nuevo.")
         ayuda.setWordWrap(True)
         v.addWidget(ayuda)
+
+        fila_c = QHBoxLayout()
+        fila_c.addWidget(QLabel("Convenio en curso:"))
+        self.c_curso = QComboBox()
+        self.c_curso.setMinimumWidth(260)
+        fila_c.addWidget(self.c_curso, 1)
+        fila_c.addSpacing(20)
+        fila_c.addWidget(QLabel("Este expediente viene de:"))
+        self.c_origen = QComboBox()
+        self.c_origen.setEditable(True)
+        self.c_origen.addItems(ORIGENES)
+        fila_c.addWidget(self.c_origen, 1)
+        v.addLayout(fila_c)
+        self.lbl_seg = QLabel("")
+        self.lbl_seg.setWordWrap(True)
+        v.addWidget(self.lbl_seg)
 
         self.lista = QListWidget()
         self.lista.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -209,10 +231,9 @@ class PantallaPaquete(QWidget):
         prefs = leer_json(PREFS)
         self.e_excel.setText(prefs.get("excel", ""))
         self.e_elaborado.setText(prefs.get("elaborado_por", ""))
-        for r in prefs.get("entradas", []):
-            if Path(r).exists():
-                self.lista.addItem(r)
-        self.e_convenio.setText(prefs.get("convenio", ""))
+        self._llenarCursos(prefs)
+        self.c_curso.currentIndexChanged.connect(self._alElegirCurso)
+        self._alElegirCurso()
         self.c_maestro.setChecked(prefs.get("maestro", True))
 
     # -------------------------------------------------------------- lista
@@ -258,12 +279,12 @@ class PantallaPaquete(QWidget):
 
     def _armar(self):
         entradas = [self.lista.item(i).text() for i in range(self.lista.count())]
-        if not entradas:
+        if not entradas and not self.c_curso.currentData():
             QMessageBox.information(self, "Faltan los PDF",
                                     "Agregue los PDF escaneados del convenio o su carpeta.")
             return
         convenio = self.e_convenio.text().strip()
-        self._guardarPrefs(entradas=entradas, convenio=convenio, maestro=self.c_maestro.isChecked())
+        self._guardarPrefs(convenio=convenio, maestro=self.c_maestro.isChecked())
         self.b_armar.setEnabled(False)
         self.b_detener.setEnabled(True)
         for x in (self.b_copiar, self.b_carpeta, self.b_indice, self.b_maestro):
@@ -272,7 +293,8 @@ class PantallaPaquete(QWidget):
         self.lbl.setText("Empezando…")
         self.hilo = QThread(self)
         self.trabajo = _Trabajo(entradas, convenio, self.c_maestro.isChecked(),
-                                self.c_modalidad.currentData())
+                                self.c_modalidad.currentData(), self.c_origen.currentText().strip(),
+                                self.c_curso.currentData())
         self.trabajo.moveToThread(self.hilo)
         self.hilo.started.connect(self.trabajo.ejecutar)
         self.trabajo.avance.connect(self.lbl.setText)
@@ -302,6 +324,8 @@ class PantallaPaquete(QWidget):
         self.b_detener.setEnabled(False)
         self.ultimo = r
         self.parte_a_copiar = 0
+        self.lista.clear()
+        self._recordarCurso(r)
         s = r["resumen"]
         if not self.e_convenio.text().strip() and s["Convenio"] != "(no detectado)":
             self.e_convenio.setText(s["Convenio"])
@@ -312,11 +336,21 @@ class PantallaPaquete(QWidget):
                  f"{_miles(s['Tokens del paquete (aprox.)'])} tokens en vez de unos "
                  f"{_miles(s['Tokens mandando los PDF (aprox.)'])} mandando los PDF "
                  f"(ahorro aprox. {max(ahorro, 0)} %).")
-        if s["Partes"] > 1:
+        if r.get("novedades"):
+            texto = (f"Expediente {r['expediente']} agregado: {r['nuevos']} documentos nuevos"
+                     + (f", {len(r['cambios'])} cambios en el checklist" if r["cambios"] else "")
+                     + ". Mande a Claude SOLO las NOVEDADES (botón «Copiar novedades»), en la misma "
+                       "conversación del convenio. El paquete completo también quedó al día. " + texto)
+        elif r.get("ya_estaban") and not r["nuevos"] and r["expediente"] > 0:
+            texto = "Esos PDF ya estaban en el convenio: no hay nada nuevo (se rearmó el paquete). " + texto
+        if s["Partes"] > 1 and not r.get("novedades"):
             texto += f" Está en {s['Partes']} partes: mándelas en orden."
         if r.get("maestro"):
             texto += (f" Excel maestro: «{Path(r['maestro']).name}» (lo automático está en amarillo: "
                       "mándelo junto con el paquete para que Claude solo revise y complete).")
+        elif r.get("maestro_editado"):
+            texto += (f" Su Excel maestro «{Path(r['maestro_editado']).name}» ya fue editado: no se tocó. "
+                      "Las novedades traen los datos nuevos para agregarle.")
         elif r.get("maestro_error"):
             texto += f" No se creó el Excel maestro: {r['maestro_error']}."
         self.lbl.setText(texto)
@@ -340,18 +374,34 @@ class PantallaPaquete(QWidget):
         if r.get("maestro") and not self.e_excel.text().strip():
             self.e_excel.setText(str(r["maestro"]))
 
+    def _paraCopiar(self) -> list:
+        """Con novedades: primero las novedades; si se vuelve a pulsar, el paquete completo (para
+        empezar una conversacion nueva con Claude)."""
+        if not self.ultimo:
+            return []
+        return ([self.ultimo["novedades"]] if self.ultimo.get("novedades") else []) + list(self.ultimo["partes"])
+
+    def _nombreCopia(self, k: int) -> str:
+        partes = self.ultimo["partes"]
+        if self.ultimo.get("novedades"):
+            if k == 0:
+                return "novedades"
+            k -= 1
+        if len(partes) == 1:
+            return "paquete completo" if self.ultimo.get("novedades") else "paquete"
+        return f"parte {k + 1} de {len(partes)}"
+
     def _textoCopiar(self):
-        partes = self.ultimo["partes"] if self.ultimo else []
-        if len(partes) <= 1:
+        n = len(self._paraCopiar())
+        if not n:
             self.b_copiar.setText("Copiar paquete")
-        else:
-            n = self.parte_a_copiar % len(partes) + 1
-            self.b_copiar.setText(f"Copiar parte {n} de {len(partes)}")
+            return
+        self.b_copiar.setText("Copiar " + self._nombreCopia(self.parte_a_copiar % n))
 
     def _copiar(self):
         if not self.ultimo:
             return
-        partes = self.ultimo["partes"]
+        partes = self._paraCopiar()
         k = self.parte_a_copiar % len(partes)
         try:
             texto = Path(partes[k]).read_text(encoding="utf-8")
@@ -359,11 +409,51 @@ class PantallaPaquete(QWidget):
             QMessageBox.critical(self, "No se pudo copiar", str(e))
             return
         QGuiApplication.clipboard().setText(texto)
-        msg = "Paquete copiado" if len(partes) == 1 else f"Parte {k + 1} de {len(partes)} copiada"
+        msg = "Se copió: " + self._nombreCopia(k)
         self.lbl.setText(msg + ": péguelo en el chat de Claude con Ctrl+V (o adjunte el archivo "
                          f"«{Path(partes[k]).name}» de la carpeta del paquete).")
         self.parte_a_copiar += 1
         self._textoCopiar()
+
+    # -------------------------------------------------------------- convenios en curso
+    def _llenarCursos(self, prefs: dict | None = None, elegir: str | None = None):
+        prefs = prefs if prefs is not None else leer_json(PREFS)
+        self.c_curso.blockSignals(True)
+        self.c_curso.clear()
+        self.c_curso.addItem("(convenio nuevo)", None)
+        for c in prefs.get("convenios", []):
+            est = cargar(c["carpeta"])
+            if not est:
+                continue
+            self.c_curso.addItem(f"{est.get('convenio') or Path(c['carpeta']).name}  ·  "
+                                 f"{len(est['expedientes'])} expediente(s)", c["carpeta"])
+            self.c_curso.setItemData(self.c_curso.count() - 1, c["carpeta"], Qt.ToolTipRole)
+            if elegir and c["carpeta"] == elegir:
+                self.c_curso.setCurrentIndex(self.c_curso.count() - 1)
+        self.c_curso.blockSignals(False)
+
+    def _alElegirCurso(self, *_):
+        carpeta = self.c_curso.currentData()
+        est = cargar(carpeta) if carpeta else None
+        if est:
+            self.lbl_seg.setText(resumen(est) + " Agregue abajo los PDF del expediente nuevo.")
+            if est.get("convenio"):
+                self.e_convenio.setText(est["convenio"])
+            self.b_armar.setText("Agregar al convenio")
+        else:
+            self.lbl_seg.setText("")
+            self.b_armar.setText("Armar paquete")
+
+    def _recordarCurso(self, r: dict):
+        if not r.get("estado") or not r["estado"].get("expedientes"):
+            return
+        prefs = leer_json(PREFS)
+        carpeta = str(r["carpeta"])
+        lista = [c for c in prefs.get("convenios", []) if c.get("carpeta") != carpeta]
+        prefs["convenios"] = [{"convenio": r["convenio"], "carpeta": carpeta}] + lista[:29]
+        guardar_json(PREFS, prefs)
+        self._llenarCursos(prefs, elegir=carpeta)
+        self._alElegirCurso()
 
     # -------------------------------------------------------------- paso 2
     def _guardarPrefs(self, **cambios):
