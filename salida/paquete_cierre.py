@@ -398,6 +398,7 @@ def armarPaquete(entradas: list[str | Path], config: dict, convenio: str = "",
         "Partes": len(partes),
     }
     return {"carpeta": carpeta, "partes": partes, "completo": completo, "indice": indice,
+            "convenio": convenio, "pdfs": [p.name for p in pdfs],
             "resumen": resumen, "docs": docs, "checklist": checklist, "bytes": caracteres}
 
 

@@ -86,6 +86,9 @@ PAQUETE PARA INFORME DE CIERRE (pantalla 8)
   "Copiar paquete" se pega directo en el chat), TEXTO_COMPLETO.md (todo el texto, por si
   Claude pide una pagina) e INDICE_CARPETA.xlsx (indice, checklist A01-A13, montos y
   linea de tiempo para revisar a mano).
+- Tambien crea <NRO>_00_REGISTRO-MAESTRO_borrador.xlsx: el Excel maestro con sus hojas,
+  listas y formulas, con lo que se encontro en AMARILLO y su fuente (documento y pagina).
+  Lo que no se encontro queda vacio. Si usted ya edito el borrador, no se reemplaza.
 - El checklist y los datos son AUTOMATICOS: sirven de guia, hay que verificarlos.
 - Reglas editables: config\\reglas\\paquete_cierre.json. Lo leido se guarda en
   datos\\cache_ocr_paquete.json.

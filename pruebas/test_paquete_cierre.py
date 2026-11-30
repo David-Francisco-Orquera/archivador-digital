@@ -148,8 +148,14 @@ def test_pantalla(carpeta, qtbot=None):
     p = PantallaPaquete()
     p._agregar([str(carpeta), str(carpeta / "no_existe.pdf")])
     assert p.lista.count() == 1
-    r = armarPaquete([carpeta], {})
+    trabajo = __import__("gui.paquete", fromlist=["_Trabajo"])._Trabajo([str(carpeta)], "", True, None)
+    resultados = []
+    trabajo.terminado.connect(resultados.append)
+    trabajo.ejecutar()
+    r = resultados[0]
+    assert r["maestro"].name == "33-PSM-2020_00_REGISTRO-MAESTRO_borrador.xlsx"
     p._alTerminar(r)
+    assert p.b_maestro.isEnabled() and "Excel maestro" in p.lbl.text()
     assert p.tabla.rowCount() == 13
     assert p.e_convenio.text() == "33-PSM-2020"
     assert "tokens" in p.lbl.text()

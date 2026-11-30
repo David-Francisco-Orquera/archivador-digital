@@ -19,7 +19,8 @@ extrae tipo / número / fecha y genera un PDF buscable por documento con un
 | 8 | Páginas repetidas y orden automático de páginas | lista para revisión |
 | 9 | Buscar en el índice y Quitar repetidos integrados (pantallas 5 y 6) | lista para revisión |
 | 10 | Revisar escaneado contra la carpeta de entrega (pantalla 7) | lista para revisión |
-| 11 | Paquete para informe de cierre: texto compacto para Claude (pantalla 8) | lista para revisión |
+| 11 | Informe de cierre (pantalla 8): paquete compacto para Claude | lista para revisión |
+| 12 | Informe de cierre: Excel REGISTRO MAESTRO pre-llenado | lista para revisión |
 
 ## Estructura del proyecto
 ```
@@ -137,6 +138,15 @@ palabras de monto), códigos (procesos SERCOP, contratos, RUC) y copias entre PD
   última página + líneas con montos). Se parte en varias partes si es muy grande.
 - `TEXTO_COMPLETO.md`: todo el texto, por si Claude pide una página omitida.
 - `INDICE_CARPETA.xlsx`: Documentos, Checklist, Montos y Línea de tiempo.
+- `<NRO>_00_REGISTRO-MAESTRO_borrador.xlsx` (opcional, marcado por defecto; módulo
+  `salida/maestro_cierre.py`): el Excel maestro con las mismas 8 hojas, columnas, listas y
+  fórmulas que el usado en los cierres (FICHA, LIQUIDACION, INVENTARIO_DOCS, PENDIENTES_VISITA,
+  VISITAS, PROCESOS_OBRAS, LINEA_TIEMPO, OBSERVACIONES). Llena solo lo detectado (convenio,
+  beneficiario, fecha, plazo, monto, administrador, certificación, modificatorios, checklist A01-A13,
+  documentos adicionales, procesos SERCOP y contratos, línea de tiempo, pendientes y avisos), en
+  AMARILLO, con su fuente y estado «Por confirmar». Lo no hallado queda vacío («Por completar»).
+  Modalidad A (ejecuta la parroquia) o B (ejecuta el GPI), automática o elegida. Un borrador que el
+  usuario ya modificó nunca se reemplaza (se crea `_borrador_2`).
 No modifica ningún PDF.
 
 ## Páginas repetidas y orden de páginas

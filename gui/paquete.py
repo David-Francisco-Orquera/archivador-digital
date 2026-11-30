@@ -9,12 +9,13 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QThread, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
-    QAbstractItemView, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
+    QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
     QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from config.cargador import cargarConfig
 from gui.herramientas_comun import guardar_json, leer_json, ruta_datos
+from salida.maestro_cierre import MODALIDAD_A, MODALIDAD_B, crearMaestro, rutaLibre
 from salida.paquete_cierre import armarPaquete
 
 PREFS = "paquete_cierre.json"
@@ -38,9 +39,11 @@ class _Trabajo(QObject):
     terminado = Signal(object)
     fallo = Signal(str)
 
-    def __init__(self, entradas: list[str], convenio: str):
+    def __init__(self, entradas: list[str], convenio: str, maestro: bool = True,
+                 modalidad: str | None = None):
         super().__init__()
         self.entradas, self.convenio = entradas, convenio
+        self.maestro, self.modalidad = maestro, modalidad
         self.parar = threading.Event()
 
     def ejecutar(self):
@@ -48,6 +51,13 @@ class _Trabajo(QObject):
             r = armarPaquete(self.entradas, cargarConfig(), convenio=self.convenio,
                              cache_ruta=ruta_datos("cache_ocr_paquete.json"),
                              avance=self.avance.emit, cancelado=self.parar.is_set)
+            r["maestro"] = None
+            if self.maestro:
+                self.avance.emit("Creando el Excel maestro pre-llenado…")
+                try:
+                    r["maestro"] = crearMaestro(r, rutaLibre(r["carpeta"], r["convenio"]), self.modalidad)
+                except PermissionError:
+                    r["maestro_error"] = "el Excel maestro está abierto: ciérrelo y vuelva a armar"
             self.terminado.emit(r)
         except Exception as e:  # se muestra al usuario
             if type(e).__name__ == "CanceladoPorUsuario":
@@ -95,6 +105,21 @@ class PantallaPaquete(QWidget):
         fila.addWidget(self.e_convenio, 1)
         v.addLayout(fila)
 
+        fila_m = QHBoxLayout()
+        self.c_maestro = QCheckBox("Crear también el Excel REGISTRO MAESTRO pre-llenado (borrador)")
+        self.c_maestro.setChecked(True)
+        fila_m.addWidget(self.c_maestro)
+        fila_m.addSpacing(20)
+        fila_m.addWidget(QLabel("Modalidad:"))
+        self.c_modalidad = QComboBox()
+        self.c_modalidad.addItem("Automática", None)
+        self.c_modalidad.addItem("A: ejecuta el GAD Parroquial", MODALIDAD_A)
+        self.c_modalidad.addItem("B: ejecuta el GPI (Prefectura)", MODALIDAD_B)
+        fila_m.addWidget(self.c_modalidad)
+        fila_m.addStretch()
+        self.c_maestro.toggled.connect(self.c_modalidad.setEnabled)
+        v.addLayout(fila_m)
+
         fila2 = QHBoxLayout()
         self.lbl = QLabel("")
         self.lbl.setWordWrap(True)
@@ -124,14 +149,17 @@ class PantallaPaquete(QWidget):
         self.b_copiar = _boton("Copiar paquete")
         self.b_carpeta = _boton("Abrir carpeta del paquete")
         self.b_indice = _boton("Abrir índice Excel")
+        self.b_maestro = _boton("Abrir Excel maestro")
         fila3.addStretch()
-        for x in (self.b_copiar, self.b_carpeta, self.b_indice):
+        for x in (self.b_copiar, self.b_carpeta, self.b_indice, self.b_maestro):
             x.setEnabled(False)
             fila3.addWidget(x)
         self.b_copiar.clicked.connect(self._copiar)
         self.b_carpeta.clicked.connect(lambda: self.ultimo and self._abrir(self.ultimo["carpeta"]))
         self.b_indice.clicked.connect(lambda: self.ultimo and self.ultimo["indice"]
                                       and self._abrir(self.ultimo["indice"]))
+        self.b_maestro.clicked.connect(lambda: self.ultimo and self.ultimo.get("maestro")
+                                       and self._abrir(self.ultimo["maestro"]))
         v.addLayout(fila3)
 
         prefs = leer_json(PREFS)
@@ -139,6 +167,7 @@ class PantallaPaquete(QWidget):
             if Path(r).exists():
                 self.lista.addItem(r)
         self.e_convenio.setText(prefs.get("convenio", ""))
+        self.c_maestro.setChecked(prefs.get("maestro", True))
 
     # -------------------------------------------------------------- lista
     def dragEnterEvent(self, e):
@@ -188,15 +217,17 @@ class PantallaPaquete(QWidget):
                                     "Agregue los PDF escaneados del convenio o su carpeta.")
             return
         convenio = self.e_convenio.text().strip()
-        guardar_json(PREFS, {"entradas": entradas, "convenio": convenio})
+        guardar_json(PREFS, {"entradas": entradas, "convenio": convenio,
+                             "maestro": self.c_maestro.isChecked()})
         self.b_armar.setEnabled(False)
         self.b_detener.setEnabled(True)
-        for x in (self.b_copiar, self.b_carpeta, self.b_indice):
+        for x in (self.b_copiar, self.b_carpeta, self.b_indice, self.b_maestro):
             x.setEnabled(False)
         self.tabla.setRowCount(0)
         self.lbl.setText("Empezando…")
         self.hilo = QThread(self)
-        self.trabajo = _Trabajo(entradas, convenio)
+        self.trabajo = _Trabajo(entradas, convenio, self.c_maestro.isChecked(),
+                                self.c_modalidad.currentData())
         self.trabajo.moveToThread(self.hilo)
         self.hilo.started.connect(self.trabajo.ejecutar)
         self.trabajo.avance.connect(self.lbl.setText)
@@ -238,6 +269,11 @@ class PantallaPaquete(QWidget):
                  f"(ahorro aprox. {max(ahorro, 0)} %).")
         if s["Partes"] > 1:
             texto += f" Está en {s['Partes']} partes: mándelas en orden."
+        if r.get("maestro"):
+            texto += (f" Excel maestro: «{Path(r['maestro']).name}» (lo automático está en amarillo: "
+                      "mándelo junto con el paquete para que Claude solo revise y complete).")
+        elif r.get("maestro_error"):
+            texto += f" No se creó el Excel maestro: {r['maestro_error']}."
         self.lbl.setText(texto)
         for c in r["checklist"]:
             i = self.tabla.rowCount()
@@ -255,6 +291,7 @@ class PantallaPaquete(QWidget):
         for x in (self.b_copiar, self.b_carpeta):
             x.setEnabled(True)
         self.b_indice.setEnabled(bool(r["indice"]))
+        self.b_maestro.setEnabled(bool(r.get("maestro")))
 
     def _textoCopiar(self):
         partes = self.ultimo["partes"] if self.ultimo else []
