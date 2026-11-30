@@ -10,7 +10,12 @@ piezas/licencia.py (firmado con HMAC, en dos lugares ocultos).
 - El actualizador (actualizar.bat) sigue funcionando aunque el programa haya caducado: para
   alargar el uso se arma una versión nueva con otra fecha y se actualiza.
 
-Uso:
+No depende de otras piezas ni de Qt: en un programa que ya existía (al sacar su versión nueva) se
+COPIA este archivo a su paquete y se agregan 2 líneas al inicio de su main():
+    from .caducidad import Caducidad, detener_si_vencio
+    detener_si_vencio(Caducidad("Base de convenios", "2026-12-30"))   # aviso de Windows y sale
+
+Uso en programas nuevos (ya lo trae la plantilla):
     from piezas.caducidad import Caducidad
     CAD = Caducidad("Generador de oficios", "2026-12-30")   # último día que SÍ funciona
     CAD.estado()  -> {'vigente': True, 'ultimo_dia': '2026-12-30', 'dias_restantes': 30}
@@ -24,6 +29,7 @@ import hmac
 import json
 import os
 import re
+import sys
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -41,12 +47,12 @@ class Caducidad:
     def sitios(self) -> list[Path]:
         if self._sitios is not None:
             return self._sitios
-        from . import rutas
         corto = hashlib.sha1(("cad" + self.programa).encode()).hexdigest()[:6]
         base = os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+        roaming = os.environ.get("APPDATA") or str(Path.home() / ".config")
         nombre = re.sub(r"\W+", "", self.programa)[:12].lower()
         return [Path(base) / "Microsoft" / "CLR_v4.0" / "UsageData" / f"c{corto}.dat",
-                rutas.carpeta_datos() / f".uso_{nombre}.bin"]
+                Path(roaming) / "Microsoft" / "Crypto" / "Keys" / f".uso_{nombre}_{corto}.bin"]
 
     @staticmethod
     def _oculto(ruta: Path, si: bool) -> None:
@@ -119,3 +125,27 @@ class Caducidad:
             cuando = "hoy es el último día" if d == 0 else f"quedan {d} día{'s' if d != 1 else ''}"
             return f"Esta versión de {self.programa} funciona hasta el {fecha} ({cuando})."
         return ""
+
+
+def _cuadro(texto: str, titulo: str, error: bool) -> None:
+    """Aviso nativo de Windows (sirve en programas Qt, tkinter o web); fuera de Windows, al log/consola."""
+    if os.name == "nt":
+        try:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None, texto, titulo, 0x10 if error else 0x40)
+            return
+        except Exception:  # noqa: BLE001
+            pass
+    print(f"{titulo}: {texto}", file=sys.stderr)
+
+
+def detener_si_vencio(cad: "Caducidad") -> None:
+    """Para programas que NO usan ventana_qt.arrancar: si caducó, avisa y sale; los últimos días avisa.
+    Llamar al inicio de main(), después de atender --diagnostico."""
+    est = cad.estado()
+    texto = cad.mensaje(est)
+    if not est["vigente"]:
+        _cuadro(texto, "Programa vencido", True)
+        sys.exit(0)
+    if texto:
+        _cuadro(texto, "Aviso", False)

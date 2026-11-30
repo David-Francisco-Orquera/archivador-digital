@@ -11,7 +11,7 @@ import pytest
 
 from piezas import cierre, excel, letras, rutas, textos
 from piezas import plantilla_word as pw
-from piezas.caducidad import Caducidad
+from piezas.caducidad import Caducidad, detener_si_vencio
 from piezas.licencia import Licencia, nueva_huella
 from piezas.sin_consola import abrir, ejecutar
 
@@ -147,6 +147,10 @@ def test_caducidad(tmp_path):
     Caducidad._oculto(tmp_path / "c.dat", False)
     (tmp_path / "c.dat").write_bytes(b"cualquier cosa")
     assert cad2.estado(dt.date(2026, 11, 30))["motivo"] == "alterado"
+    # programas existentes: detener_si_vencio sale si caducó, sigue si no
+    detener_si_vencio(Caducidad("Prueba3", "2099-12-30", sitios=[tmp_path / "d.dat"]))
+    with pytest.raises(SystemExit):
+        detener_si_vencio(Caducidad("Prueba4", "2000-01-01", sitios=[tmp_path / "e.dat"]))
 
 
 # ----------------------------------------------------------------------------- Word
