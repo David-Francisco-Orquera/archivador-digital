@@ -1,0 +1,135 @@
+"""Pruebas con informes FICTICIOS. Correr: python -m pytest matriz_ordenanzas/pruebas -q"""
+import datetime as dt
+import sys
+from pathlib import Path
+
+AQUI = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(AQUI))
+for arriba in (AQUI.parent, AQUI.parent.parent):
+    if (arriba / "biblioteca" / "piezas").is_dir():
+        sys.path.insert(0, str(arriba / "biblioteca"))
+        break
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _datos(tmp_path, monkeypatch):
+    monkeypatch.setenv("MATRIZ_DE_ORDENANZAS_DATOS", str(tmp_path / "trabajo"))
+    from piezas import rutas
+    rutas.NOMBRE = "Matriz de ordenanzas"
+
+
+def _revisar_ejemplo(r):
+    from app import nucleo
+    assert not r.avisos
+    assert [f["articulo"].valor for f in r.filas] == ["Art. 12", "Art. 18", "Art. 20"]
+    f0 = r.filas[0]
+    assert f0["direccion"].valor == "Dirección de Prueba Ambiental"
+    assert f0["desde"].valor == dt.date(2026, 1, 1) and f0["hasta"].valor == dt.date(2026, 6, 30)
+    assert f0["desde"].estado == "ok"
+    assert [f["estado"].valor for f in r.filas] == ["Cumplida", "Parcial", "Pendiente"]
+    assert r.filas[1]["estado"].estado == "revisar"           # "En proceso" -> Parcial, a confirmar
+    assert f0["resultado"].valor == "420 personas capacitadas" and f0["resultado"].estado == "revisar"
+    assert r.filas[1]["resultado"].valor == "5 visitas de control"
+    assert f0["dificultad"].valor == "Poco personal para control"
+    assert f0["revisado"].valor.endswith("/ 08-07-2026")
+    assert f0["elaborado"].valor.startswith("Ing. Ana Ficticia Prueba")
+    assert f0["anexos"].valor == "Informe técnico 045-2026"
+    assert f0["fecha_recepcion"].estado == "falta"
+    assert all(f["ordenanza"].valor == f0["ordenanza"].valor for f in r.filas)
+    assert set(nucleo.CLAVES) <= set(f0)
+
+
+def test_word(tmp_path):
+    from app import ejemplo, lector, nucleo
+    r = nucleo.extraer(lector.armar(ejemplo.crear_docx(tmp_path / "a.docx")), "Técnico X")
+    _revisar_ejemplo(r)
+    assert r.filas[0]["memorando"].estado == "falta"
+    assert r.filas[2]["tecnico"].valor == "Técnico X"
+
+
+def test_pdf(tmp_path):
+    from app import ejemplo, lector, nucleo
+    r = nucleo.extraer(lector.armar(ejemplo.crear_pdf(tmp_path / "IMI-DGA-2026-0123-M informe.pdf")))
+    _revisar_ejemplo(r)
+    assert r.filas[0]["memorando"].valor == "IMI-DGA-2026-0123-M"
+
+
+def test_periodo_y_estado():
+    from app import nucleo
+    d, h, s = nucleo.periodo("Enero a octubre de 2026")
+    assert (d, h, s) == (dt.date(2026, 1, 1), dt.date(2026, 10, 31), False)
+    assert nucleo.periodo("enero–octubre de 2026")[:2] == (dt.date(2026, 1, 1), dt.date(2026, 10, 31))
+    assert nucleo.periodo("01/01/2026 al 30/06/2026") == (dt.date(2026, 1, 1), dt.date(2026, 6, 30), True)
+    assert nucleo.periodo("Primer semestre 2026")[:2] == (dt.date(2026, 1, 1), dt.date(2026, 6, 30))
+    assert nucleo.periodo("sin fecha") == (None, None, False)
+    assert nucleo.estado("No aplica a DSEI*") == ("No aplica", False)
+    assert nucleo.estado("Cumplido") == ("Cumplida", True)
+    assert nucleo.estado("No cumplida") == ("Pendiente", False)
+    assert nucleo.estado("Parcial") == ("Parcial", True)
+    assert nucleo.estado("algo raro") == ("", False)
+
+
+def test_unir_tabla_cortada_entre_hojas():
+    from app import lector
+    a = lector.Elemento("t", filas=[["RESULTADO", "FUENTE"], ["Ninguna", "Informe"]])
+    b = lector.Elemento("t", filas=[["identificada en el período.", ""], ["Otro", "Fuente 2"]], arriba_de_hoja=True)
+    lector._unir_continuacion(a, b)
+    assert a.filas == [["RESULTADO", "FUENTE"], ["Ninguna identificada en el período.", "Informe"],
+                       ["Otro", "Fuente 2"]]
+
+
+def test_matriz_guardar_reemplazar_y_agrandar(tmp_path):
+    import openpyxl
+    from app import ejemplo, lector, matriz, nucleo
+    r = nucleo.extraer(lector.armar(ejemplo.crear_docx(tmp_path / "a.docx")))
+    m = matriz.crear(tmp_path / "m.xlsx")
+    assert matriz.info(m).libres == 50
+    escritas, copia = matriz.escribir(m, [r.filas])
+    assert escritas == [10, 11, 12] and copia.exists()
+    viejas = matriz.filas_del_informe(m, matriz.clave_resultado(r.filas[0]))
+    assert viejas == [10, 11, 12]
+    escritas, _ = matriz.escribir(m, [r.filas], reemplazar=viejas)
+    assert escritas == [10, 11, 12] and matriz.info(m).usadas == 3
+    escritas, _ = matriz.escribir(m, [r.filas] * 20)           # 60 filas: no caben en 47
+    i = matriz.info(m)
+    assert i.usadas == 63 and i.fin > 59
+    ws = openpyxl.load_workbook(m)["MATRIZ"]
+    assert f"$L${i.fin}" in ws["D6"].value
+    assert str(ws.cell(i.fin + 2, 2).value).startswith("Fecha")
+    assert ws.cell(10, 15).value == "Cumplida"
+    assert ws.cell(10, 6).value == dt.datetime(2026, 1, 1)
+    assert ws.cell(10, 3).fill.fgColor.rgb.endswith("F8CBAD")   # fecha de recepción: falta (rojo)
+
+
+def test_diagnostico(monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from app import ventana
+    assert ventana.diagnostico(True) == 0
+
+
+def test_ventana_llena_y_guarda(tmp_path, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from app import ejemplo, matriz, nucleo, ventana
+    app = QApplication.instance() or QApplication([])
+    w = ventana.Ventana()
+    m = matriz.crear(tmp_path / "m.xlsx")
+    w.usar_matriz(m)
+    w.ver_llenado.setChecked(False)
+    w._cargados(nucleo.procesar(None, [str(ejemplo.crear_docx(tmp_path / "a.docx"))]))
+    assert w.tabla.rowCount() == 3
+    ci = nucleo.CLAVES.index("fecha_recepcion")
+    w._cambiar(0, ci, "05/07/2026")
+    assert all(f["fecha_recepcion"].valor == dt.date(2026, 7, 5) for f in w.resultados[0].filas)
+    w.tabla.setCurrentCell(1, nucleo.CLAVES.index("estado"))
+    w.mostrar_celda(1, nucleo.CLAVES.index("estado"))
+    w.marcar_revisado()
+    assert w.resultados[0].filas[1]["estado"].estado == "ok"
+    monkeypatch.setattr(w, "pregunta", lambda texto, *a, **k: "Guardar igual" in texto)
+    w.guardar()
+    assert matriz.info(m).usadas == 3
+    w.guardados.clear()
+    w.close()
+    app.processEvents()

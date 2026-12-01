@@ -1,0 +1,515 @@
+"""Pantalla: el informe a la izquierda, la matriz a la derecha llenándose celda por celda.
+Verde = tal cual del informe, amarillo = revisar, rojo = falta, azul = corregido por usted."""
+from __future__ import annotations
+
+import datetime as dt
+import html
+import json
+import tempfile
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QBrush, QColor, QTextCharFormat, QTextCursor, QTextDocument
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel,
+                               QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QSplitter,
+                               QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget)
+
+from piezas import rutas
+from piezas import ventana_qt as vq
+from piezas.caducidad import Caducidad
+from piezas.diagnostico import Diagnostico
+
+from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, lector, matriz, nucleo  # noqa: F401
+
+rutas.NOMBRE = NOMBRE
+COLORES = {"ok": vq.VERDE, "revisar": vq.AMARILLO, "falta": vq.ROJO, "corregido": vq.AZUL,
+           "vacio": QColor("#FFFFFF")}
+EXPLICA = {"ok": "Tal cual del informe", "revisar": "Revisar", "falta": "Falta: el informe no lo trae",
+           "corregido": "Corregido por usted", "vacio": "Vacío"}
+FILTRO = "Informes (*.docx *.pdf *.doc)"
+
+
+def _ajustes_ruta() -> Path:
+    return rutas.carpeta_datos() / "ajustes.json"
+
+
+def leer_ajustes() -> dict:
+    try:
+        return json.loads(_ajustes_ruta().read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def informe_html(inf: lector.Informe) -> str:
+    """El informe leído, por secciones, para mostrarlo a la izquierda."""
+    h = [f"<h3>{html.escape(inf.nombre)}</h3>"]
+    if inf.error:
+        h.append(f"<p style='color:#C00000'><b>{html.escape(inf.error)}</b></p>")
+    for clave, elementos in inf.secciones.items():
+        if clave != "_inicio":
+            h.append(f"<h4 style='background:#1F4E78;color:white'>&nbsp;{lector.TITULOS.get(clave, clave)}</h4>")
+        for e in elementos:
+            if e.tipo == "p":
+                h.append("<p>" + html.escape(e.texto).replace("\n", "<br>") + "</p>")
+            else:
+                h.append("<table border='1' cellspacing='0' cellpadding='3' width='100%'>")
+                for fila in e.filas:
+                    h.append("<tr>" + "".join(f"<td>{html.escape(c or '')}</td>" for c in fila) + "</tr>")
+                h.append("</table><br>")
+    return "".join(h)
+
+
+class Ventana(vq.VentanaBase):
+    def __init__(self):
+        super().__init__(NOMBRE, VERSION, 1400, 860)
+        self.ajustes = leer_ajustes()
+        self.ruta_matriz: Path | None = None
+        self.resultados: list[nucleo.Resultado] = []
+        self.guardados: set[int] = set()
+        self.actual = -1
+        self.cola: list[tuple[int, int]] = []
+        self._pintando = False
+        self.setAcceptDrops(True)
+
+        # --- fila 1: la matriz
+        f1 = QHBoxLayout()
+        f1.addWidget(QLabel("<b>Matriz:</b>"))
+        self.boton("Crear matriz nueva...", self.crear_matriz, f1, "Parte 1: una matriz vacía lista para llenar")
+        self.boton("Abrir matriz...", self.elegir_matriz, f1, "La matriz Excel donde se agregan las filas")
+        self.lbl_matriz = QLabel("(ninguna)")
+        f1.addWidget(self.lbl_matriz, 1)
+        self.boton("Ver en Excel", self.ver_excel, f1)
+        f1.addWidget(QLabel("Técnico que ingresa:"))
+        self.tecnico = QLineEdit(self.ajustes.get("tecnico", ""))
+        self.tecnico.setPlaceholderText("Su nombre")
+        self.tecnico.setMaximumWidth(220)
+        self.tecnico.editingFinished.connect(self._tecnico_cambiado)
+        f1.addWidget(self.tecnico)
+        self.cuerpo.addLayout(f1)
+
+        # --- fila 2: informes
+        f2 = QHBoxLayout()
+        f2.addWidget(QLabel("<b>Informes:</b>"))
+        self.boton("Agregar informes (Word o PDF)...", self.elegir_informes, f2,
+                   "También puede arrastrarlos a esta ventana")
+        self.boton("Quitar el informe", self.quitar_informe, f2)
+        self.ver_llenado = QCheckBox("Ver cómo se llena")
+        self.ver_llenado.setChecked(self.ajustes.get("ver_llenado", True))
+        f2.addWidget(self.ver_llenado)
+        f2.addStretch(1)
+        self.boton("✓ Marcar como revisado", self.marcar_revisado, f2,
+                   "Las celdas seleccionadas quedan en verde (puede seleccionar varias)")
+        self.btn_guardar = self.boton("Guardar en la matriz", self.guardar, f2)
+        self.btn_guardar.setStyleSheet("font-weight:bold; padding:4px 14px")
+        self.cuerpo.addLayout(f2)
+
+        leyenda = QLabel("<span style='background:#E2EFDA'>&nbsp;verde: tal cual del informe&nbsp;</span> "
+                         "<span style='background:#FFF2CC'>&nbsp;amarillo: revisar&nbsp;</span> "
+                         "<span style='background:#F8CBAD'>&nbsp;rojo: falta&nbsp;</span> "
+                         "<span style='background:#DDEBF7'>&nbsp;azul: corregido por usted&nbsp;</span>"
+                         " &nbsp; Haga clic en una celda para ver de dónde salió; doble clic para corregirla.")
+        self.cuerpo.addWidget(leyenda)
+
+        # --- izquierda: lista de informes + informe
+        izq = QWidget()
+        li = QVBoxLayout(izq)
+        li.setContentsMargins(0, 0, 0, 0)
+        self.lista = QListWidget()
+        self.lista.setMaximumHeight(80)
+        self.lista.currentRowChanged.connect(self.mostrar_informe)
+        li.addWidget(self.lista)
+        self.vista = QTextEdit()
+        self.vista.setReadOnly(True)
+        li.addWidget(self.vista, 1)
+
+        # --- derecha: tabla + detalle
+        der = QWidget()
+        ld = QVBoxLayout(der)
+        ld.setContentsMargins(0, 0, 0, 0)
+        self.tabla = QTableWidget(0, len(nucleo.COLUMNAS))
+        self.tabla.setHorizontalHeaderLabels([f"{c[0]}\n{c[2]}" for c in nucleo.COLUMNAS])
+        self.tabla.setWordWrap(True)
+        self.tabla.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        for i, c in enumerate(nucleo.COLUMNAS):
+            self.tabla.setColumnWidth(i, 40 if c[1] == "n" else 95 if c[1] in nucleo.FECHAS or c[1] == "estado"
+                                      else 180)
+        self.tabla.verticalHeader().setDefaultSectionSize(80)
+        self.tabla.currentCellChanged.connect(lambda r, c, *_: self.mostrar_celda(r, c))
+        self.tabla.itemChanged.connect(self.celda_editada)
+        ld.addWidget(self.tabla, 3)
+
+        det = QHBoxLayout()
+        self.lbl_celda = QLabel("")
+        self.lbl_celda.setWordWrap(True)
+        self.lbl_celda.setMinimumWidth(260)
+        self.lbl_celda.setMaximumWidth(320)
+        det.addWidget(self.lbl_celda)
+        self.editor = QPlainTextEdit()
+        self.editor.setMaximumHeight(110)
+        det.addWidget(self.editor, 1)
+        self.combo_estado = QComboBox()
+        self.combo_estado.addItems([""] + nucleo.ESTADOS)
+        self.combo_estado.setVisible(False)
+        det.addWidget(self.combo_estado)
+        botones = QVBoxLayout()
+        b = self.boton("Aplicar cambio", self.aplicar_editor)
+        botones.addWidget(b)
+        b2 = self.boton("✓ Está bien", self.marcar_revisado)
+        botones.addWidget(b2)
+        det.addLayout(botones)
+        ld.addLayout(det, 0)
+
+        sp = QSplitter(Qt.Orientation.Horizontal)
+        sp.addWidget(izq)
+        sp.addWidget(der)
+        sp.setSizes([480, 920])
+        self.cuerpo.addWidget(sp, 1)
+
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._paso_llenado)
+        ultima = self.ajustes.get("matriz")
+        if ultima and Path(ultima).exists():
+            self.usar_matriz(Path(ultima))
+
+    # ------------------------------------------------------------- ajustes
+    def guardar_estado(self) -> None:
+        self.ajustes.update({"tecnico": self.tecnico.text().strip(), "ver_llenado": self.ver_llenado.isChecked(),
+                             "matriz": str(self.ruta_matriz) if self.ruta_matriz else ""})
+        _ajustes_ruta().write_text(json.dumps(self.ajustes, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    def _tecnico_cambiado(self):
+        t = self.tecnico.text().strip()
+        for i, r in enumerate(self.resultados):
+            if i in self.guardados:
+                continue
+            for f in r.filas:
+                f["tecnico"] = nucleo.Celda(t, "ok" if t else "vacio", "", "")
+        self.pintar_tabla()
+        self.guardar_estado()
+
+    # ------------------------------------------------------------- matriz
+    def crear_matriz(self):
+        sugerido = rutas.carpeta_trabajo() / f"MATRIZ_MONITOREO_CUMPLIMIENTO_ORDENANZAS {dt.date.today():%Y-%m-%d}.xlsx"
+        ruta, _ = QFileDialog.getSaveFileName(self, "Crear matriz nueva", str(sugerido), "Excel (*.xlsx)")
+        if not ruta:
+            return
+        try:
+            self.usar_matriz(matriz.crear(ruta))
+        except PermissionError:
+            return self.error("No se pudo crear: ese archivo está abierto en Excel.")
+        self.aviso("Matriz creada. Ahora agregue los informes para llenarla.")
+
+    def elegir_matriz(self):
+        inicio = str(self.ruta_matriz.parent if self.ruta_matriz else rutas.carpeta_trabajo())
+        ruta, _ = QFileDialog.getOpenFileName(self, "Abrir matriz", inicio, "Excel (*.xlsx)")
+        if ruta:
+            self.usar_matriz(Path(ruta))
+
+    def usar_matriz(self, ruta: Path):
+        try:
+            i = matriz.info(ruta)
+        except Exception as e:  # noqa: BLE001
+            return self.error(f"No se pudo abrir la matriz:\n{e}")
+        self.ruta_matriz = ruta
+        self.lbl_matriz.setText(f"{ruta.name}  —  {i.usadas} filas usadas, {i.libres} libres"
+                                " (si se acaban, se agregan solas)")
+        self.guardar_estado()
+
+    def ver_excel(self):
+        if self.ruta_matriz:
+            self.abrir(self.ruta_matriz)
+
+    # ------------------------------------------------------------- informes
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        rutas_ = [u.toLocalFile() for u in e.mimeData().urls()]
+        rutas_ = [r for r in rutas_ if Path(r).suffix.lower() in (".docx", ".pdf", ".doc")]
+        if rutas_:
+            self.cargar(rutas_)
+
+    def elegir_informes(self):
+        rutas_, _ = QFileDialog.getOpenFileNames(self, "Elegir informes", str(rutas.documentos()), FILTRO)
+        if rutas_:
+            self.cargar(rutas_)
+
+    def cargar(self, rutas_: list[str]):
+        self.en_segundo_plano(nucleo.procesar, rutas_, self.tecnico.text().strip(), al_terminar=self._cargados)
+
+    def _cargados(self, resultados: list[nucleo.Resultado]):
+        primero = len(self.resultados)
+        for r in resultados:
+            self.resultados.append(r)
+            it = QListWidgetItem()
+            self.lista.addItem(it)
+        self._rotular_lista()
+        if resultados:
+            self.lista.setCurrentRow(primero)
+            self.mostrar_informe(primero, animar=self.ver_llenado.isChecked())
+
+    def _rotular_lista(self):
+        for i, r in enumerate(self.resultados):
+            it = self.lista.item(i)
+            c = r.contar()
+            if i in self.guardados:
+                txt, color = f"✓ guardado — {r.nombre}", vq.GRIS
+            elif r.avisos and not r.filas:
+                txt, color = f"✗ {r.nombre}: {r.avisos[0]}", vq.ROJO
+            else:
+                txt = (f"{r.nombre} — {len(r.filas)} filas · {c['revisar']} por revisar · {c['falta']} faltan")
+                color = vq.AMARILLO if (c["revisar"] or c["falta"]) else vq.VERDE
+            it.setText(txt)
+            it.setBackground(QBrush(color))
+
+    def quitar_informe(self):
+        i = self.lista.currentRow()
+        if i < 0:
+            return
+        self.timer.stop()
+        self.resultados.pop(i)
+        self.guardados = {g - (g > i) for g in self.guardados if g != i}
+        self.lista.takeItem(i)
+        self.actual = -1
+        self.mostrar_informe(self.lista.currentRow())
+
+    def mostrar_informe(self, i: int, animar: bool = False):
+        if i == self.actual and not animar:
+            return
+        self.timer.stop()
+        self.actual = i
+        if i < 0 or i >= len(self.resultados):
+            self.vista.clear()
+            self.tabla.setRowCount(0)
+            return
+        r = self.resultados[i]
+        self.vista.setHtml(informe_html(r.informe))
+        if animar and r.filas:
+            self._pintando = True
+            self.tabla.setRowCount(len(r.filas))
+            self.tabla.clearContents()
+            self._pintando = False
+            self.cola = [(fi, ci) for fi in range(len(r.filas)) for ci, c in enumerate(nucleo.COLUMNAS)
+                         if c[1] != "n" and (fi == 0 or not c[3])]
+            self.timer.start(45)
+        else:
+            self.pintar_tabla()
+
+    def _paso_llenado(self):
+        if not self.cola:
+            self.timer.stop()
+            self.pintar_tabla()
+            self.estado.setText("Listo: revise las celdas amarillas y rojas.")
+            return
+        fi, ci = self.cola.pop(0)
+        r = self.resultados[self.actual]
+        self._poner_item(fi, ci, r.filas[fi][nucleo.CLAVES[ci]])
+        self.tabla.setCurrentCell(fi, ci)
+        self.estado.setText(f"Llenando: fila {fi + 1}, {nucleo.COLUMNAS[ci][2]}")
+
+    def _poner_item(self, fi: int, ci: int, celda: nucleo.Celda):
+        self._pintando = True
+        it = self.tabla.item(fi, ci)
+        if it is None:
+            it = QTableWidgetItem()
+            self.tabla.setItem(fi, ci, it)
+        it.setText(celda.texto())
+        it.setBackground(QBrush(COLORES.get(celda.estado, COLORES["vacio"])))
+        it.setToolTip(celda.nota or EXPLICA.get(celda.estado, ""))
+        if ci == 0:
+            it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
+        self._pintando = False
+
+    def pintar_tabla(self):
+        if self.actual < 0 or self.actual >= len(self.resultados):
+            return
+        r = self.resultados[self.actual]
+        self._pintando = True
+        self.tabla.setRowCount(len(r.filas))
+        self._pintando = False
+        for fi, fila in enumerate(r.filas):
+            for ci, clave in enumerate(nucleo.CLAVES):
+                self._poner_item(fi, ci, fila[clave] if clave != "n" else nucleo.Celda(str(fi + 1)))
+        self._rotular_lista()
+
+    # ------------------------------------------------------------- revisar y corregir
+    def _celda(self, fi: int, ci: int) -> nucleo.Celda | None:
+        if self.actual < 0 or fi < 0 or ci <= 0:
+            return None
+        filas = self.resultados[self.actual].filas
+        return filas[fi][nucleo.CLAVES[ci]] if fi < len(filas) else None
+
+    def mostrar_celda(self, fi: int, ci: int):
+        c = self._celda(fi, ci)
+        if c is None:
+            return
+        col = nucleo.COLUMNAS[ci]
+        general = " (igual en todas las filas de este informe)" if col[3] else ""
+        self.lbl_celda.setText(f"<b>{col[0]} · {col[2]}</b>{general}<br>"
+                               f"<i>{html.escape(c.nota or EXPLICA.get(c.estado, ''))}</i>")
+        es_estado = col[1] == "estado"
+        self.combo_estado.setVisible(es_estado)
+        self.editor.setVisible(not es_estado)
+        if es_estado:
+            self.combo_estado.setCurrentText(c.texto())
+        else:
+            self.editor.setPlainText(c.texto())
+        self.resaltar(c.fuente or (c.texto() if c.estado in ("ok", "revisar") else ""))
+
+    def resaltar(self, fuente: str):
+        self.vista.setExtraSelections([])
+        primera = next((x.strip() for x in str(fuente).split("\n") if x.strip()), "")
+        if not primera:
+            return
+        doc = self.vista.document()
+        for largo in (60, 30, 15):
+            cur = doc.find(primera[:largo])
+            if not cur.isNull():
+                sel = QTextEdit.ExtraSelection()
+                fmt = QTextCharFormat()
+                fmt.setBackground(QColor("#FFD966"))
+                sel.format = fmt
+                # resaltar el texto completo si cabe en el mismo bloque
+                fin = doc.find(primera[-min(len(primera), 40):], cur.selectionStart(),
+                               QTextDocument.FindFlag(0)) if len(primera) > largo else cur
+                ini, fin_pos = cur.selectionStart(), (fin.selectionEnd() if not fin.isNull() else -1)
+                if fin_pos > ini:
+                    cur.setPosition(ini)
+                    cur.setPosition(fin_pos, QTextCursor.MoveMode.KeepAnchor)
+                sel.cursor = cur
+                self.vista.setExtraSelections([sel])
+                c2 = QTextCursor(cur)
+                c2.setPosition(cur.selectionStart())
+                self.vista.setTextCursor(c2)
+                self.vista.ensureCursorVisible()
+                sb = self.vista.verticalScrollBar()
+                sb.setValue(sb.value() + self.vista.cursorRect().top() - self.vista.viewport().height() // 3)
+                return
+
+    def _cambiar(self, fi: int, ci: int, texto: str):
+        clave = nucleo.CLAVES[ci]
+        texto = texto.strip()
+        valor: object = texto
+        nota = ""
+        estado_ = "corregido"
+        if clave in nucleo.FECHAS and texto:
+            f = nucleo.fecha_larga(texto)
+            if f is None:
+                estado_, nota = "revisar", "No se entiende la fecha: escriba dd/mm/aaaa"
+            else:
+                valor = f
+        if clave == "estado" and texto:
+            e, _ = nucleo.estado(texto)
+            if not e:
+                estado_, nota = "falta", "Elija Cumplida, Parcial, Pendiente o No aplica"
+            valor = e or texto
+        if not texto and clave in nucleo.OBLIGATORIAS:
+            estado_, nota = "falta", "Obligatorio"
+        r = self.resultados[self.actual]
+        destino = range(len(r.filas)) if clave in nucleo.GENERALES else [fi]
+        for k in destino:
+            vieja = r.filas[k][clave]
+            r.filas[k][clave] = nucleo.Celda(valor, estado_, nota, vieja.fuente)
+        self.pintar_tabla()
+
+    def celda_editada(self, it: QTableWidgetItem):
+        if self._pintando or self.actual < 0 or it.column() == 0:
+            return
+        c = self._celda(it.row(), it.column())
+        if c is not None and it.text() != c.texto():
+            fi, ci = it.row(), it.column()
+            QTimer.singleShot(0, lambda: (self._cambiar(fi, ci, it.text()), self.mostrar_celda(fi, ci)))
+
+    def aplicar_editor(self):
+        fi, ci = self.tabla.currentRow(), self.tabla.currentColumn()
+        if self._celda(fi, ci) is None:
+            return
+        texto = self.combo_estado.currentText() if nucleo.CLAVES[ci] == "estado" else self.editor.toPlainText()
+        self._cambiar(fi, ci, texto)
+        self.mostrar_celda(fi, ci)
+
+    def marcar_revisado(self):
+        if self.actual < 0:
+            return
+        r = self.resultados[self.actual]
+        celdas = {(i.row(), i.column()) for i in self.tabla.selectedItems()}
+        if not celdas and self.tabla.currentRow() >= 0:
+            celdas = {(self.tabla.currentRow(), self.tabla.currentColumn())}
+        for fi, ci in celdas:
+            clave = nucleo.CLAVES[ci]
+            if ci == 0:
+                continue
+            destino = range(len(r.filas)) if clave in nucleo.GENERALES else [fi]
+            for k in destino:
+                c = r.filas[k][clave]
+                if c.estado == "falta":
+                    continue           # lo que falta hay que escribirlo
+                if c.estado == "revisar":
+                    r.filas[k][clave] = nucleo.Celda(c.valor, "ok", "Revisado", c.fuente)
+        self.pintar_tabla()
+        quedan = r.contar()
+        self.estado.setText(f"Quedan {quedan['revisar']} por revisar y {quedan['falta']} que faltan en este informe.")
+
+    # ------------------------------------------------------------- guardar
+    def guardar(self):
+        if self.ruta_matriz is None:
+            return self.aviso("Primero cree o abra la matriz (arriba).")
+        pendientes = [i for i, r in enumerate(self.resultados) if i not in self.guardados and r.filas
+                      and not (r.avisos and r.informe.error)]
+        if not pendientes:
+            return self.aviso("No hay informes nuevos para guardar.")
+        rev = sum(self.resultados[i].contar()["revisar"] for i in pendientes)
+        fal = sum(self.resultados[i].contar()["falta"] for i in pendientes)
+        if (rev or fal) and not self.pregunta(
+                f"Quedan {rev} celdas amarillas y {fal} rojas sin revisar en {len(pendientes)} informe(s).\n"
+                "En el Excel quedarán pintadas así para revisarlas después.\n\n¿Guardar igual?"):
+            return
+        reemplazar: list[int] = []
+        a_guardar = []
+        for i in pendientes:
+            r = self.resultados[i]
+            viejas = matriz.filas_del_informe(self.ruta_matriz, matriz.clave_resultado(r.filas[0]))
+            if viejas:
+                if self.pregunta(f"«{r.nombre}» ya está en la matriz (filas {viejas[0]} a {viejas[-1]}).\n\n"
+                                 "Sí = reemplazar esas filas con lo revisado ahora.\nNo = no guardar este informe."):
+                    reemplazar += viejas
+                else:
+                    continue
+            a_guardar.append(i)
+        if not a_guardar:
+            return
+        try:
+            escritas, copia = matriz.escribir(self.ruta_matriz, [self.resultados[i].filas for i in a_guardar],
+                                              reemplazar)
+        except PermissionError as e:
+            return self.error(str(e))
+        self.guardados.update(a_guardar)
+        self.usar_matriz(self.ruta_matriz)
+        self._rotular_lista()
+        if self.pregunta(f"Listo: {len(escritas)} filas guardadas (filas {min(escritas)} a {max(escritas)}).\n"
+                         f"Copia de la matriz anterior en:\n{copia}\n\n¿Abrir la matriz en Excel?"):
+            self.ver_excel()
+
+
+def diagnostico(silencioso: bool) -> int:
+    """Se prueba con informes FICTICIOS (nunca datos reales)."""
+    from . import ejemplo
+    dg = Diagnostico(f"{NOMBRE} {VERSION}")
+    tmp = Path(tempfile.mkdtemp(prefix="diag_"))
+    w = dg.prueba("Crear informe Word de prueba", lambda: ejemplo.crear_docx(tmp / "prueba.docx"))
+    p = dg.prueba("Crear informe PDF de prueba", lambda: ejemplo.crear_pdf(tmp / "IMI-DGA-2026-0001-M.pdf"))
+    rw = dg.prueba("Leer el Word", lambda: nucleo.extraer(lector.armar(w)))
+    rp = dg.prueba("Leer el PDF", lambda: nucleo.extraer(lector.armar(p)))
+    dg.prueba("Obligaciones del Word (3)", lambda: rw is not None and len(rw.filas) == 3)
+    dg.prueba("Obligaciones del PDF (3)", lambda: rp is not None and len(rp.filas) == 3)
+    m = dg.prueba("Crear matriz", lambda: matriz.crear(tmp / "matriz.xlsx"))
+    dg.prueba("Guardar en la matriz", lambda: matriz.escribir(m, [rw.filas, rp.filas])[0] == list(range(10, 16)))
+    dg.prueba("Carpeta de trabajo", lambda: str(rutas.carpeta_trabajo()))
+    dg.prueba("Fecha de caducidad", lambda: ULTIMO_DIA)
+    return dg.terminar(silencioso)
+
+
+def main() -> int:
+    return vq.arrancar(Ventana, diagnostico=diagnostico, nombre=NOMBRE,
+                       caducidad=Caducidad(NOMBRE, ULTIMO_DIA))

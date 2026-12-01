@@ -85,3 +85,10 @@ __pycache__/
 /biblioteca/**/build*/
 /biblioteca/**/dist*/
 /biblioteca/**/logs/
+
+# Programa aparte "Matriz de ordenanzas": solo el codigo y la plantilla vacia (nunca informes reales)
+!/matriz_ordenanzas/
+!/matriz_ordenanzas/plantilla/*.xlsx
+/matriz_ordenanzas/logs/
+/matriz_ordenanzas/build*/
+/matriz_ordenanzas/dist*/
