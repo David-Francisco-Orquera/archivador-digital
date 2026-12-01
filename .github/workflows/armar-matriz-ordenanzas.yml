@@ -47,7 +47,7 @@ jobs:
       - name: Pruebas
         shell: pwsh
         run: |
-          python -X faulthandler -m pytest biblioteca/pruebas "$env:CARPETA/pruebas" -q -p no:cacheprovider
+          python -X faulthandler -m pytest biblioteca/pruebas "$env:CARPETA/pruebas" -v -p no:cacheprovider -o faulthandler_timeout=180
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Armar paquete
