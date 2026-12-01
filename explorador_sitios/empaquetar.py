@@ -1,0 +1,47 @@
+"""Arma la carpeta portable (sin consola, con actualizador).  Uso: python <carpeta>/empaquetar.py"""
+import sys
+from pathlib import Path
+
+AQUI = Path(__file__).resolve().parent
+sys.path.insert(0, str(AQUI))
+for arriba in (AQUI.parent, AQUI.parent.parent):
+    if (arriba / "biblioteca" / "piezas").is_dir():
+        sys.path.insert(0, str(arriba / "biblioteca"))
+        break
+
+from app import EXE, NOMBRE, VERSION  # noqa: E402
+from piezas.empaquetar import Paquete, armar  # noqa: E402
+
+# Repo PRIVADO solo de descargas; el programa lleva una llave de solo lectura (secreto DESCARGAS_LECTURA,
+# la pone GitHub al armar). Cambiar ETIQUETA por programa.
+DESCARGAS = "David-Francisco-Orquera/descargas"
+ETIQUETA = "explorador-sitios"
+
+LEEME = f"""{NOMBRE.upper()} {VERSION} (portable)
+
+USO
+1. Doble clic en {EXE}.exe (no instala nada).
+2. Pestaña 1: escriba la dirección del sitio. Si pide clave, marque "Inicio de sesión" y ponga la
+   dirección de la página donde se escribe la clave, su usuario y su clave.
+3. "Explorar desde cero". Puede "Detener" y otro día "Continuar donde quedó".
+4. Todo queda en Documentos\\{NOMBRE}\\<sitio>:
+   - paginas\\ y documentos\\ (copias guardadas)
+   - MAPA_DEL_SITIO.xlsx (todo lo encontrado; en amarillo lo que no se pudo bajar)
+   - PARA_CLAUDE_mapa.md (resumen corto del sitio para pasarle a Claude)
+5. Pestaña 2: busque palabras en todo lo guardado (sin importar tildes).
+
+SEGURIDAD
+- Solo LEE el sitio. Nunca abre enlaces de Cerrar sesión, Eliminar, Borrar o Editar.
+- Lo que su cuenta no puede ver se anota y se sigue: no fuerza nada.
+- La clave se guarda solo en esta PC, cifrada con su cuenta de Windows.
+- Los sitios armados con JavaScript (botones sin dirección) se ven incompletos: quedan anotados.
+
+ACTUALIZAR
+Doble clic en actualizar.bat (o menú Ayuda > Buscar actualización). Baja la versión nueva, cierra
+el programa, cambia los archivos y lo vuelve a abrir. Sus datos (Documentos\\{NOMBRE}) no se tocan.
+"""
+
+if __name__ == "__main__":
+    armar(Paquete(nombre=EXE, script=AQUI / "ExploradorSitios.pyw", carpeta=AQUI, version=VERSION, titulo=NOMBRE,
+                  leeme=LEEME, con_tesseract=False, usa_office=False,
+                  actualizacion={"repo": DESCARGAS, "etiqueta": ETIQUETA}))

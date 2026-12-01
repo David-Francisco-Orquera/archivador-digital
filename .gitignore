@@ -85,3 +85,9 @@ __pycache__/
 /biblioteca/**/build*/
 /biblioteca/**/dist*/
 /biblioteca/**/logs/
+
+# Programa aparte "Explorador de sitios": solo el codigo (nunca paginas ni documentos bajados)
+!/explorador_sitios/
+/explorador_sitios/build*/
+/explorador_sitios/dist*/
+/explorador_sitios/logs/
