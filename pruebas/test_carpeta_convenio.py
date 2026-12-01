@@ -116,9 +116,39 @@ def test_pantalla(tmp_path, monkeypatch):
     assert p.t_conv.rowCount() == 2 and p.general.name == "RESUMEN_CONVENIOS.xlsx"
     p.t_conv.selectRow(0)
     assert p._actual().carpeta == c and p.t_prop.rowCount() >= 3
+    # el boton de cruzar queda activo aunque el hilo aun no haya terminado de cerrarse
+    p.hilo = type("H", (), {"isRunning": lambda self: True})()
+    p._llenarConvenios(0)
+    assert p.b_nuevos.isEnabled()
+    p.hilo = None
     filas = {p.t_prop.item(i, 1).text(): i for i in range(p.t_prop.rowCount())}
     i_cont = filas[os.path.join("DOCUMENTACION", "convenio escaneado.pdf")]
     assert p.t_prop.item(i_cont, 0).checkState() == Qt.Unchecked      # «mismo contenido»: lo marca el usuario
+    # marcar en grupo: desmarcar todo, marcar solo la cuarentena, y por filas seleccionadas
+    marcadas = lambda: [i for i in range(p.t_prop.rowCount())  # noqa: E731
+                        if p.t_prop.item(i, 0).checkState() == Qt.Checked]
+    antes = marcadas()
+    p.c_grupo.setCurrentText("Todo")
+    p._marcarGrupo(False)
+    assert marcadas() == [] and p.lbl_marcadas.text().startswith("0 de")
+    p.c_grupo.setCurrentText("Cuarentena (todos los repetidos)")
+    p._marcarGrupo(True)
+    acc = p._actual().propuesta
+    assert i_cont in marcadas() and all(acc[i].tipo == "Cuarentena" for i in marcadas())
+    p.c_grupo.setCurrentText("Cuarentena: solo «mismo contenido»")
+    p._marcarGrupo(False)
+    assert i_cont not in marcadas()
+    p.c_grupo.setCurrentText("Todo")
+    p._marcarGrupo(False)
+    p.t_prop.selectRow(antes[0])
+    p.c_grupo.setCurrentText(gc.GRUPO_SELECCION)
+    p._marcarGrupo(True)
+    assert marcadas() == [antes[0]]
+    p.c_grupo.setCurrentText("Todo")
+    p._marcarGrupo(False)
+    for i in antes:
+        p.t_prop.item(i, 0).setCheckState(Qt.Checked)
+    assert marcadas() == antes
     p._aplicar()
     assert "a cuarentena" in p.lbl.text() and p.b_borrar.isEnabled() and p.b_deshacer.isEnabled()
     assert (c / "01_HABILITANTES").glob("*Oficio*")
@@ -132,6 +162,9 @@ def test_pantalla(tmp_path, monkeypatch):
     llega = tmp_path / "llega"
     _pdf(llega / "exp.pdf", [COMPROBANTE_TXT, CERTIFICACION])
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: str(llega))
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: 0)
+    monkeypatch.setattr(QMessageBox, "clickedButton",
+                        lambda self: next(b for b in self.buttons() if b.text() == "Una carpeta…"))
     p.t_conv.selectRow(0)
     trabajos = []
     monkeypatch.setattr(p, "_lanzar", trabajos.append)

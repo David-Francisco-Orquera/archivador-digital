@@ -12,7 +12,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox,
+    QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox,
     QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -25,6 +25,26 @@ PREFS = "carpetas_convenio.json"
 RESUMEN_GENERAL = "RESUMEN_CONVENIOS.xlsx"
 COLOR = {cc.YA_ESTA: "#2E7D32", cc.CUARENTENA_ACCION: "#C62828", cc.SEPARAR: "#1565C0",
          cc.COPIAR: "#1565C0", cc.MOVER: "#6A1B9A"}
+
+
+GRUPO_SELECCION = "Las filas seleccionadas"
+GRUPOS = ["Todo", "Cuarentena (todos los repetidos)", "Cuarentena: solo archivos idénticos",
+          "Cuarentena: solo «mismo contenido»", "Separar", "Mover", "Copiar", GRUPO_SELECCION]
+
+
+def enGrupo(a, grupo: str) -> bool:
+    """Si la accion de la propuesta entra en el grupo elegido en «Marcar en grupo»."""
+    if grupo == "Todo":
+        return True
+    if grupo.startswith("Cuarentena"):
+        if a.tipo != cc.CUARENTENA_ACCION:
+            return False
+        if "idénticos" in grupo:
+            return "idéntico" in a.motivo
+        if "mismo contenido" in grupo:
+            return "idéntico" not in a.motivo
+        return True
+    return a.tipo == grupo
 
 
 def _boton(texto: str, principal: bool = False) -> QPushButton:
@@ -159,6 +179,23 @@ class PantallaCarpetas(QWidget):
         fila_n.addWidget(self.b_nuevos)
         v.addLayout(fila_n)
 
+        fila_g = QHBoxLayout()
+        fila_g.addWidget(QLabel("Marcar en grupo:"))
+        self.c_grupo = QComboBox()
+        self.c_grupo.addItems(GRUPOS)
+        self.c_grupo.setToolTip("Elija un grupo y pulse Marcar o Desmarcar. «Las filas seleccionadas»: "
+                                "seleccione varias filas con Shift o Ctrl y clic.")
+        fila_g.addWidget(self.c_grupo)
+        self.b_marcar = QPushButton("Marcar")
+        self.b_desmarcar = QPushButton("Desmarcar")
+        self.b_marcar.clicked.connect(lambda: self._marcarGrupo(True))
+        self.b_desmarcar.clicked.connect(lambda: self._marcarGrupo(False))
+        fila_g.addWidget(self.b_marcar)
+        fila_g.addWidget(self.b_desmarcar)
+        self.lbl_marcadas = QLabel("")
+        fila_g.addWidget(self.lbl_marcadas, 1)
+        v.addLayout(fila_g)
+
         self.t_prop = QTableWidget(0, 4)
         self.t_prop.setHorizontalHeaderLabels(["Qué hacer", "Archivo", "A dónde", "Por qué"])
         h = self.t_prop.horizontalHeader()
@@ -166,6 +203,9 @@ class PantallaCarpetas(QWidget):
         for i in (1, 2, 3):
             h.setSectionResizeMode(i, QHeaderView.Stretch)
         self.t_prop.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.t_prop.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.t_prop.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.t_prop.itemChanged.connect(lambda it: it.column() == 0 and self._contarMarcadas())
         self.t_prop.verticalHeader().setVisible(False)
         v.addWidget(self.t_prop, 1)
 
@@ -216,20 +256,45 @@ class PantallaCarpetas(QWidget):
         if not raiz or not Path(raiz).is_dir():
             QMessageBox.information(self, "Falta la carpeta", "Elija la carpeta de un convenio o la carpeta CONVENIOS.")
             return
-        guardar_json(PREFS, {"carpeta": raiz})
+        prefs = leer_json(PREFS)
+        prefs["carpeta"] = raiz
+        guardar_json(PREFS, prefs)
         self._lanzar(_Trabajo(raiz))
 
     def _cruzarNuevos(self):
         inv = self._actual()
         if not inv:
+            QMessageBox.information(self, "Falta el convenio", "Primero pulse Revisar y elija el convenio en la "
+                                    "tabla de arriba; después «Cruzar documentos nuevos…».")
             return
-        r = QFileDialog.getExistingDirectory(
-            self, f"Carpeta con los documentos nuevos para {inv.convenio} (Cancelar = elegir PDF sueltos)",
-            str(inv.carpeta.parent))
-        rutas = [r] if r else QFileDialog.getOpenFileNames(self, "PDF nuevos", str(inv.carpeta.parent),
-                                                            "PDF (*.pdf)")[0]
+        caja = QMessageBox(self)
+        caja.setWindowTitle("Cruzar documentos nuevos")
+        caja.setText(f"¿Dónde están los documentos nuevos para {inv.convenio}?\n\n"
+                     "Por ejemplo la carpeta de salida del Archivador (pantalla 1) o la de un expediente que "
+                     "le mandaron. Se compara con lo que ya tiene el convenio: le dice qué ya tenía y propone "
+                     "dónde guardar lo que falta. No se mueve nada hasta que pulse «Aplicar lo marcado».")
+        b_carpeta = caja.addButton("Una carpeta…", QMessageBox.AcceptRole)
+        b_pdfs = caja.addButton("Algunos PDF…", QMessageBox.AcceptRole)
+        caja.addButton("Cancelar", QMessageBox.RejectRole)
+        caja.exec()
+        inicio = leer_json(PREFS).get("nuevos") or str(inv.carpeta.parent)
+        if caja.clickedButton() is b_carpeta:
+            r = QFileDialog.getExistingDirectory(self, f"Carpeta con los documentos nuevos para {inv.convenio}",
+                                                 inicio)
+            rutas = [r] if r else []
+        elif caja.clickedButton() is b_pdfs:
+            rutas = QFileDialog.getOpenFileNames(self, f"PDF nuevos para {inv.convenio}", inicio, "PDF (*.pdf)")[0]
+        else:
+            return
         if not rutas:
             return
+        if Path(rutas[0]).resolve() == inv.carpeta.resolve() or inv.carpeta.resolve() in Path(rutas[0]).resolve().parents:
+            QMessageBox.information(self, "Esa carpeta ya es del convenio",
+                                    "Elija una carpeta que esté FUERA de la del convenio (lo nuevo que llegó).")
+            return
+        prefs = leer_json(PREFS)
+        prefs["nuevos"] = str(Path(rutas[0]) if Path(rutas[0]).is_dir() else Path(rutas[0]).parent)
+        guardar_json(PREFS, prefs)
         self._lanzar(_Trabajo(str(inv.carpeta), nuevos=rutas, financiero=self.c_financiero.isChecked()))
 
     def _lanzar(self, trabajo: _Trabajo):
@@ -326,6 +391,7 @@ class PantallaCarpetas(QWidget):
 
     def _mostrarPropuesta(self):
         inv = self._actual()
+        self.t_prop.blockSignals(True)
         self.t_prop.setRowCount(0)
         acciones = getattr(inv, "propuesta", []) if inv else []
         for a in acciones:
@@ -341,17 +407,49 @@ class PantallaCarpetas(QWidget):
                         it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
                         it.setCheckState(Qt.Checked if a.marcada else Qt.Unchecked)
                 self.t_prop.setItem(i, col, it)
+        self.t_prop.blockSignals(False)
         self.lbl_prop.setText(f"Propuesta para {inv.convenio}: {len(acciones)} cosas. Lo marcado se hace al "
                               "pulsar «Aplicar lo marcado»; «mismo contenido» viene sin marcar: revíselo."
                               if inv else "Propuesta para el convenio elegido:")
         hay_cuar = bool(inv and cc.sesionesCuarentena(inv.carpeta))
         self.b_excel.setEnabled(bool(inv and inv.excel))
         self.b_abrir.setEnabled(bool(inv))
-        self.b_nuevos.setEnabled(bool(inv) and not self.ocupado())
+        # al terminar, el hilo sigue vivo un instante: se mira el boton Revisar, no el hilo
+        self.b_nuevos.setEnabled(bool(inv) and self.b_revisar.isEnabled())
+        for b in (self.b_marcar, self.b_desmarcar):
+            b.setEnabled(any(a.tipo != cc.YA_ESTA for a in acciones))
+        self._contarMarcadas()
         self.b_aplicar.setEnabled(any(a.tipo != cc.YA_ESTA for a in acciones))
         self.b_deshacer.setEnabled(bool(inv and cc.hayOrdenParaDeshacer(inv.carpeta)))
         self.b_devolver.setEnabled(hay_cuar)
         self.b_borrar.setEnabled(hay_cuar)
+
+    def _filasDelGrupo(self, grupo: str) -> list[int]:
+        acciones = getattr(self._actual(), "propuesta", [])
+        if grupo == GRUPO_SELECCION:
+            filas = sorted({x.row() for x in self.t_prop.selectionModel().selectedRows()})
+        else:
+            filas = [i for i, a in enumerate(acciones) if enGrupo(a, grupo)]
+        return [i for i in filas if i < len(acciones) and acciones[i].tipo != cc.YA_ESTA]
+
+    def _marcarGrupo(self, marcar: bool):
+        filas = self._filasDelGrupo(self.c_grupo.currentText())
+        self.t_prop.blockSignals(True)
+        for i in filas:
+            it = self.t_prop.item(i, 0)
+            if it is not None and it.flags() & Qt.ItemIsUserCheckable:
+                it.setCheckState(Qt.Checked if marcar else Qt.Unchecked)
+        self.t_prop.blockSignals(False)
+        self._contarMarcadas()
+
+    def _contarMarcadas(self):
+        n = total = 0
+        for i in range(self.t_prop.rowCount()):
+            it = self.t_prop.item(i, 0)
+            if it is not None and it.flags() & Qt.ItemIsUserCheckable:
+                total += 1
+                n += it.checkState() == Qt.Checked
+        self.lbl_marcadas.setText(f"{n} de {total} marcadas" if total else "")
 
     # ------------------------------------------------------------------ aplicar / deshacer
     def _aplicar(self):
