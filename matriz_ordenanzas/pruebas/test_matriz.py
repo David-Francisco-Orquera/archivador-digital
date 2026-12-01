@@ -334,3 +334,37 @@ def test_toda_la_matriz_dice_de_que_informe_viene_cada_fila(tmp_path, monkeypatc
     assert w.vista.extraSelections()                  # resaltado en el informe
     w.close()
     app.processEvents()
+
+
+def test_repetidos_al_cargar(tmp_path, monkeypatch):
+    import shutil
+    from app import ejemplo, matriz, nucleo
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from app import ventana
+    app = QApplication.instance() or QApplication([])
+    a = ejemplo.crear_docx(tmp_path / "a.docx")
+    shutil.copy(a, tmp_path / "a (copia).docx")
+    m = matriz.crear(tmp_path / "m.xlsx")
+    w = ventana.Ventana()
+    w.usar_matriz(m)
+    w.ver_llenado.setChecked(False)
+    # el mismo informe dos veces (copia del archivo y el PDF con los mismos datos)
+    w._cargados(nucleo.procesar(None, [str(a), str(tmp_path / "a (copia).docx"),
+                                       str(ejemplo.crear_pdf(tmp_path / "a.pdf"))]))
+    assert "repetido" in w.lista.item(1).text() and "repetido" in w.lista.item(2).text()
+    assert w.pendientes() == [0]
+    monkeypatch.setattr(w, "pregunta", lambda texto, *a, **k: "Guardar igual" in texto)
+    w.guardar()
+    assert matriz.info(m).usadas == 3
+    # otra vez el mismo informe, otro día: avisa al cargar que YA ESTÁ en la matriz
+    w._cargados(nucleo.procesar(None, [str(ejemplo.crear_docx(tmp_path / "b.docx"))]))
+    assert "YA ESTÁ en la matriz (filas 10 a 12)" in w.lista.item(3).text()
+    preguntas = []
+    monkeypatch.setattr(w, "pregunta", lambda texto, *a, **k: preguntas.append(texto) or "Guardar igual" in texto
+                        or "reemplazar" in texto)
+    w.guardar()
+    assert any("ya está en la matriz" in p for p in preguntas)
+    assert matriz.info(m).usadas == 3                        # reemplazó, no duplicó
+    w.close()
+    app.processEvents()

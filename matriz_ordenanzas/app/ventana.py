@@ -285,6 +285,11 @@ class Ventana(vq.VentanaBase):
         self.lbl_matriz.setText(f"{ruta.name}  —  {i.usadas} filas usadas, {i.libres} libres"
                                 " (si se acaban, se agregan solas)")
         self.guardar_estado()
+        if getattr(self, "resultados", None):
+            avisos = self._marcar_ya_en_matriz()
+            self._rotular_lista()
+            if avisos:
+                self.estado.setText(" · ".join(avisos)[:300])
 
     def ver_excel(self):
         if self.ruta_matriz:
@@ -312,10 +317,21 @@ class Ventana(vq.VentanaBase):
     def _cargados(self, resultados: list[nucleo.Resultado]):
         primero = len(self.resultados)
         for r in resultados:
+            for j, otro in enumerate(self.resultados):
+                if j in self.guardados:
+                    continue          # ya guardado: eso lo avisa «ya está en la matriz»
+                if otro.filas and r.filas and not otro.repetido_de and revision.mismo_informe(r, otro):
+                    r.repetido_de = otro.nombre
+                    r.filas = []
+                    break
             self.resultados.append(r)
             it = QListWidgetItem()
             self.lista.addItem(it)
-        avisos = nucleo.asignar_anexos([r for i, r in enumerate(self.resultados) if i not in self.guardados])
+        avisos = nucleo.asignar_anexos([r for i, r in enumerate(self.resultados)
+                                        if i not in self.guardados and not r.repetido_de])
+        avisos += [f"«{r.nombre}» está repetido (ya cargado como «{r.repetido_de}»): no se agrega dos veces."
+                   for r in resultados if r.repetido_de]
+        avisos += self._marcar_ya_en_matriz()
         if avisos:
             self.estado.setText(" · ".join(avisos)[:300])
         self._rotular_lista()
@@ -334,6 +350,12 @@ class Ventana(vq.VentanaBase):
             c = r.contar()
             if i in self.guardados:
                 txt, color = f"✓ guardado — {r.nombre}", vq.GRIS
+            elif r.repetido_de:
+                txt, color = f"↺ {r.nombre}: repetido, ya está cargado como «{r.repetido_de}» (no se agrega)", vq.GRIS
+            elif r.ya_en_matriz:
+                txt = (f"⚠ {r.nombre}: YA ESTÁ en la matriz (filas {r.ya_en_matriz[0]} a {r.ya_en_matriz[-1]}) — "
+                       "al guardar se pregunta si reemplazar")
+                color = QColor("#F4B183")
             elif r.anexo_de:
                 txt, color = f"📎 {r.nombre}: anexo de «{r.anexo_de}» (va en su columna Anexos)", vq.GRIS
             elif r.avisos and not r.filas:
@@ -536,6 +558,24 @@ class Ventana(vq.VentanaBase):
         self.estado.setText(f"Quedan {quedan['revisar']} por revisar y {quedan['falta']} que faltan en este informe.")
 
     # ------------------------------------------------------------- vista de toda la matriz
+    def _marcar_ya_en_matriz(self) -> list[str]:
+        """Avisa al cargar (no recién al guardar) si un informe ya está en la matriz abierta."""
+        if self.ruta_matriz is None:
+            return []
+        try:
+            filas = matriz.leer_filas(self.ruta_matriz)
+        except Exception:  # noqa: BLE001
+            return []
+        avisos = []
+        for i, r in enumerate(self.resultados):
+            if i in self.guardados or not r.filas:
+                continue
+            antes = r.ya_en_matriz
+            r.ya_en_matriz = revision.ya_estan(filas, r)
+            if r.ya_en_matriz and r.ya_en_matriz != antes:
+                avisos.append(f"«{r.nombre}» ya está en la matriz (filas {r.ya_en_matriz[0]} a {r.ya_en_matriz[-1]}).")
+        return avisos
+
     def pendientes(self) -> list[int]:
         return [i for i, r in enumerate(self.resultados) if i not in self.guardados and r.filas
                 and not (r.avisos and r.informe.error)]
@@ -706,7 +746,8 @@ class Ventana(vq.VentanaBase):
         a_guardar = []
         for i in pendientes:
             r = self.resultados[i]
-            viejas = matriz.filas_del_informe(self.ruta_matriz, matriz.clave_resultado(r.filas[0]))
+            viejas = sorted(set(matriz.filas_del_informe(self.ruta_matriz, matriz.clave_resultado(r.filas[0])))
+                            | set(revision.ya_estan(matriz.leer_filas(self.ruta_matriz), r)))
             if viejas:
                 if self.pregunta(f"«{r.nombre}» ya está en la matriz (filas {viejas[0]} a {viejas[-1]}).\n\n"
                                  "Sí = reemplazar esas filas con lo revisado ahora.\nNo = no guardar este informe."):

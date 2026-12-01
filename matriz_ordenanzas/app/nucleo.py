@@ -77,6 +77,8 @@ class Resultado:
     filas: list[dict[str, Celda]] = field(default_factory=list)
     avisos: list[str] = field(default_factory=list)
     anexo_de: str = ""            # si no es un informe: nombre del informe del que es anexo
+    repetido_de: str = ""         # el mismo informe ya estaba cargado en la lista
+    ya_en_matriz: list[int] = field(default_factory=list)   # filas de la matriz que ya tienen este informe
 
     @property
     def nombre(self) -> str:

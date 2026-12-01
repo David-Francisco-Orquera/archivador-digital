@@ -265,3 +265,29 @@ def comparar(filas: list[tuple[int, list]], resultados, origen: dict | None = No
         resumen.append(f"«{res.nombre}» ({filas_txt}): " + ("coincide con la matriz ✓" if not diferencias
                                                            else f"{diferencias} diferencias marcadas"))
     return {r: dict(v) for r, v in h.items()}, resumen
+
+
+def ya_estan(filas: list[tuple[int, list]], res) -> list[int]:
+    """Filas de la matriz que ya tienen este informe (por memorando, o dirección + ordenanza + período,
+    aunque estén escritas un poco distinto)."""
+    if not res.filas:
+        return []
+    origen: dict = {}
+    comparar(filas, [res], origen)
+    return sorted(origen)
+
+
+def mismo_informe(a, b) -> bool:
+    """Dos informes cargados que son el mismo (mismo archivo o mismos datos generales y artículos)."""
+    try:
+        if a.informe.ruta.read_bytes() == b.informe.ruta.read_bytes():
+            return True
+    except OSError:
+        pass
+    if not a.filas or not b.filas:
+        return False
+    ga, gb = a.filas[0], b.filas[0]
+    claves = ("direccion", "ordenanza", "desde", "hasta")
+    if all(_norm(ga[k].valor) == _norm(gb[k].valor) for k in claves) and _norm(ga["ordenanza"].valor):
+        return sorted(_art(f["articulo"].valor) for f in a.filas) == sorted(_art(f["articulo"].valor) for f in b.filas)
+    return False
