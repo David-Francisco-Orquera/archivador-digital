@@ -12,6 +12,9 @@ antivirus o las politicas de los equipos institucionales.
 """
 from __future__ import annotations
 
+import datetime
+import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -126,6 +129,12 @@ BARRAS DE AVANCE (pantallas 8 y 9)
   de el se guarda, asi la proxima vez avanza mas rapido.
 
 ACTUALIZAR A UNA VERSION NUEVA SIN PERDER LO APRENDIDO
+Doble clic en "actualizar.bat" (en esta misma carpeta): baja la version nueva, cierra el
+Archivador, cambia los archivos y lo vuelve a abrir. Si algo falla, todo queda como estaba.
+Conserva datos\\, salida\\, logs\\, su configuracion (config\\config.json) y lo aprendido
+(config\\reglas\\tipos_aprendidos.json). Necesita internet.
+
+A mano (sin internet o si el actualizador no funciona):
 1. Cierre Archivador.exe.
 2. Copie la carpeta "Archivador" nueva ENCIMA de la que ya tiene y elija
    "Reemplazar los archivos en el destino".
@@ -137,6 +146,25 @@ ACTUALIZAR A UNA VERSION NUEVA SIN PERDER LO APRENDIDO
 
 # datos que aprende cada equipo: nunca se copian al paquete (pisarian los del usuario)
 NO_COPIAR = {"tipos_aprendidos.json"}
+
+
+def agregarActualizador(app: Path) -> None:
+    """actualizar.bat + actualizar.ps1 (doble clic) y actualizacion.json: baja la version nueva del
+    repositorio PRIVADO de descargas con la llave de SOLO LECTURA (secreto DESCARGAS_LECTURA, la
+    pone GitHub Actions al armar; armado en la PC sin llave: el actualizador avisa que no puede)."""
+    for nombre in ("actualizar.bat", "actualizar.ps1"):
+        shutil.copy2(RAIZ / "actualizador" / nombre, app / nombre)
+    version = os.environ.get("VERSION_ARCHIVADOR") or datetime.datetime.now().strftime("%Y.%m.%d.%H%M")
+    (app / "version.txt").write_text(version, encoding="utf-8")
+    cfg = {"programa": "Archivador", "exe": "Archivador.exe",
+           "repo": "David-Francisco-Orquera/descargas", "etiqueta": "archivador", "archivo": "Archivador.zip",
+           "token": os.environ.get("DESCARGAS_LECTURA", ""),
+           # carpetas del usuario que nunca se tocan (el paquete trae salida/ vacia)
+           "conservar": ["salida", "respaldos"],
+           # dentro de config/: su configuracion se queda y se devuelve lo que la version nueva no trae
+           "mantener": ["config\\config.json"],
+           "devolver_en": ["config"]}
+    (app / "actualizacion.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
 def main() -> int:
@@ -195,6 +223,7 @@ def main() -> int:
     for vacia in ("salida", "logs", "datos"):
         (APP / vacia).mkdir(exist_ok=True)
     (APP / "LEEME.txt").write_text(LEEME, encoding="utf-8-sig")
+    agregarActualizador(APP)
     (APP / "Diagnostico.bat").write_text(
         '@echo off\r\ncd /d "%~dp0"\r\nstart "" Archivador.exe --diagnostico\r\n', encoding="ascii")
 

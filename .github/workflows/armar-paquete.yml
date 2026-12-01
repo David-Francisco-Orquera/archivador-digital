@@ -77,6 +77,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Armar paquete
+        env:
+          # llave de SOLO LECTURA del repo de descargas: va dentro del programa para actualizar.bat
+          DESCARGAS_LECTURA: ${{ secrets.DESCARGAS_LECTURA }}
         run: python empaquetar.py
 
       - name: Comprimir
@@ -86,14 +89,25 @@ jobs:
           7z a -tzip -mx=5 ..\Archivador.zip Archivador | Out-Null
           Set-Location ..
           "{0:N0} MB" -f ((Get-Item Archivador.zip).Length / 1MB)
+          Copy-Item dist_usb\Archivador\version.txt version.txt
 
       - name: Publicar en Releases
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          DESCARGAS_TOKEN: ${{ secrets.DESCARGAS_TOKEN }}
+          DESCARGAS_REPO: David-Francisco-Orquera/descargas
         run: |
           $fecha = (Get-Date).ToUniversalTime().AddHours(-5).ToString("yyyy-MM-dd HH:mm")
           $commit = "${{ github.sha }}".Substring(0, 7)
-          $notas = "Armado automatico del $fecha (hora de Ecuador), cambio $commit.`n`nDescargue Archivador.zip, descomprimalo y copie la carpeta Archivador encima de la que tiene en la USB (Reemplazar). Sus datos aprendidos y la carpeta salida se conservan."
+          $notas = "Armado automatico del $fecha (hora de Ecuador), cambio $commit.`n`nSi ya tiene el Archivador con actualizar.bat: doble clic en actualizar.bat. Si no: descargue Archivador.zip, descomprimalo y copie la carpeta Archivador encima de la que tiene (Reemplazar). Sus datos aprendidos y la carpeta salida se conservan."
           gh release delete ultima-version --yes --cleanup-tag 2>$null
           gh release create ultima-version Archivador.zip --title "Archivador - $fecha" --notes $notas --latest
+          # repo PRIVADO de descargas: de ahi baja actualizar.bat (el titulo = version, lo lee el programa)
+          if ($env:DESCARGAS_TOKEN) {
+            $v = Get-Content version.txt
+            $env:GH_TOKEN = $env:DESCARGAS_TOKEN
+            gh release delete archivador --repo $env:DESCARGAS_REPO --yes --cleanup-tag 2>$null
+            gh release create archivador Archivador.zip --repo $env:DESCARGAS_REPO --title "$v" --notes $notas --latest=false
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else { Write-Output "Sin DESCARGAS_TOKEN: solo se publico en este repo (actualizar.bat no tendra de donde bajar)." }
