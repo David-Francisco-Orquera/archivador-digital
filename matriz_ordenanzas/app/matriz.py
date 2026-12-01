@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import openpyxl
+from openpyxl.comments import Comment
 from openpyxl.styles import PatternFill
 from openpyxl.utils import get_column_letter
 
@@ -194,10 +195,11 @@ def escribir(ruta: str | Path, informes: list[list[dict[str, Celda]]], reemplaza
                 c.number_format = "DD/MM/YYYY"
             else:
                 c.value = v if v not in ("",) else None
-            if celda.estado == "revisar":
-                c.fill = copy(AMARILLO)
-            elif celda.estado == "falta":
-                c.fill = copy(ROJO)
+            c.comment = None
+            if celda.estado in ("revisar", "falta"):
+                c.fill = copy(AMARILLO if celda.estado == "revisar" else ROJO)
+                if celda.nota:
+                    c.comment = Comment(celda.nota, "Matriz de ordenanzas", width=300, height=110)
             elif i + 1 in estilo_limpio:
                 c.fill = copy(estilo_limpio[i + 1])
         escritas.append(r)

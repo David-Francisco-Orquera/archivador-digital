@@ -133,3 +133,21 @@ def test_ventana_llena_y_guarda(tmp_path, monkeypatch):
     w.guardados.clear()
     w.close()
     app.processEvents()
+
+
+def test_memorando_dentro_del_informe_y_pistas():
+    from app import lector, nucleo
+    inf = lector.Informe(ruta=Path("informe.pdf"))
+    inf.secciones = {
+        "general": [lector.Elemento("t", filas=[["DIRECCIÓN RESPONSABLE", "Dirección de Prueba"],
+                                                ["DEPENDENCIAS CORRESPONSABLES",
+                                                 "Según matriz del Memorando IMI-PCIS-2026-02223-M: otra"]])],
+        "conclusiones": [lector.Elemento("p", "Ver oficio IMI-DGA-2026-0001-OF")],
+        "anexos": [lector.Elemento("p", "Fecha: 24 de noviembre de 2026")]}
+    r = nucleo.extraer(inf)
+    m = r.filas[0]["memorando"]
+    assert m.valor == "IMI-PCIS-2026-02223-M" and m.estado == "revisar"
+    assert "Dependencias corresponsables" in m.nota and "IMI-DGA-2026-0001-OF" in m.nota
+    f = r.filas[0]["fecha_recepcion"]
+    assert f.estado == "falta" and "24/11/2026" in f.nota
+    assert "sección 3" in r.filas[0]["articulo"].nota

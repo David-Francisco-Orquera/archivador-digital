@@ -264,6 +264,53 @@ def _articulo_clave(t: str) -> str:
     return re.sub(r"\s+", "", sin_tildes(t)).replace("ARTS.", "ART.").replace("ARTICULO", "ART.")
 
 
+# Dónde buscar lo que falta (se muestra en las celdas rojas)
+PISTAS = {
+    "memorando": "No aparece en el informe ni en el nombre del archivo. Búsquelo en el memorando o correo de "
+                 "Quipux con el que llegó el informe (campo «Nro.»).",
+    "fecha_recepcion": "Es la fecha del memorando de Quipux con el que llegó el informe.",
+    "direccion": "Debería estar en la sección 1 (Información general), fila «Dirección responsable», o en el "
+                 "encabezado o la firma del informe.",
+    "servidor": "Debería estar en la sección 1, fila «Servidor/a responsable y cargo», o en «Elaborado por» "
+                "(sección 7).",
+    "desde": "Debería estar en la sección 1, fila «Período evaluado», o en el Objeto y alcance (sección 2).",
+    "hasta": "Debería estar en la sección 1, fila «Período evaluado», o en el Objeto y alcance (sección 2).",
+    "ordenanza": "Debería estar en la sección 1, fila «Ordenanza (título oficial)», o en el título del informe.",
+    "objeto": "Debería estar en la sección 2 (Objeto y alcance).",
+    "articulo": "Debería estar en la tabla de la sección 3 (Seguimiento de obligaciones), columna «Artículo».",
+    "obligacion": "Debería estar en la tabla de la sección 3, columna «Obligación concreta».",
+    "estado": "Debería estar en la tabla de la sección 3, columna «Estado». Elija Cumplida, Parcial, Pendiente "
+              "o No aplica según lo que dicen las acciones.",
+}
+_MEMO = re.compile(r"\b([A-Z]{2,6}(?:-[A-Z0-9]{2,10}){1,3}-\d{4}-\d{3,6}-[A-Z]{1,2})\b")
+_DONDE = {"general": "1. Información general", "objeto": "2. Objeto y alcance", "seguimiento": "3. Seguimiento",
+          "indicadores": "4. Indicadores", "dificultades": "5. Dificultades", "conclusiones": "6. Conclusiones",
+          "anexos": "7. Anexos", "_inicio": "encabezado"}
+
+
+def memorandos_en(inf: lector.Informe) -> list[tuple[str, str, str]]:
+    """Números de memorando en todo el texto del informe: (número, dónde, frase). Primero los de la
+    sección 1 (ahí suele estar el memorando que pidió el informe), sin repetir."""
+    orden = ["general", "_inicio", "objeto", "anexos", "seguimiento", "indicadores", "dificultades", "conclusiones"]
+    vistos, out = set(), []
+    for clave in orden + [k for k in inf.secciones if k not in orden]:
+        for e in inf.secciones.get(clave, []):
+            textos = [e.texto] if e.tipo == "p" else [" | ".join(f) for f in e.filas]
+            for t in textos:
+                for m in _MEMO.finditer(sin_tildes(t).replace(" - ", "-")):
+                    n = m.group(1)
+                    if n in vistos:
+                        continue
+                    vistos.add(n)
+                    donde = _DONDE.get(clave, clave)
+                    if e.tipo == "t":
+                        fila = next((f for f in e.filas if n in sin_tildes(" ".join(f))), None)
+                        if fila and fila[0]:
+                            donde += f", {fila[0].strip().capitalize()}"
+                    out.append((n, donde, t))
+    return out
+
+
 def memorando_de(nombre_archivo: str) -> str:
     """El número de memorando solo se toma del NOMBRE del archivo (en el texto hay otros memorandos)."""
     m = re.search(r"\b([A-Z]{2,6}(?:-[A-Z0-9]{2,8}){1,3}-\d{4}-\d{3,6}-[A-Z]{1,2})\b",
@@ -319,15 +366,28 @@ def extraer(inf: lector.Informe, tecnico: str = "") -> Resultado:
     def poner(d: dict, clave: str, valor, estado_="ok", nota="", fuente=None):
         if valor in ("", None):
             d[clave] = Celda("", "falta" if clave in OBLIGATORIAS else "vacio",
-                             nota or ("No está en el informe" if clave in OBLIGATORIAS else ""))
+                             nota or (PISTAS.get(clave, "No está en el informe") if clave in OBLIGATORIAS else ""))
         else:
             d[clave] = Celda(valor, estado_, nota, valor if fuente is None else fuente)
 
     # Control
     memo = memorando_de(inf.nombre)
-    poner(gen, "memorando", memo, "revisar" if memo else "falta",
-          "Tomado del nombre del archivo" if memo else "Escriba el memorando con el que llegó", fuente="")
-    poner(gen, "fecha_recepcion", "", nota="Escriba la fecha en que llegó el informe")
+    if memo:
+        poner(gen, "memorando", memo, "revisar", "Tomado del nombre del archivo: confirme", fuente="")
+    else:
+        hallados = memorandos_en(inf)
+        if hallados:
+            numero, donde, frase = hallados[0]
+            otros = [h[0] for h in hallados[1:]]
+            nota_m = (f"Encontrado en «{donde}» del informe: confirme que es el memorando con el que llegó"
+                      + (f". Otros números en el informe: {', '.join(otros)}" if otros else ""))
+            poner(gen, "memorando", numero, "revisar", nota_m, fuente=numero)
+        else:
+            poner(gen, "memorando", "", nota=PISTAS["memorando"])
+    fecha_doc = _firmas(inf).get("fecha")
+    fd = fecha_larga(fecha_doc[0]) if fecha_doc else None
+    poner(gen, "fecha_recepcion", "", nota=PISTAS["fecha_recepcion"] + (
+        f" El informe está fechado el {fd:%d/%m/%Y}: la recepción es ese día o después." if fd else ""))
 
     # 1. Información general
     g = _general_desde_tabla(inf.tablas("general"))
