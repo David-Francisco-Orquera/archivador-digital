@@ -119,6 +119,12 @@ ORDENAR CARPETAS DE CONVENIO (pantalla 9)
 - "Cruzar documentos nuevos": elija lo que llego; dice "ya lo tienes en..." o "no lo
   tenias, va en..." y lo guarda donde va (marque "expediente de Financiero" si lo es).
 
+BARRAS DE AVANCE (pantallas 8 y 9)
+- Mientras lee, muestra cuantos archivos van y las paginas del archivo actual.
+- "Saltar este archivo" deja el archivo que se esta leyendo (muy grande o largo) y sigue
+  con el siguiente. Queda como OMITIDO en el resultado y en el inventario; lo ya leido
+  de el se guarda, asi la proxima vez avanza mas rapido.
+
 ACTUALIZAR A UNA VERSION NUEVA SIN PERDER LO APRENDIDO
 1. Cierre Archivador.exe.
 2. Copie la carpeta "Archivador" nueva ENCIMA de la que ya tiene y elija

@@ -122,6 +122,7 @@ class Inventario:
     rutas: dict = field(default_factory=dict)          # nombre en el inventario -> ruta real
     ya_tenias: list = field(default_factory=list)      # (nuevo, donde ya esta) archivos identicos
     propuesta: list = field(default_factory=list)      # acciones de proponerOrden (las muestra la pantalla)
+    omitidos: list = field(default_factory=list)       # PDF que el usuario salto (no se leyeron)
 
     def donde(self, d: DocPaquete) -> str:
         return f"{d.pdf} pág. {d.pags}"
@@ -132,7 +133,8 @@ class Inventario:
 
 def inventariar(carpeta: str | Path, config: dict, cache_ruta: str | Path | None = None,
                 avance: Callable[[str], None] | None = None, cancelado: Callable[[], bool] | None = None,
-                reglas: dict | None = None, nuevos: list[str | Path] | None = None) -> Inventario:
+                reglas: dict | None = None, nuevos: list[str | Path] | None = None,
+                progreso=None, saltar=None) -> Inventario:
     """nuevos: PDF que llegaron (otro expediente, lo que separo el Archivador...) para cruzarlos con lo
     que ya tiene el convenio: van al final, asi lo repetido son ellos y no lo que ya esta."""
     from salida.escaneado import CacheOcr
@@ -195,7 +197,9 @@ def inventariar(carpeta: str | Path, config: dict, cache_ruta: str | Path | None
 
     # 2) leer, separar documentos y buscar copias entre archivos
     cache = CacheOcr(Path(cache_ruta) if cache_ruta else None)
-    a = analizarPdfs(unicos, config, cache, reglas, avance, cancelado, nombrar=lambda p: rel[p])
+    a = analizarPdfs(unicos, config, cache, reglas, avance, cancelado, nombrar=lambda p: rel[p],
+                     progreso=progreso, saltar=saltar)
+    inv.omitidos = [rel[p] for p in a["omitidos"]]
     inv.docs, inv.pdfs, inv.paginas = a["docs"], a["nombres"], a["paginas"]
     inv.checklist = armarChecklist(inv.docs, reglas)
     for d in inv.docs:
@@ -264,7 +268,8 @@ def escribirInventario(inv: Inventario, ruta: Path | None = None, hoy: _dt.datet
     r["A1"].font = Font(bold=True, size=13)
     r.append([f"{inv.carpeta}  ·  revisado el {hoy:%d/%m/%Y %H:%M}  ·  {len(inv.pdfs)} PDF leídos, "
               f"{inv.paginas} páginas, {len(inv.docs)} documentos, {len(inv.repetidos)} archivos repetidos, "
-              f"{len(inv.otros)} archivos de otro tipo (no se tocan)."])
+              f"{len(inv.otros)} archivos de otro tipo (no se tocan)."
+              + (f" OMITIDOS (los saltó el usuario, no se revisaron): {'; '.join(inv.omitidos)}." if inv.omitidos else "")])
     r.append(["Automático: verificar. «Está» = el documento está en la carpeta; «Solo citado» = otro documento "
               "lo menciona pero no se encontró; «No hallado» = falta."])
     r.append([])
@@ -298,6 +303,11 @@ def escribirInventario(inv: Inventario, ruta: Path | None = None, hoy: _dt.datet
                   x.numero, fechaCorta(x.fecha), mayor, estado, nota])
         d.cell(row=d.max_row, column=8).number_format = "#,##0.00"
         d.cell(row=d.max_row, column=9).fill = PatternFill("solid", fgColor=colores[estado])
+    for x in inv.omitidos:
+        partes = Path(x).parts
+        d.append(["—", str(Path(*partes[:-1])) if len(partes) > 1 else "(raíz)", partes[-1], "", "", "", "", None,
+                  "Omitido", "lo saltó el usuario: no se revisó (vuelva a Revisar sin saltarlo)"])
+        d.cell(row=d.max_row, column=9).fill = PatternFill("solid", fgColor="FFEB9C")
     d.freeze_panes = "A2"
     d.auto_filter.ref = f"A1:J{max(d.max_row, 1)}"
 

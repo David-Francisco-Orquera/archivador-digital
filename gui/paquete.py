@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from config.cargador import cargarConfig
+from gui.barra_archivos import BarrasArchivos
 from gui.herramientas_comun import guardar_json, leer_json, ruta_datos
 from salida.informe_cierre import generarInforme
 from salida.maestro_cierre import MODALIDAD_A, MODALIDAD_B, crearMaestro, maestroEditado, rutaLibre
@@ -37,6 +38,7 @@ def _miles(n: int) -> str:
 
 class _Trabajo(QObject):
     avance = Signal(str)
+    progreso = Signal(int, int, str, int, int)
     terminado = Signal(object)
     fallo = Signal(str)
 
@@ -47,12 +49,14 @@ class _Trabajo(QObject):
         self.maestro, self.modalidad = maestro, modalidad
         self.origen, self.carpeta = origen, carpeta
         self.parar = threading.Event()
+        self.saltar = threading.Event()
 
     def ejecutar(self):
         try:
             r = agregarExpediente(self.entradas, self.origen, cargarConfig(), convenio=self.convenio,
                                   carpeta=self.carpeta, cache_ruta=ruta_datos("cache_ocr_paquete.json"),
-                                  avance=self.avance.emit, cancelado=self.parar.is_set)
+                                  avance=self.avance.emit, cancelado=self.parar.is_set,
+                                  progreso=self.progreso.emit, saltar=self.saltar)
             r["maestro"] = None
             editado = maestroEditado(r["carpeta"])
             if self.maestro and editado:
@@ -156,6 +160,8 @@ class PantallaPaquete(QWidget):
         fila2.addWidget(self.b_detener)
         fila2.addWidget(self.b_armar)
         v.addLayout(fila2)
+        self.barras = BarrasArchivos()
+        v.addWidget(self.barras)
 
         self.tabla = QTableWidget(0, 4)
         self.tabla.setHorizontalHeaderLabels(["ID", "Checklist", "Estado (automático)", "Dónde"])
@@ -297,7 +303,10 @@ class PantallaPaquete(QWidget):
                                 self.c_curso.currentData())
         self.trabajo.moveToThread(self.hilo)
         self.hilo.started.connect(self.trabajo.ejecutar)
+        self.trabajo.saltar = self.barras.saltar
+        self.barras.empezar()
         self.trabajo.avance.connect(self.lbl.setText)
+        self.trabajo.progreso.connect(self.barras.avanzar)
         self.trabajo.terminado.connect(self._alTerminar)
         self.trabajo.fallo.connect(self._alFallar)
         self.trabajo.terminado.connect(self.hilo.quit)
@@ -311,6 +320,7 @@ class PantallaPaquete(QWidget):
             self.lbl.setText("Deteniendo… (lo ya leído queda guardado)")
 
     def _alFallar(self, msg: str):
+        self.barras.terminar()
         self.b_armar.setEnabled(True)
         self.b_detener.setEnabled(False)
         if not msg:
@@ -320,6 +330,7 @@ class PantallaPaquete(QWidget):
         QMessageBox.critical(self, "No se pudo armar el paquete", msg)
 
     def _alTerminar(self, r: dict):
+        self.barras.terminar()
         self.b_armar.setEnabled(True)
         self.b_detener.setEnabled(False)
         self.ultimo = r
@@ -343,6 +354,9 @@ class PantallaPaquete(QWidget):
                        "conversación del convenio. El paquete completo también quedó al día. " + texto)
         elif r.get("ya_estaban") and not r["nuevos"] and r["expediente"] > 0:
             texto = "Esos PDF ya estaban en el convenio: no hay nada nuevo (se rearmó el paquete). " + texto
+        if r.get("omitidos"):
+            texto += (f" OMITIDOS (los saltó usted, no se leyeron): {', '.join(p.name for p in r['omitidos'])}. "
+                      "Vuelva a agregarlos cuando tenga tiempo.")
         if s["Partes"] > 1 and not r.get("novedades"):
             texto += f" Está en {s['Partes']} partes: mándelas en orden."
         if r.get("maestro"):
