@@ -10,7 +10,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QBrush, QColor, QTextCharFormat, QTextCursor, QTextDocument
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QAbstractItemView, QStyledItemDelegate, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QSplitter,
                                QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget)
 
@@ -57,6 +57,31 @@ def informe_html(inf: lector.Informe) -> str:
                     h.append("<tr>" + "".join(f"<td>{html.escape(c or '')}</td>" for c in fila) + "</tr>")
                 h.append("</table><br>")
     return "".join(h)
+
+
+CRITERIOS = ("Cumplida: atendida con evidencia.\n"
+             "Parcial: avances verificables, pero no completada.\n"
+             "Pendiente: sin ejecución o sin respaldo suficiente.\n"
+             "No aplica: inaplicable en el período, con justificación documentada.")
+
+
+class ListaEstado(QStyledItemDelegate):
+    """En la columna ESTADO se elige de la lista, igual que en el Excel."""
+
+    def createEditor(self, padre, opcion, indice):
+        c = QComboBox(padre)
+        c.addItems(nucleo.ESTADOS)
+        c.setToolTip(CRITERIOS)
+        return c
+
+    def setEditorData(self, editor, indice):
+        actual = indice.data() or ""
+        editor.setCurrentIndex(nucleo.ESTADOS.index(actual) if actual in nucleo.ESTADOS else -1)
+        editor.showPopup()
+
+    def setModelData(self, editor, modelo, indice):
+        if editor.currentText():
+            modelo.setData(indice, editor.currentText())
 
 
 class Ventana(vq.VentanaBase):
@@ -128,6 +153,10 @@ class Ventana(vq.VentanaBase):
         ld.setContentsMargins(0, 0, 0, 0)
         self.tabla = QTableWidget(0, len(nucleo.COLUMNAS))
         self.tabla.setHorizontalHeaderLabels([f"{c[0]}\n{c[2]}" for c in nucleo.COLUMNAS])
+        col_estado = nucleo.CLAVES.index("estado")
+        self._lista_estado = ListaEstado(self.tabla)
+        self.tabla.setItemDelegateForColumn(col_estado, self._lista_estado)
+        self.tabla.horizontalHeaderItem(col_estado).setToolTip("Elija de la lista:\n" + CRITERIOS)
         self.tabla.setWordWrap(True)
         self.tabla.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         for i, c in enumerate(nucleo.COLUMNAS):
@@ -150,6 +179,8 @@ class Ventana(vq.VentanaBase):
         self.combo_estado = QComboBox()
         self.combo_estado.addItems([""] + nucleo.ESTADOS)
         self.combo_estado.setVisible(False)
+        self.combo_estado.setToolTip(CRITERIOS)
+        self.combo_estado.activated.connect(lambda _i: self.aplicar_editor())
         det.addWidget(self.combo_estado)
         botones = QVBoxLayout()
         b = self.boton("Aplicar cambio", self.aplicar_editor)
@@ -316,7 +347,10 @@ class Ventana(vq.VentanaBase):
             self.tabla.setItem(fi, ci, it)
         it.setText(celda.texto())
         it.setBackground(QBrush(COLORES.get(celda.estado, COLORES["vacio"])))
-        it.setToolTip(celda.nota or EXPLICA.get(celda.estado, ""))
+        ayuda = celda.nota or EXPLICA.get(celda.estado, "")
+        if nucleo.CLAVES[ci] == "estado":
+            ayuda = (ayuda + "\n\n" if ayuda else "") + "Doble clic para elegir de la lista:\n" + CRITERIOS
+        it.setToolTip(ayuda)
         if ci == 0:
             it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
         self._pintando = False

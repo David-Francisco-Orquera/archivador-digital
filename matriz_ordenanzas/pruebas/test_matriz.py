@@ -151,3 +151,25 @@ def test_memorando_dentro_del_informe_y_pistas():
     f = r.filas[0]["fecha_recepcion"]
     assert f.estado == "falta" and "24/11/2026" in f.nota
     assert "sección 3" in r.filas[0]["articulo"].nota
+
+
+def test_lista_de_estado_en_la_tabla(tmp_path, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication, QComboBox
+    from app import ejemplo, nucleo, ventana
+    app = QApplication.instance() or QApplication([])
+    w = ventana.Ventana()
+    w.ver_llenado.setChecked(False)
+    w._cargados(nucleo.procesar(None, [str(ejemplo.crear_docx(tmp_path / "a.docx"))]))
+    ci = nucleo.CLAVES.index("estado")
+    delegado = w.tabla.itemDelegateForColumn(ci)
+    assert isinstance(delegado, ventana.ListaEstado)
+    combo = delegado.createEditor(w.tabla.viewport(), None, w.tabla.model().index(2, ci))
+    assert isinstance(combo, QComboBox) and [combo.itemText(i) for i in range(combo.count())] == nucleo.ESTADOS
+    combo.setCurrentText("No aplica")
+    delegado.setModelData(combo, w.tabla.model(), w.tabla.model().index(2, ci))
+    app.processEvents()
+    assert w.resultados[0].filas[2]["estado"].valor == "No aplica"
+    assert w.resultados[0].filas[2]["estado"].estado == "corregido"
+    w.close()
+    app.processEvents()
