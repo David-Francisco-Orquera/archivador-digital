@@ -1,0 +1,166 @@
+"""Revisar una matriz que ya se llenó (a mano o con el programa): qué celdas están mal, faltan o conviene
+cambiar, con la sugerencia. No toca la matriz original: la revisión se guarda en una COPIA."""
+from __future__ import annotations
+
+import datetime as dt
+import re
+from collections import defaultdict
+from copy import copy
+from pathlib import Path
+
+import openpyxl
+from openpyxl.comments import Comment
+
+from . import matriz
+from .lector import sin_tildes
+from .nucleo import CLAVES, ESTADOS, FECHAS, GENERALES, OBLIGATORIAS, PISTAS, _MEMO
+
+# hallazgos[fila_excel][clave] = (nivel, sugerencia)   nivel: "falta" (rojo) | "revisar" (amarillo)
+Hallazgos = dict[int, dict[str, tuple[str, str]]]
+NOMBRES = {"memorando": "N.º memorando", "fecha_recepcion": "Fecha de recepción", "direccion": "Dirección",
+           "servidor": "Servidor/a y cargo", "desde": "Período desde", "hasta": "Período hasta",
+           "ordenanza": "Ordenanza", "objeto": "Objeto y alcance", "articulo": "Artículo",
+           "obligacion": "Obligación", "estado": "Estado", "conclusiones": "Conclusiones",
+           "elaborado": "Elaborado por", "revisado": "Revisado y aprobado por"}
+_VACIO = re.compile(r"^\s*(-|—|N/?A|S/?N|NINGUN[AO]?|NO|SIN EVIDENCIA|XX+|\.+|\?+)\s*$")
+
+
+def _txt(v) -> str:
+    if v is None:
+        return ""
+    if isinstance(v, (dt.date, dt.datetime)):
+        return v.strftime("%d/%m/%Y")
+    return str(v).strip()
+
+
+def _fecha(v) -> dt.date | None:
+    if isinstance(v, dt.datetime):
+        return v.date()
+    if isinstance(v, dt.date):
+        return v
+    if isinstance(v, (int, float)) and 20000 < v < 80000:       # número de serie de Excel
+        return dt.date(1899, 12, 30) + dt.timedelta(days=int(v))
+    from .nucleo import fecha_larga
+    return fecha_larga(str(v)) if v else None
+
+
+def revisar(filas: list[tuple[int, list]], hoy: dt.date | None = None) -> Hallazgos:
+    """filas = matriz.leer_filas(ruta). Reglas fijas, iguales para todos (no se inventa nada)."""
+    hoy = hoy or dt.date.today()
+    h: Hallazgos = defaultdict(dict)
+
+    def marca(r, clave, nivel, texto):
+        previo = h[r].get(clave)
+        if previo and previo[0] == "falta":
+            return
+        h[r][clave] = (nivel, texto if not previo else previo[1] + "\n" + texto)
+
+    vistos_art = defaultdict(list)
+    por_informe = defaultdict(list)
+    for r, vals in filas:
+        d = dict(zip(CLAVES, vals))
+        t = {k: _txt(v) for k, v in d.items()}
+        # Obligatorios vacíos
+        for k in OBLIGATORIAS:
+            if not t.get(k) and not (k in ("articulo", "obligacion", "estado") and not t["articulo"]
+                                     and not t["obligacion"] and (t["resultado"] or t["dificultad"])):
+                marca(r, k, "falta", f"Falta {NOMBRES.get(k, k)}. {PISTAS.get(k, '')}".strip())
+        # Estado
+        est = t["estado"]
+        if est and est not in ESTADOS:
+            marca(r, "estado", "falta", f"«{est}» no es una opción de la lista: elija Cumplida, Parcial, "
+                                        "Pendiente o No aplica.")
+        ev = t["evidencia"]
+        if est == "Cumplida" and (not ev or _VACIO.match(sin_tildes(ev))):
+            marca(r, "evidencia", "revisar", "Está «Cumplida» pero sin evidencia. Según los criterios, "
+                                             "cumplida = atendida CON evidencia: ponga el documento o cámbiela a Parcial.")
+        if est == "No aplica" and len(t["acciones"]) < 15 and len(t["observaciones"]) < 15:
+            marca(r, "acciones", "revisar", "«No aplica» debe tener la justificación documentada: escriba por qué "
+                                            "no aplica en Acciones y resultados.")
+        if est in ("Parcial", "Pendiente") and not (t["dificultad"] or t["accion"]):
+            marca(r, "dificultad", "revisar", f"Está «{est}» y no dice la dificultad ni la acción correctiva "
+                                              "(sección 5 del informe). Pídala o escriba «Ninguna».")
+        if est == "Cumplida" and re.search(r"PERMANENTE|CONTINU|CADA (ANO|MES|SEMESTRE)|ANUALMENTE",
+                                           sin_tildes(t["obligacion"] + " " + t["acciones"])):
+            marca(r, "estado", "revisar", "Parece una obligación continua: informe lo del período sin declarar "
+                                          "cumplimiento definitivo (¿Parcial?).")
+        if est and est != "No aplica" and t["obligacion"] and len(t["acciones"]) < 10:
+            marca(r, "acciones", "revisar", "Acciones y resultados está vacío o muy corto: diga qué se hizo, "
+                                            "cuándo y cuánto.")
+        # Fechas
+        fechas = {}
+        for k in FECHAS:
+            v = d[k]
+            if v in (None, ""):
+                continue
+            f = _fecha(v)
+            if f is None:
+                marca(r, k, "falta", f"«{t[k]}» no es una fecha: escriba dd/mm/aaaa.")
+            else:
+                fechas[k] = f
+                if not isinstance(v, (dt.date, dt.datetime)):
+                    marca(r, k, "revisar", "Está escrita como texto, no como fecha de Excel: vuelva a escribirla "
+                                           "dd/mm/aaaa para que se pueda filtrar.")
+                if f > hoy:
+                    marca(r, k, "revisar", "La fecha está en el futuro: revise el año.")
+        if "desde" in fechas and "hasta" in fechas and fechas["desde"] > fechas["hasta"]:
+            marca(r, "hasta", "falta", "El período termina antes de empezar: «hasta» es anterior a «desde».")
+        if "fecha_recepcion" in fechas and "desde" in fechas and fechas["fecha_recepcion"] < fechas["desde"]:
+            marca(r, "fecha_recepcion", "revisar", "Se recibió antes de que empiece el período evaluado: revise.")
+        # Memorando
+        memo = t["memorando"]
+        if memo and not _MEMO.search(sin_tildes(memo).replace(" ", "")):
+            marca(r, "memorando", "revisar", "No tiene el formato de Quipux (ej. IMI-PCIS-2026-02223-M): revise "
+                                             "que esté completo.")
+        if t["articulo"] and not re.search(r"\d|DISPOSICI|TRANSITORI|GENERAL|UNIC", sin_tildes(t["articulo"])):
+            marca(r, "articulo", "revisar", "No dice el número de artículo o disposición (ej. «Art. 12»).")
+        # Para comparar filas del mismo informe y repetidos
+        clave_inf = sin_tildes(memo) or "|".join(sin_tildes(t[k]) for k in ("direccion", "ordenanza"))
+        if clave_inf.strip("|"):
+            por_informe[clave_inf].append((r, t))
+            if t["articulo"]:
+                vistos_art[(clave_inf, re.sub(r"\W", "", sin_tildes(t["articulo"])))].append(r)
+    # Datos generales distintos dentro del mismo informe
+    for clave_inf, lista in por_informe.items():
+        if len(lista) < 2:
+            continue
+        for k in GENERALES - {"n", "tecnico"}:
+            valores = [x[1][k] for x in lista]
+            llenos = [v for v in valores if v]
+            if len(set(llenos)) > 1 or (llenos and len(llenos) < len(valores)):
+                comun = max(set(llenos), key=llenos.count)
+                for r, t in lista:
+                    if t[k] != comun:
+                        marca(r, k, "revisar", f"En las otras filas del mismo informe dice «{comun[:80]}»: "
+                                               "los datos generales deben ser iguales en todas.")
+    for (_, art), rs in vistos_art.items():
+        if len(rs) > 1:
+            for r in rs:
+                marca(r, "articulo", "revisar", f"El mismo artículo está repetido en las filas {', '.join(map(str, rs))}"
+                                                " del mismo informe: ¿fila duplicada?")
+    return {r: dict(v) for r, v in h.items()}
+
+
+def contar(h: Hallazgos) -> tuple[int, int, int]:
+    """(celdas rojas, celdas amarillas, filas con algo)."""
+    rojas = sum(1 for f in h.values() for n, _ in f.values() if n == "falta")
+    amarillas = sum(1 for f in h.values() for n, _ in f.values() if n == "revisar")
+    return rojas, amarillas, len(h)
+
+
+def guardar_copia(ruta: str | Path, h: Hallazgos, destino: str | Path | None = None) -> Path:
+    """Copia de la matriz con las celdas marcadas y un comentario con la sugerencia. El original no se toca."""
+    ruta = Path(ruta)
+    destino = Path(destino) if destino else ruta.with_name(f"{ruta.stem} REVISADA {dt.date.today():%Y-%m-%d}.xlsx")
+    wb = openpyxl.load_workbook(str(ruta))
+    try:
+        ws = wb["MATRIZ"] if "MATRIZ" in wb.sheetnames else wb.worksheets[0]
+        for r, celdas in h.items():
+            for clave, (nivel, texto) in celdas.items():
+                c = ws.cell(r, CLAVES.index(clave) + 1)
+                c.fill = copy(matriz.ROJO if nivel == "falta" else matriz.AMARILLO)
+                c.comment = Comment(texto, "Revisión", width=320, height=120)
+        wb.save(str(destino))
+    finally:
+        wb.close()
+    return destino

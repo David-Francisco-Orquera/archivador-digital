@@ -19,7 +19,7 @@ from piezas import ventana_qt as vq
 from piezas.caducidad import Caducidad
 from piezas.diagnostico import Diagnostico
 
-from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, lector, matriz, nucleo  # noqa: F401
+from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, lector, matriz, nucleo, revision  # noqa: F401
 
 rutas.NOMBRE = NOMBRE
 COLORES = {"ok": vq.VERDE, "revisar": vq.AMARILLO, "falta": vq.ROJO, "corregido": vq.AZUL,
@@ -103,6 +103,8 @@ class Ventana(vq.VentanaBase):
         self.boton("Abrir matriz...", self.elegir_matriz, f1, "La matriz Excel donde se agregan las filas")
         self.lbl_matriz = QLabel("(ninguna)")
         f1.addWidget(self.lbl_matriz, 1)
+        self.boton("Revisar mi matriz", self.revisar_matriz, f1,
+                   "Marca lo que está mal o falta en las filas que ya tiene la matriz (llenadas a mano o no)")
         self.boton("Ver en Excel", self.ver_excel, f1)
         f1.addWidget(QLabel("Técnico que ingresa:"))
         self.tecnico = QLineEdit(self.ajustes.get("tecnico", ""))
@@ -205,7 +207,17 @@ class Ventana(vq.VentanaBase):
             self.tabla_toda.setColumnWidth(i, 40 if c[1] == "n" else 95 if c[1] in nucleo.FECHAS or c[1] == "estado"
                                            else 170)
         self.tabla_toda.verticalHeader().setDefaultSectionSize(60)
+        self.tabla_toda.currentCellChanged.connect(lambda r, c, *_: self._nota_toda(r, c))
         lt.addWidget(self.tabla_toda, 1)
+        abajo_t = QHBoxLayout()
+        self.lbl_nota_toda = QLabel("")
+        self.lbl_nota_toda.setWordWrap(True)
+        abajo_t.addWidget(self.lbl_nota_toda, 1)
+        self.btn_copia_rev = self.boton("Guardar la revisión en una copia del Excel", self.guardar_revision, abajo_t,
+                                        "Su matriz no se toca: se crea otra con las celdas marcadas y comentarios")
+        self.btn_copia_rev.setEnabled(False)
+        lt.addLayout(abajo_t)
+        self.revision: dict = {}
 
         self.pestanas = QTabWidget()
         self.pestanas.addTab(der, "1. Revisar el informe")
@@ -264,6 +276,9 @@ class Ventana(vq.VentanaBase):
         except Exception as e:  # noqa: BLE001
             return self.error(f"No se pudo abrir la matriz:\n{e}")
         self.ruta_matriz = ruta
+        self.revision = {}
+        if hasattr(self, "btn_copia_rev"):
+            self.btn_copia_rev.setEnabled(False)
         self.lbl_matriz.setText(f"{ruta.name}  —  {i.usadas} filas usadas, {i.libres} libres"
                                 " (si se acaban, se agregan solas)")
         self.guardar_estado()
@@ -534,12 +549,21 @@ class Ventana(vq.VentanaBase):
         for k, (r, tipo, vals, nueva) in enumerate(filas):
             if tipo == "vieja":
                 cab = QTableWidgetItem(f"fila {r}")
+                rev = self.revision.get(r, {})
+                if rev:
+                    cab = QTableWidgetItem(f"fila {r} ⚠")
                 for ci in range(len(nucleo.CLAVES)):
                     v = vals[ci] if ci else str(r - 9)
                     txt = v.strftime("%d/%m/%Y") if isinstance(v, dt.date) else ("" if v is None else str(v))
                     it = QTableWidgetItem(txt)
-                    it.setBackground(gris)
-                    it.setToolTip("Ya estaba en su matriz")
+                    nivel_nota = rev.get(nucleo.CLAVES[ci])
+                    if nivel_nota:
+                        it.setBackground(QBrush(COLORES[nivel_nota[0]]))
+                        it.setToolTip(nivel_nota[1])
+                        it.setData(Qt.ItemDataRole.UserRole, nivel_nota[1])
+                    else:
+                        it.setBackground(gris if not self.revision else QBrush(QColor("#FFFFFF")))
+                        it.setToolTip("Ya estaba en su matriz")
                     t.setItem(k, ci, it)
                 if vals[nucleo.CLAVES.index("articulo")]:
                     estados.append(str(vals[nucleo.CLAVES.index("estado")] or ""))
@@ -551,6 +575,8 @@ class Ventana(vq.VentanaBase):
                     it = QTableWidgetItem(c.texto())
                     it.setBackground(QBrush(COLORES.get(c.estado, COLORES["vacio"])))
                     it.setToolTip(f"Nueva, de «{self.resultados[i].nombre}»" + (f"\n{c.nota}" if c.nota else ""))
+                    if c.nota:
+                        it.setData(Qt.ItemDataRole.UserRole, c.nota)
                     t.setItem(k, ci, it)
                 if f["articulo"].valor:
                     estados.append(f["estado"].texto())
@@ -559,8 +585,47 @@ class Ventana(vq.VentanaBase):
         donde = f" (filas {min(destino)} a {max(destino)})" if destino else ""
         self.lbl_toda.setText(
             f"<b>Así quedará su matriz «{self.ruta_matriz.name}» al guardar.</b> No se crea otra matriz: las filas "
-            f"nuevas se agregan a la misma.<br>En gris: {len(viejas)} filas que ya tenía. En color: {n_nuevas} "
-            f"filas nuevas{donde}, todavía sin guardar.<br><i>{matriz.resumen(estados)}</i>")
+            f"nuevas se agregan a la misma.<br>{'En blanco' if self.revision else 'En gris'}: {len(viejas)} filas que ya tenía. En color: {n_nuevas} "
+            f"filas nuevas{donde}, todavía sin guardar.<br><i>{matriz.resumen(estados)}</i>"
+            + self._texto_revision())
+
+    def _texto_revision(self) -> str:
+        if not self.revision:
+            return ""
+        rojas, amarillas, filas = revision.contar(self.revision)
+        return (f"<br><b>Revisión de lo que ya tenía:</b> {filas} filas con algo que mirar · "
+                f"<span style='background:#F8CBAD'>&nbsp;{rojas} rojas (falta o está mal)&nbsp;</span> "
+                f"<span style='background:#FFF2CC'>&nbsp;{amarillas} amarillas (conviene revisar)&nbsp;</span>"
+                " — haga clic en una celda para ver qué cambiar.")
+
+    def _nota_toda(self, r: int, c: int):
+        it = self.tabla_toda.item(r, c) if r >= 0 and c >= 0 else None
+        nota = it.data(Qt.ItemDataRole.UserRole) if it else None
+        self.lbl_nota_toda.setText(f"<b>{nucleo.COLUMNAS[c][2]}:</b> {html.escape(nota)}" if nota else "")
+
+    def revisar_matriz(self):
+        if self.ruta_matriz is None:
+            return self.aviso("Primero abra la matriz que quiere revisar (arriba, «Abrir matriz...»).")
+        try:
+            self.revision = revision.revisar(matriz.leer_filas(self.ruta_matriz))
+        except Exception as e:  # noqa: BLE001
+            return self.error(f"No se pudo leer la matriz:\n{e}")
+        self.btn_copia_rev.setEnabled(bool(self.revision))
+        self.pestanas.setCurrentIndex(1)
+        self.pintar_toda()
+        if not self.revision:
+            self.aviso("Revisé todas las filas que ya tiene la matriz y no encontré nada que cambiar. ✓")
+
+    def guardar_revision(self):
+        if not self.revision or self.ruta_matriz is None:
+            return
+        try:
+            copia = revision.guardar_copia(self.ruta_matriz, self.revision)
+        except PermissionError:
+            return self.error("No se pudo guardar la copia: ciérrela en Excel e intente otra vez.")
+        if self.pregunta(f"Listo. Su matriz no se tocó; la revisión quedó en:\n{copia}\n\n"
+                         "Cada celda marcada tiene un comentario con lo que hay que cambiar.\n¿Abrirla?"):
+            self.abrir(copia)
 
     # ------------------------------------------------------------- guardar
     def guardar(self):

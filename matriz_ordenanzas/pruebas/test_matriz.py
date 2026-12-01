@@ -201,3 +201,52 @@ def test_vista_de_toda_la_matriz(tmp_path, monkeypatch):
 def lector_de(ruta):
     from app import lector
     return lector.armar(ruta)
+
+
+def test_revisar_matriz_llenada_a_mano(tmp_path, monkeypatch):
+    import openpyxl
+    from app import matriz, revision
+    m = matriz.crear(tmp_path / "m.xlsx")
+    wb = openpyxl.load_workbook(m)
+    ws = wb["MATRIZ"]
+    comunes = ["IMI-DGA-2026-0100-M", dt.datetime(2026, 7, 10), "Dirección de Prueba", "Ing. Prueba",
+               dt.datetime(2026, 1, 1), dt.datetime(2026, 6, 30), "Ordenanza ficticia", "", "", "Objeto de prueba"]
+    filas = {
+        10: comunes + ["Art. 1", "Hacer campañas", "Se hizo 1 campaña en mayo con 400 personas", "Cumplida", "Ninguna"],
+        11: comunes[:2] + ["Dirección Prueba (otra forma)"] + comunes[3:] +
+            ["Art. 2", "Controlar", "Visitas en curso a 5 locales", "En proceso", "Actas"],
+        12: comunes[:5] + ["30/05/2026"] + comunes[6:] + ["Art. 1", "Otra", "", "Pendiente", ""],
+        13: ["memo raro", "", "Dirección de Prueba", "Ing. Prueba", dt.datetime(2026, 6, 1), dt.datetime(2026, 1, 1),
+             "Ordenanza ficticia", "", "", "Objeto", "Art. 9", "Algo", "Ok", "Cumplida", "Doc 1"],
+    }
+    for r, vals in filas.items():
+        for i, v in enumerate(vals):
+            ws.cell(r, i + 2).value = v
+    wb.save(m)
+    h = revision.revisar(matriz.leer_filas(m), hoy=dt.date(2026, 12, 1))
+    assert h[10]["evidencia"][0] == "revisar"                     # cumplida sin evidencia
+    assert h[11]["estado"][0] == "falta"                          # "En proceso" no es de la lista
+    assert "otras filas del mismo informe" in h[11]["direccion"][1]
+    assert h[12]["hasta"][0] == "revisar"                         # fecha escrita como texto
+    assert "repetido" in h[12]["articulo"][1] and "repetido" in h[10]["articulo"][1]
+    assert h[12]["dificultad"][0] == "revisar"                    # pendiente sin dificultad
+    assert h[13]["fecha_recepcion"][0] == "falta"
+    assert h[13]["hasta"][0] == "falta"                           # termina antes de empezar
+    assert h[13]["memorando"][0] == "revisar"
+    assert h[13]["acciones"][0] == "revisar"                      # "Ok" es muy corto
+    copia = revision.guardar_copia(m, h, tmp_path / "rev.xlsx")
+    ws2 = openpyxl.load_workbook(copia)["MATRIZ"]
+    assert ws2.cell(10, 16).comment is not None and ws2.cell(10, 16).fill.fgColor.rgb.endswith("FFF2CC")
+    assert openpyxl.load_workbook(m)["MATRIZ"].cell(10, 16).comment is None   # el original no se toca
+    # en la pantalla
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from app import ventana
+    app = QApplication.instance() or QApplication([])
+    w = ventana.Ventana()
+    w.usar_matriz(m)
+    w.revisar_matriz()
+    assert w.pestanas.currentIndex() == 1 and w.tabla_toda.rowCount() == 4
+    assert "⚠" in w.tabla_toda.verticalHeaderItem(0).text() and "rojas" in w.lbl_toda.text()
+    w.close()
+    app.processEvents()
