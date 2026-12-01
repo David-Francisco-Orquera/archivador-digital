@@ -85,3 +85,8 @@ __pycache__/
 /biblioteca/**/build*/
 /biblioteca/**/dist*/
 /biblioteca/**/logs/
+!/limpiar_versiones/
+/limpiar_versiones/build*/
+/limpiar_versiones/dist*/
+/limpiar_versiones/logs/
+/limpiar_versiones/catalogo.json
