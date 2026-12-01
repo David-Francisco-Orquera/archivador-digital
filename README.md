@@ -190,6 +190,15 @@ expediente, la salida del Archivador) con lo que ya tiene el convenio: «Ya lo t
 tenías, va en …» (opción expediente de Financiero: el archivo entero a 05). Solo se aplica lo
 marcado; separar/copiar nunca tocan el original y `_ORDEN_registro.csv` permite deshacer.
 
+## Actualizador (actualizar.bat)
+`actualizador/actualizar.bat` + `actualizar.ps1` (mismo actualizador de la biblioteca de piezas) van en el
+paquete con `actualizacion.json` y `version.txt` (`empaquetar.agregarActualizador`). Doble clic: baja
+Archivador.zip del repo privado de descargas (release `archivador`, con la llave de solo lectura del
+secreto DESCARGAS_LECTURA), cierra el programa y sus procesos, cambia los archivos y lo vuelve a abrir;
+si algo falla deja todo como estaba. Conserva `datos`, `logs`, `salida`, `respaldos`, mantiene
+`config\config.json` y devuelve en `config` lo que la versión nueva no trae (`tipos_aprendidos.json`).
+El workflow publica también en el repo de descargas (secreto DESCARGAS_TOKEN).
+
 ## Páginas repetidas y orden de páginas
 Módulo `segmentacion/ordenador.py`, reglas en `config/reglas/orden_y_repetidas.json`.
 - **Repetidas**: se compara el texto OCR (sin las palabras del membrete y el pie),
