@@ -23,6 +23,7 @@ extrae tipo / número / fecha y genera un PDF buscable por documento con un
 | 12 | Informe de cierre: Excel REGISTRO MAESTRO pre-llenado | lista para revisión |
 | 13 | Informe de cierre: Word del informe desde el Excel maestro | lista para revisión |
 | 14 | Informe de cierre: convenio en curso, expedientes por partes (novedades) | lista para revisión |
+| 15 | Ordenar carpetas de convenio (pantalla 9): inventario, repetidos y cuarentena | lista para revisión |
 
 ## Estructura del proyecto
 ```
@@ -169,6 +170,17 @@ palabras de monto), códigos (procesos SERCOP, contratos, RUC) y copias entre PD
   como `[R1 – …]`, y `<NRO>_PARA_CLAUDE_redaccion.md` pide solo esa redacción con los datos
   justos. Un informe borrador ya editado no se reemplaza.
 No modifica ningún PDF.
+
+## Ordenar carpetas de convenio (pantalla 9)
+Módulo `salida/carpeta_convenio.py`. Se elige la carpeta de un convenio (`33-PSM-2020_AMBUQUI`) o la
+carpeta CONVENIOS entera (encuentra también los de `PARROQUIA_…\29-PSM-2020_…`). Lee todos los PDF
+(texto u OCR con cache), separa los documentos y los compara entre archivos. Escribe
+`<NRO>_INVENTARIO_CARPETA.xlsx` en `00_CONTROL` (Resumen con checklist A01-A13 y dónde está cada uno,
+Documentos con estado Único/Repetido y si está dentro de un escaneado grande, Repetidos, Otros
+archivos) y, si son varios convenios, `RESUMEN_CONVENIOS.xlsx`. Repetidos: archivo idéntico byte a
+byte, o archivo cuyo contenido entero ya está en otro (se conserva el de la subcarpeta numerada). Lo
+marcado se mueve a `_REPETIDOS_cuarentena\<fecha>\` con registro (mismo formato que Quitar
+repetidos): se puede devolver o borrar para siempre (pide confirmación). Word/Excel no se tocan.
 
 ## Páginas repetidas y orden de páginas
 Módulo `segmentacion/ordenador.py`, reglas en `config/reglas/orden_y_repetidas.json`.

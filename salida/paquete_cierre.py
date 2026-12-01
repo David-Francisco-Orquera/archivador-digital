@@ -305,26 +305,14 @@ def textoLimpio(texto: str, repetidas: set[str]) -> str:
 
 
 # ====================================================================== principal
-def armarPaquete(entradas: list[str | Path], config: dict, convenio: str = "",
-                 destino: str | Path | None = None, cache_ruta: str | Path | None = None,
-                 avance: Callable[[str], None] | None = None,
-                 cancelado: Callable[[], bool] | None = None,
-                 reglas: dict | None = None,
-                 previas: list[tuple[str, list[tuple[str, float]]]] | None = None) -> dict:
-    """previas: PDF ya leidos antes (nombre, [(texto, confianza) por pagina]), van primero y no se
-    vuelven a leer (los usa el seguimiento por expedientes de salida/seguimiento_cierre.py)."""
-    from salida.escaneado import CacheOcr
-    from salida.lote import listarPdfs
-
+def analizarPdfs(pdfs: list[Path], config: dict, cache, reglas: dict,
+                 avance: Callable[[str], None] | None = None, cancelado: Callable[[], bool] | None = None,
+                 previas: list | None = None, nombrar: Callable[[Path], str] | None = None) -> dict:
+    """Lee (o toma lo ya leido), quita paginas repetidas, separa documentos y marca copias.
+    nombrar: como se llama cada PDF en los resultados (por defecto su nombre de archivo)."""
     avance = avance or (lambda t: None)
-    reglas = reglas or cargarReglas()
-    pdfs = listarPdfs(entradas)
-    pdfs = [p for p in pdfs if SUFIJO_CARPETA not in str(p.parent)]
     previas = list(previas or [])
-    if not pdfs and not previas:
-        raise ValueError("No se encontraron archivos PDF en lo elegido.")
-    cache = CacheOcr(Path(cache_ruta) if cache_ruta else None)
-
+    nombrar = nombrar or (lambda x: x.name)
     docs: list[DocPaquete] = []
     quitadas_total: list[dict] = []
     total_paginas = 0
@@ -337,7 +325,7 @@ def armarPaquete(entradas: list[str | Path], config: dict, convenio: str = "",
         if pdf is not None:
             avance(etiqueta + "leyendo…")
             leidas = _leerPdf(pdf, config, cache, avance, cancelado, etiqueta)
-            nombre = pdf.name
+            nombre = nombrar(pdf)
         # dos expedientes pueden traer un "escaneo.pdf" cada uno: nombres unicos
         base, k = nombre, 2
         while nombre in nombres:
@@ -374,6 +362,33 @@ def armarPaquete(entradas: list[str | Path], config: dict, convenio: str = "",
             d.notas.append("OCR dudoso o vacío en pág. " + rangos(malas))
     _marcarCopias(docs, reglas)
     membretes = lineasRepetidas(todos_textos)
+
+    return {"docs": docs, "quitadas": quitadas_total, "nombres": nombres, "lecturas": lecturas,
+            "paginas": total_paginas, "textos": todos_textos, "membretes": membretes}
+
+
+def armarPaquete(entradas: list[str | Path], config: dict, convenio: str = "",
+                 destino: str | Path | None = None, cache_ruta: str | Path | None = None,
+                 avance: Callable[[str], None] | None = None,
+                 cancelado: Callable[[], bool] | None = None,
+                 reglas: dict | None = None,
+                 previas: list[tuple[str, list[tuple[str, float]]]] | None = None) -> dict:
+    """previas: PDF ya leidos antes (nombre, [(texto, confianza) por pagina]), van primero y no se
+    vuelven a leer (los usa el seguimiento por expedientes de salida/seguimiento_cierre.py)."""
+    from salida.escaneado import CacheOcr
+    from salida.lote import listarPdfs
+
+    avance = avance or (lambda t: None)
+    reglas = reglas or cargarReglas()
+    pdfs = listarPdfs(entradas)
+    pdfs = [p for p in pdfs if SUFIJO_CARPETA not in str(p.parent)]
+    previas = list(previas or [])
+    if not pdfs and not previas:
+        raise ValueError("No se encontraron archivos PDF en lo elegido.")
+    cache = CacheOcr(Path(cache_ruta) if cache_ruta else None)
+    a = analizarPdfs(pdfs, config, cache, reglas, avance, cancelado, previas)
+    docs, quitadas_total, nombres, lecturas = a["docs"], a["quitadas"], a["nombres"], a["lecturas"]
+    total_paginas, todos_textos, membretes = a["paginas"], a["textos"], a["membretes"]
 
     convenio = (convenio or "").strip() or adivinarConvenio(
         todos_textos, [p.parent.name for p in pdfs] + [p.stem for p in pdfs] + [Path(x).stem for x, _ in previas])

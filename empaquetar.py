@@ -106,6 +106,13 @@ PAQUETE PARA INFORME DE CIERRE (pantalla 8)
 - Reglas editables: config\\reglas\\paquete_cierre.json. Lo leido se guarda en
   datos\\cache_ocr_paquete.json.
 
+ORDENAR CARPETAS DE CONVENIO (pantalla 9)
+- Elija la carpeta de un convenio o la carpeta CONVENIOS entera y pulse Revisar.
+- Deja <NRO>_INVENTARIO_CARPETA.xlsx en 00_CONTROL: que documentos hay y donde, que falta
+  del checklist A01-A13 y que archivos estan repetidos. Word y Excel no se tocan.
+- Los repetidos marcados van a _REPETIDOS_cuarentena dentro del convenio: "Devolver la
+  cuarentena" los regresa; "Borrar la cuarentena para siempre" los elimina (pide confirmar).
+
 ACTUALIZAR A UNA VERSION NUEVA SIN PERDER LO APRENDIDO
 1. Cierre Archivador.exe.
 2. Copie la carpeta "Archivador" nueva ENCIMA de la que ya tiene y elija

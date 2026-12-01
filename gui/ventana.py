@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 
 from config.cargador import VALORES_DEFECTO, _copiaProfunda, cargarConfig, guardarConfig
 from gui.buscador import PantallaBuscador
+from gui.carpetas_convenio import PantallaCarpetas
 from gui.entrega import PantallaEntrega
 from gui.escaneado import PantallaEscaneado
 from gui.paquete import PantallaPaquete
@@ -76,7 +77,7 @@ class VentanaPrincipal(QMainWindow):
         self.menu.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         for t in ("1. Cargar archivos", "2. Progreso", "3. Revisión", "4. Carpeta de entrega",
                   "5. Buscar en el índice", "6. Quitar repetidos", "7. Revisar escaneado",
-                  "8. Informe de cierre", "9. Configuración"):
+                  "8. Informe de cierre", "9. Ordenar carpetas de convenio", "10. Configuración"):
             self.menu.addItem(t)
         self.paginas = QStackedWidget()
         self.paginas.addWidget(self._pantallaCargar())
@@ -92,6 +93,8 @@ class VentanaPrincipal(QMainWindow):
         self.paginas.addWidget(self.escaneado)
         self.paquete = PantallaPaquete()
         self.paginas.addWidget(self.paquete)
+        self.carpetas = PantallaCarpetas()
+        self.paginas.addWidget(self.carpetas)
         self.paginas.addWidget(self._pantallaConfig())
         self.menu.currentRowChanged.connect(self.paginas.setCurrentIndex)
         self.menu.setCurrentRow(0)
@@ -497,6 +500,11 @@ class VentanaPrincipal(QMainWindow):
         if self.paquete.ocupado():
             QMessageBox.information(self, "Armando el paquete",
                                     "Espere a que termine (o pulse Detener en la pantalla 8).")
+            e.ignore()
+            return
+        if self.carpetas.ocupado():
+            QMessageBox.information(self, "Revisando carpetas",
+                                    "Espere a que termine (o pulse Detener en la pantalla 9).")
             e.ignore()
             return
         if self.entrega.ocupado():
