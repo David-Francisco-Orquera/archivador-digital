@@ -307,3 +307,30 @@ def test_archivos_que_no_son_informes_van_como_anexos(tmp_path, monkeypatch):
     assert "anexo de" in w.lista.item(1).text() and w.lista.currentRow() == 0
     w.close()
     app.processEvents()
+
+
+def test_toda_la_matriz_dice_de_que_informe_viene_cada_fila(tmp_path, monkeypatch):
+    from app import ejemplo, lector, matriz, nucleo
+    r = nucleo.extraer(lector.armar(ejemplo.crear_docx(tmp_path / "a.docx")))
+    m = matriz.crear(tmp_path / "m.xlsx")
+    matriz.escribir(m, [r.filas])
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from app import ventana
+    app = QApplication.instance() or QApplication([])
+    w = ventana.Ventana()
+    w.usar_matriz(m)
+    w.ver_llenado.setChecked(False)
+    w._cargados(nucleo.procesar(None, [str(ejemplo.crear_pdf(tmp_path / "otro.pdf")),
+                                       str(ejemplo.crear_docx(tmp_path / "a.docx"))]))
+    w.revisar_matriz()
+    assert w.origen[11] == (0, 1) or w.origen[11][0] in (0, 1)
+    ci = nucleo.CLAVES.index("obligacion")
+    w.tabla_toda.setCurrentCell(1, ci)
+    w._nota_toda(1, ci)
+    assert "fila 11 viene de" in w.lbl_nota_toda.text().lower()
+    assert "Art. 18" in w.lbl_nota_toda.text()
+    assert w.lista.currentRow() == w.origen[11][0]
+    assert w.vista.extraSelections()                  # resaltado en el informe
+    w.close()
+    app.processEvents()

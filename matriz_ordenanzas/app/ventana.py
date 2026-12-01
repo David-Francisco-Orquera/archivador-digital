@@ -219,6 +219,8 @@ class Ventana(vq.VentanaBase):
         lt.addLayout(abajo_t)
         self.revision: dict = {}
         self.resumen_comparacion: list[str] = []
+        self.origen: dict = {}            # fila de Excel -> (informe, fila del informe)
+        self.mapa_toda: list = []         # fila de la tabla -> (fila de Excel, informe, fila del informe)
 
         self.pestanas = QTabWidget()
         self.pestanas.addTab(der, "1. Revisar el informe")
@@ -557,7 +559,13 @@ class Ventana(vq.VentanaBase):
         t.setRowCount(len(filas))
         estados = []
         gris = QBrush(vq.GRIS)
+        self.mapa_toda = []
         for k, (r, tipo, vals, nueva) in enumerate(filas):
+            if tipo == "vieja":
+                o = self.origen.get(r)
+                self.mapa_toda.append((r, o[0], o[1]) if o else (r, None, None))
+            else:
+                self.mapa_toda.append((r, nueva[0], self.resultados[nueva[0]].filas.index(nueva[1])))
             if tipo == "vieja":
                 cab = QTableWidgetItem(f"fila {r}")
                 rev = self.revision.get(r, {})
@@ -614,7 +622,38 @@ class Ventana(vq.VentanaBase):
     def _nota_toda(self, r: int, c: int):
         it = self.tabla_toda.item(r, c) if r >= 0 and c >= 0 else None
         nota = it.data(Qt.ItemDataRole.UserRole) if it else None
-        self.lbl_nota_toda.setText(f"<b>{nucleo.COLUMNAS[c][2]}:</b> {html.escape(nota)}" if nota else "")
+        partes = []
+        if 0 <= r < len(self.mapa_toda):
+            fila_x, ri, fi = self.mapa_toda[r]
+            if ri is not None and ri < len(self.resultados):
+                res = self.resultados[ri]
+                art = res.filas[fi]["articulo"].texto() if fi is not None else ""
+                partes.append(f"📄 Fila {fila_x} viene de <b>«{html.escape(res.nombre)}»</b>"
+                              + (f" ({html.escape(art)})" if art else " (no encontré ese artículo en el informe)")
+                              + " — se muestra a la izquierda.")
+                self._ir_al_informe(ri, fi, c, it.text() if it else "")
+            elif self.resultados:
+                partes.append(f"📄 Fila {fila_x}: <b>no encontré su informe</b> entre los archivos que subió "
+                              "(¿subió el informe correcto?).")
+            else:
+                partes.append(f"📄 Fila {fila_x}: suba los informes («Agregar informes») para ver de cuál salió.")
+        if nota:
+            partes.append(f"<b>{nucleo.COLUMNAS[c][2]}:</b> {html.escape(nota)}")
+        self.lbl_nota_toda.setText("<br>".join(partes))
+
+    def _ir_al_informe(self, ri: int, fi: int | None, c: int, texto_celda: str):
+        """Muestra a la izquierda el informe de esa fila y resalta de dónde sale la celda."""
+        if self.lista.currentRow() != ri:
+            self.lista.blockSignals(True)
+            self.lista.setCurrentRow(ri)
+            self.lista.blockSignals(False)
+            self.actual = -1
+            self.mostrar_informe(ri)
+        fuente = ""
+        if fi is not None and c > 0:
+            celda = self.resultados[ri].filas[fi][nucleo.CLAVES[c]]
+            fuente = celda.fuente or celda.texto()
+        self.resaltar(fuente or texto_celda)
 
     def revisar_matriz(self):
         if self.ruta_matriz is None:
@@ -623,8 +662,9 @@ class Ventana(vq.VentanaBase):
             filas = matriz.leer_filas(self.ruta_matriz)
             self.revision = revision.revisar(filas)
             self.resumen_comparacion = []
+            self.origen = {}
             if self.resultados:
-                h2, self.resumen_comparacion = revision.comparar(filas, self.resultados)
+                h2, self.resumen_comparacion = revision.comparar(filas, self.resultados, self.origen)
                 self.revision = revision.unir(self.revision, h2)
         except Exception as e:  # noqa: BLE001
             return self.error(f"No se pudo leer la matriz:\n{e}")

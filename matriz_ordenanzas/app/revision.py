@@ -204,13 +204,15 @@ def unir(*hallazgos: Hallazgos) -> Hallazgos:
     return out
 
 
-def comparar(filas: list[tuple[int, list]], resultados) -> tuple[Hallazgos, list[str]]:
+def comparar(filas: list[tuple[int, list]], resultados, origen: dict | None = None) -> tuple[Hallazgos, list[str]]:
     """Compara las filas de la matriz con los informes cargados (nucleo.Resultado). Devuelve las celdas
-    que no coinciden con su informe y un resumen por informe."""
+    que no coinciden con su informe y un resumen por informe. Si se pasa `origen`, lo llena con
+    fila de Excel -> (n.º de informe en `resultados`, n.º de fila dentro del informe o None)."""
     h: Hallazgos = defaultdict(dict)
     resumen: list[str] = []
     datos = [(r, dict(zip(CLAVES, vals))) for r, vals in filas]
-    for res in resultados:
+    origen = {} if origen is None else origen
+    for ri, res in enumerate(resultados):
         if not res.filas:
             continue
         g = res.filas[0]
@@ -226,6 +228,8 @@ def comparar(filas: list[tuple[int, list]], resultados) -> tuple[Hallazgos, list
             continue
         diferencias = 0
         usadas = set()
+        for r, _ in suyas:
+            origen.setdefault(r, (ri, None))
         for fi, f in enumerate(res.filas):
             art = _art(f["articulo"].valor)
             if not art:
@@ -237,6 +241,7 @@ def comparar(filas: list[tuple[int, list]], resultados) -> tuple[Hallazgos, list
                 continue
             r, d = candidatas[0]
             usadas.add(r)
+            origen[r] = (ri, fi)
             for k in _CAMPOS_COMPARAR:
                 inf_v, mat_v = f[k], d[k]
                 if inf_v.estado == "falta" or not inf_v.texto():
