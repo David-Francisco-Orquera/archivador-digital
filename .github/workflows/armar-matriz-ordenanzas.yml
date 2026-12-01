@@ -8,6 +8,7 @@ on:
       - "matriz_ordenanzas/**"
       - "requisitos_armado.txt"
       - "biblioteca/piezas/**"
+      - "biblioteca/pruebas/**"
       - "biblioteca/actualizador/**"
       - ".github/workflows/armar-matriz-ordenanzas.yml"
   workflow_dispatch:
