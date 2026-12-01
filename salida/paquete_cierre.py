@@ -164,6 +164,19 @@ class DocPaquete:
 
 
 # ====================================================================== lectura
+def motivoError(pdf: Path, e: Exception) -> str:
+    """Explicacion corta de por que no se pudo leer un PDF (vacio, danado, sin permiso...)."""
+    try:
+        if pdf.stat().st_size == 0:
+            return "archivo vacío (0 bytes)"
+    except OSError:
+        return "no se pudo abrir (¿se movió o no hay permiso?)"
+    if isinstance(e, PermissionError):
+        return "sin permiso o abierto en otro programa"
+    texto = str(e) or type(e).__name__
+    return "PDF dañado o no se pudo leer: " + (texto if len(texto) <= 120 else texto[:117] + "…")
+
+
 def _leerPdf(pdf: Path, config: dict, cache, avance, cancelado, etiqueta: str, progreso=None):
     from salida.escaneado import textoPaginas
     return textoPaginas(pdf, config, cache, avance=avance, cancelado=cancelado, etiqueta=etiqueta,
@@ -319,6 +332,7 @@ def analizarPdfs(pdfs: list[Path], config: dict, cache, reglas: dict,
     from ocr.procesador import CanceladoPorUsuario
     avance = avance or (lambda t: None)
     omitidos: list[Path] = []
+    errores: dict[Path, str] = {}       # PDF que no se pudieron leer (vacios, danados...): van tambien en omitidos
     previas = list(previas or [])
     nombrar = nombrar or (lambda x: x.name)
     docs: list[DocPaquete] = []
@@ -344,6 +358,11 @@ def analizarPdfs(pdfs: list[Path], config: dict, cache, reglas: dict,
                 saltar.clear()
                 omitidos.append(pdf)
                 avance(etiqueta + "omitido (lo saltó el usuario)")
+                continue
+            except Exception as e:  # un archivo vacio o danado no detiene a los demas
+                omitidos.append(pdf)
+                errores[pdf] = motivoError(pdf, e)
+                avance(etiqueta + "no se pudo leer: " + errores[pdf])
                 continue
             nombre = nombrar(pdf)
         # dos expedientes pueden traer un "escaneo.pdf" cada uno: nombres unicos
@@ -384,7 +403,7 @@ def analizarPdfs(pdfs: list[Path], config: dict, cache, reglas: dict,
     membretes = lineasRepetidas(todos_textos)
 
     return {"docs": docs, "quitadas": quitadas_total, "nombres": nombres, "lecturas": lecturas, "omitidos": omitidos,
-            "paginas": total_paginas, "textos": todos_textos, "membretes": membretes}
+            "errores": errores, "paginas": total_paginas, "textos": todos_textos, "membretes": membretes}
 
 
 def armarPaquete(entradas: list[str | Path], config: dict, convenio: str = "",
@@ -410,7 +429,8 @@ def armarPaquete(entradas: list[str | Path], config: dict, convenio: str = "",
     cache = CacheOcr(Path(cache_ruta) if cache_ruta else None)
     a = analizarPdfs(pdfs, config, cache, reglas, avance, cancelado, previas, progreso=progreso, saltar=saltar)
     if not a["nombres"]:
-        raise ValueError("Se saltaron todos los archivos: no quedó nada para armar el paquete.")
+        motivo = "; ".join(f"{p.name}: {m}" for p, m in a["errores"].items()) or "se saltaron todos los archivos"
+        raise ValueError(f"No quedó nada para armar el paquete ({motivo}).")
     docs, quitadas_total, nombres, lecturas = a["docs"], a["quitadas"], a["nombres"], a["lecturas"]
     total_paginas, todos_textos, membretes = a["paginas"], a["textos"], a["membretes"]
 
@@ -457,7 +477,7 @@ def armarPaquete(entradas: list[str | Path], config: dict, convenio: str = "",
     return {"carpeta": carpeta, "partes": partes, "completo": completo, "indice": indice,
             "convenio": convenio, "pdfs": nombres, "lecturas": lecturas, "datos": datos,
             "resumen": resumen, "docs": docs, "checklist": checklist, "bytes": caracteres,
-            "omitidos": a["omitidos"]}
+            "omitidos": a["omitidos"], "errores": a["errores"]}
 
 
 def claveNumero(numero: str) -> str:

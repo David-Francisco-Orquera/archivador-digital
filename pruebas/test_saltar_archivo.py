@@ -92,3 +92,28 @@ def test_barras():
     assert b.saltar.is_set() and not b.b_saltar.isEnabled()
     b.terminar()
     assert not b.isVisible()
+
+
+def test_archivo_vacio_o_danado_no_detiene_nada(tmp_path):
+    """Un PDF vacio (0 bytes) o danado se anota como "no se pudo leer" y se sigue con los demas."""
+    import openpyxl
+
+    from salida.carpeta_convenio import escribirInventario, inventariar
+    from salida.paquete_cierre import armarPaquete
+    c = tmp_path / "33-PSM-2020_AMBUQUI"
+    _pdf(c / "01_HABILITANTES" / "conv.pdf", CONVENIO)
+    vacio = c / "DOCUMENTOS ESCANEADOS" / "revision_manual" / "SIN_FECHA_Convocatoria.pdf"
+    vacio.parent.mkdir(parents=True)
+    vacio.write_bytes(b"")
+    (c / "danado.pdf").write_bytes(b"%PDF-1.4 esto no es un pdf")
+    inv = inventariar(c, {})
+    assert inv.pdfs == [os.path.join("01_HABILITANTES", "conv.pdf")] and not inv.omitidos
+    assert inv.errores[os.path.relpath(vacio, c)] == "archivo vacío (0 bytes)"
+    assert inv.errores["danado.pdf"].startswith("PDF dañado")
+    wb = openpyxl.load_workbook(escribirInventario(inv))
+    assert "NO SE PUDIERON LEER" in wb["Resumen"]["A2"].value
+    assert sum(x.value == "No se pudo leer" for x in wb["Documentos"]["I"]) == 2
+    r = armarPaquete([c], {}, destino=tmp_path / "p")
+    assert r["pdfs"] == ["conv.pdf"] and len(r["errores"]) == 2 and r["resumen"]["Archivos omitidos"] == 2
+    with pytest.raises(ValueError, match="vacío"):
+        armarPaquete([vacio], {}, destino=tmp_path / "q")
