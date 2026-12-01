@@ -11,7 +11,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QBrush, QColor, QTextCharFormat, QTextCursor, QTextDocument
 from PySide6.QtWidgets import (QAbstractItemView, QStyledItemDelegate, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel,
-                               QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QSplitter,
+                               QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QSplitter, QTabWidget,
                                QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget)
 
 from piezas import rutas
@@ -98,7 +98,7 @@ class Ventana(vq.VentanaBase):
 
         # --- fila 1: la matriz
         f1 = QHBoxLayout()
-        f1.addWidget(QLabel("<b>Matriz:</b>"))
+        f1.addWidget(QLabel("<b>Su matriz (ahí se guarda todo):</b>"))
         self.boton("Crear matriz nueva...", self.crear_matriz, f1, "Parte 1: una matriz vacía lista para llenar")
         self.boton("Abrir matriz...", self.elegir_matriz, f1, "La matriz Excel donde se agregan las filas")
         self.lbl_matriz = QLabel("(ninguna)")
@@ -190,9 +190,31 @@ class Ventana(vq.VentanaBase):
         det.addLayout(botones)
         ld.addLayout(det, 0)
 
+        # --- pestaña 2: toda la matriz, tal como quedará al guardar
+        toda = QWidget()
+        lt = QVBoxLayout(toda)
+        lt.setContentsMargins(0, 0, 0, 0)
+        self.lbl_toda = QLabel("")
+        self.lbl_toda.setWordWrap(True)
+        lt.addWidget(self.lbl_toda)
+        self.tabla_toda = QTableWidget(0, len(nucleo.COLUMNAS))
+        self.tabla_toda.setHorizontalHeaderLabels([f"{c[0]}\n{c[2]}" for c in nucleo.COLUMNAS])
+        self.tabla_toda.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.tabla_toda.setWordWrap(True)
+        for i, c in enumerate(nucleo.COLUMNAS):
+            self.tabla_toda.setColumnWidth(i, 40 if c[1] == "n" else 95 if c[1] in nucleo.FECHAS or c[1] == "estado"
+                                           else 170)
+        self.tabla_toda.verticalHeader().setDefaultSectionSize(60)
+        lt.addWidget(self.tabla_toda, 1)
+
+        self.pestanas = QTabWidget()
+        self.pestanas.addTab(der, "1. Revisar el informe")
+        self.pestanas.addTab(toda, "2. Toda mi matriz (vista previa)")
+        self.pestanas.currentChanged.connect(lambda i: i == 1 and self.pintar_toda())
+
         sp = QSplitter(Qt.Orientation.Horizontal)
         sp.addWidget(izq)
-        sp.addWidget(der)
+        sp.addWidget(self.pestanas)
         sp.setSizes([480, 920])
         self.cuerpo.addWidget(sp, 1)
 
@@ -485,6 +507,61 @@ class Ventana(vq.VentanaBase):
         quedan = r.contar()
         self.estado.setText(f"Quedan {quedan['revisar']} por revisar y {quedan['falta']} que faltan en este informe.")
 
+    # ------------------------------------------------------------- vista de toda la matriz
+    def pendientes(self) -> list[int]:
+        return [i for i, r in enumerate(self.resultados) if i not in self.guardados and r.filas
+                and not (r.avisos and r.informe.error)]
+
+    def pintar_toda(self):
+        t = self.tabla_toda
+        t.setRowCount(0)
+        if self.ruta_matriz is None:
+            self.lbl_toda.setText("Primero abra su matriz (arriba, «Abrir matriz...»).")
+            return
+        try:
+            viejas = matriz.leer_filas(self.ruta_matriz)
+            nuevas = [(i, f) for i in self.pendientes() for f in self.resultados[i].filas]
+            destino = matriz.filas_destino(self.ruta_matriz, len(nuevas))
+        except Exception as e:  # noqa: BLE001
+            self.lbl_toda.setText(f"No se pudo leer la matriz: {e}")
+            return
+        filas = [(r, "vieja", vals, None) for r, vals in viejas]
+        filas += [(r, "nueva", None, (i, f)) for r, (i, f) in zip(destino, nuevas)]
+        filas.sort(key=lambda x: x[0])
+        t.setRowCount(len(filas))
+        estados = []
+        gris = QBrush(vq.GRIS)
+        for k, (r, tipo, vals, nueva) in enumerate(filas):
+            if tipo == "vieja":
+                cab = QTableWidgetItem(f"fila {r}")
+                for ci in range(len(nucleo.CLAVES)):
+                    v = vals[ci] if ci else str(r - 9)
+                    txt = v.strftime("%d/%m/%Y") if isinstance(v, dt.date) else ("" if v is None else str(v))
+                    it = QTableWidgetItem(txt)
+                    it.setBackground(gris)
+                    it.setToolTip("Ya estaba en su matriz")
+                    t.setItem(k, ci, it)
+                if vals[nucleo.CLAVES.index("articulo")]:
+                    estados.append(str(vals[nucleo.CLAVES.index("estado")] or ""))
+            else:
+                i, f = nueva
+                cab = QTableWidgetItem(f"fila {r} ★ nueva")
+                for ci, clave in enumerate(nucleo.CLAVES):
+                    c = f[clave] if clave != "n" else nucleo.Celda(str(r - 9))
+                    it = QTableWidgetItem(c.texto())
+                    it.setBackground(QBrush(COLORES.get(c.estado, COLORES["vacio"])))
+                    it.setToolTip(f"Nueva, de «{self.resultados[i].nombre}»" + (f"\n{c.nota}" if c.nota else ""))
+                    t.setItem(k, ci, it)
+                if f["articulo"].valor:
+                    estados.append(f["estado"].texto())
+            t.setVerticalHeaderItem(k, cab)
+        n_nuevas = len(nuevas)
+        donde = f" (filas {min(destino)} a {max(destino)})" if destino else ""
+        self.lbl_toda.setText(
+            f"<b>Así quedará su matriz «{self.ruta_matriz.name}» al guardar.</b> No se crea otra matriz: las filas "
+            f"nuevas se agregan a la misma.<br>En gris: {len(viejas)} filas que ya tenía. En color: {n_nuevas} "
+            f"filas nuevas{donde}, todavía sin guardar.<br><i>{matriz.resumen(estados)}</i>")
+
     # ------------------------------------------------------------- guardar
     def guardar(self):
         if self.ruta_matriz is None:
@@ -519,6 +596,8 @@ class Ventana(vq.VentanaBase):
         except PermissionError as e:
             return self.error(str(e))
         self.guardados.update(a_guardar)
+        if self.pestanas.currentIndex() == 1:
+            self.pintar_toda()
         self.usar_matriz(self.ruta_matriz)
         self._rotular_lista()
         if self.pregunta(f"Listo: {len(escritas)} filas guardadas (filas {min(escritas)} a {max(escritas)}).\n"

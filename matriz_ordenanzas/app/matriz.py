@@ -214,3 +214,46 @@ def escribir(ruta: str | Path, informes: list[list[dict[str, Celda]]], reemplaza
 
 def letra(i: int) -> str:
     return get_column_letter(i + 1)
+
+
+# ------------------------------------------------------------------ vista previa de toda la matriz
+def leer_filas(ruta: str | Path) -> list[tuple[int, list]]:
+    """Las filas que ya tiene la matriz: (número de fila en Excel, valores de A..AB)."""
+    wb = openpyxl.load_workbook(str(ruta))
+    try:
+        ws = _hoja(wb)
+        fin = _ultima_fila_datos(ws)
+        out = []
+        for r in range(PRIMERA, fin + 1):
+            if _usada(ws, r):
+                vals = [ws.cell(r, c).value for c in range(1, 29)]
+                vals = [(v.date() if isinstance(v, dt.datetime) else v) for v in vals]
+                out.append((r, vals))
+        return out
+    finally:
+        wb.close()
+
+
+def filas_destino(ruta: str | Path, cuantas: int) -> list[int]:
+    """En qué filas del Excel caerían `cuantas` filas nuevas (las primeras libres; si se acaban, debajo)."""
+    wb = openpyxl.load_workbook(str(ruta))
+    try:
+        ws = _hoja(wb)
+        fin = _ultima_fila_datos(ws)
+        libres = [r for r in range(PRIMERA, fin + 1) if not _usada(ws, r)]
+    finally:
+        wb.close()
+    while len(libres) < cuantas:
+        fin += 1
+        libres.append(fin)
+    return libres[:cuantas]
+
+
+def resumen(estados: list[str]) -> str:
+    """Lo mismo que calcula la fila 6 del Excel."""
+    n = len(estados)
+    c = {e: sum(1 for x in estados if x == e) for e in ("Cumplida", "Parcial", "Pendiente", "No aplica")}
+    aplican = n - c["No aplica"]
+    pct = f"{round(100 * c['Cumplida'] / aplican)}%" if aplican > 0 else "—"
+    return (f"Obligaciones: {n} · Cumplidas: {c['Cumplida']} · Parciales: {c['Parcial']} · "
+            f"Pendientes: {c['Pendiente']} · No aplica: {c['No aplica']} · % de cumplimiento: {pct}")

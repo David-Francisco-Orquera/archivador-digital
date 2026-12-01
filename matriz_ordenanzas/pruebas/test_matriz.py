@@ -173,3 +173,31 @@ def test_lista_de_estado_en_la_tabla(tmp_path, monkeypatch):
     assert w.resultados[0].filas[2]["estado"].estado == "corregido"
     w.close()
     app.processEvents()
+
+
+def test_vista_de_toda_la_matriz(tmp_path, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from app import ejemplo, matriz, nucleo, ventana
+    app = QApplication.instance() or QApplication([])
+    m = matriz.crear(tmp_path / "m.xlsx")
+    r = nucleo.extraer(lector_de(ejemplo.crear_docx(tmp_path / "a.docx")))
+    matriz.escribir(m, [r.filas])                               # ya tenía 3 filas (10-12)
+    assert matriz.filas_destino(m, 2) == [13, 14]
+    w = ventana.Ventana()
+    w.usar_matriz(m)
+    w.ver_llenado.setChecked(False)
+    w._cargados(nucleo.procesar(None, [str(ejemplo.crear_pdf(tmp_path / "b.pdf"))]))
+    w.pestanas.setCurrentIndex(1)
+    t = w.tabla_toda
+    assert t.rowCount() == 6
+    assert t.verticalHeaderItem(0).text() == "fila 10" and "nueva" in t.verticalHeaderItem(3).text()
+    assert "3 filas que ya tenía" in w.lbl_toda.text() and "filas 13 a 15" in w.lbl_toda.text()
+    assert "Obligaciones: 6" in w.lbl_toda.text()
+    w.close()
+    app.processEvents()
+
+
+def lector_de(ruta):
+    from app import lector
+    return lector.armar(ruta)
