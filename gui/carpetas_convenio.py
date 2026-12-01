@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from config.cargador import cargarConfig
+from gui.barra_archivos import BarrasArchivos
 from gui.herramientas_comun import guardar_json, leer_json, ruta_datos
 from salida import carpeta_convenio as cc
 
@@ -40,6 +41,7 @@ def _kb(n: int) -> str:
 
 class _Trabajo(QObject):
     avance = Signal(str)
+    progreso = Signal(int, int, str, int, int)
     terminado = Signal(object)
     fallo = Signal(str)
 
@@ -47,6 +49,7 @@ class _Trabajo(QObject):
         super().__init__()
         self.raiz, self.nuevos, self.financiero = raiz, nuevos, financiero
         self.parar = threading.Event()
+        self.saltar = threading.Event()
 
     def ejecutar(self):
         try:
@@ -59,7 +62,8 @@ class _Trabajo(QObject):
                 etiqueta = f"[{k}/{len(convenios)}] {c.name}: "
                 inv = cc.inventariar(c, cargarConfig(), cache_ruta=ruta_datos("cache_ocr_paquete.json"),
                                      avance=lambda t, e=etiqueta: self.avance.emit(e + t),
-                                     cancelado=self.parar.is_set, nuevos=self.nuevos)
+                                     cancelado=self.parar.is_set, nuevos=self.nuevos,
+                                     progreso=self.progreso.emit, saltar=self.saltar)
                 inv.propuesta = cc.proponerOrden(inv, financiero=self.financiero)
                 if not self.nuevos:      # con documentos nuevos el inventario se actualiza al aplicar
                     try:
@@ -121,6 +125,8 @@ class PantallaCarpetas(QWidget):
         self.lbl.setWordWrap(True)
         self.lbl.setObjectName("resumen")
         v.addWidget(self.lbl)
+        self.barras = BarrasArchivos()
+        v.addWidget(self.barras)
 
         self.t_conv = QTableWidget(0, 7)
         self.t_conv.setHorizontalHeaderLabels(["Convenio", "PDF", "Págs.", "Documentos", "Repetidos",
@@ -229,7 +235,10 @@ class PantallaCarpetas(QWidget):
         self.trabajo = trabajo
         self.trabajo.moveToThread(self.hilo)
         self.hilo.started.connect(self.trabajo.ejecutar)
+        self.trabajo.saltar = self.barras.saltar
+        self.barras.empezar()
         self.trabajo.avance.connect(self.lbl.setText)
+        self.trabajo.progreso.connect(self.barras.avanzar)
         self.trabajo.terminado.connect(self._alTerminar)
         self.trabajo.fallo.connect(self._alFallar)
         self.trabajo.terminado.connect(self.hilo.quit)
@@ -243,6 +252,7 @@ class PantallaCarpetas(QWidget):
             self.lbl.setText("Deteniendo… (lo ya leído queda guardado)")
 
     def _alFallar(self, msg: str):
+        self.barras.terminar()
         self.b_revisar.setEnabled(True)
         self.b_detener.setEnabled(False)
         self.b_nuevos.setEnabled(bool(self._actual()))
@@ -253,6 +263,7 @@ class PantallaCarpetas(QWidget):
         QMessageBox.critical(self, "No se pudo revisar", msg)
 
     def _alTerminar(self, r: dict):
+        self.barras.terminar()
         self.b_revisar.setEnabled(True)
         self.b_detener.setEnabled(False)
         if r.get("nuevos"):
@@ -277,6 +288,9 @@ class PantallaCarpetas(QWidget):
                  f"documentos, {rep} archivos repetidos. Elija un convenio para ver la propuesta de orden. "
                  "El detalle (qué hay, dónde y qué falta) está en el inventario Excel de cada convenio")
         texto += f" y el resumen de todos en «{self.general.name}»." if self.general else "."
+        omit = [f"{i.convenio}: {x}" for i in self.inventarios for x in i.omitidos]
+        if omit:
+            texto += f" OMITIDOS (los saltó usted, no se revisaron): {'; '.join(omit)}."
         if r["avisos"]:
             texto += " Ojo: " + "; ".join(r["avisos"]) + "."
         self.lbl.setText(texto)

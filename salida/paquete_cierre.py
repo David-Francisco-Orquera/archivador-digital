@@ -164,9 +164,10 @@ class DocPaquete:
 
 
 # ====================================================================== lectura
-def _leerPdf(pdf: Path, config: dict, cache, avance, cancelado, etiqueta: str):
+def _leerPdf(pdf: Path, config: dict, cache, avance, cancelado, etiqueta: str, progreso=None):
     from salida.escaneado import textoPaginas
-    return textoPaginas(pdf, config, cache, avance=avance, cancelado=cancelado, etiqueta=etiqueta)
+    return textoPaginas(pdf, config, cache, avance=avance, cancelado=cancelado, etiqueta=etiqueta,
+                        progreso=progreso)
 
 
 def separarDocumentos(textos: list[str], confs: list[float], reglas_orden: dict | None = None
@@ -307,10 +308,17 @@ def textoLimpio(texto: str, repetidas: set[str]) -> str:
 # ====================================================================== principal
 def analizarPdfs(pdfs: list[Path], config: dict, cache, reglas: dict,
                  avance: Callable[[str], None] | None = None, cancelado: Callable[[], bool] | None = None,
-                 previas: list | None = None, nombrar: Callable[[Path], str] | None = None) -> dict:
+                 previas: list | None = None, nombrar: Callable[[Path], str] | None = None,
+                 progreso: Callable[[int, int, str, int, int], None] | None = None,
+                 saltar=None) -> dict:
     """Lee (o toma lo ya leido), quita paginas repetidas, separa documentos y marca copias.
-    nombrar: como se llama cada PDF en los resultados (por defecto su nombre de archivo)."""
+    nombrar: como se llama cada PDF en los resultados (por defecto su nombre de archivo).
+    progreso(archivo, archivos, nombre, paginas_listas, paginas): para las barras de la pantalla.
+    saltar: threading.Event; si el usuario lo activa, se deja de leer el archivo actual (queda en
+    "omitidos", sin documentos) y se sigue con el siguiente. Lo ya leido de el queda en el cache."""
+    from ocr.procesador import CanceladoPorUsuario
     avance = avance or (lambda t: None)
+    omitidos: list[Path] = []
     previas = list(previas or [])
     nombrar = nombrar or (lambda x: x.name)
     docs: list[DocPaquete] = []
@@ -324,7 +332,19 @@ def analizarPdfs(pdfs: list[Path], config: dict, cache, reglas: dict,
         etiqueta = f"[{n}/{len(fuentes)}] {pdf.name if pdf is not None else nombre}: "
         if pdf is not None:
             avance(etiqueta + "leyendo…")
-            leidas = _leerPdf(pdf, config, cache, avance, cancelado, etiqueta)
+            if saltar is not None:
+                saltar.clear()
+            prog = (lambda h, t, n=n, x=pdf.name: progreso(n, len(fuentes), x, h, t)) if progreso else None
+            parar = (lambda: bool((cancelado and cancelado()) or saltar.is_set())) if saltar is not None else cancelado
+            try:
+                leidas = _leerPdf(pdf, config, cache, avance, parar, etiqueta, prog)
+            except CanceladoPorUsuario:
+                if saltar is None or not saltar.is_set() or (cancelado and cancelado()):
+                    raise
+                saltar.clear()
+                omitidos.append(pdf)
+                avance(etiqueta + "omitido (lo saltó el usuario)")
+                continue
             nombre = nombrar(pdf)
         # dos expedientes pueden traer un "escaneo.pdf" cada uno: nombres unicos
         base, k = nombre, 2
@@ -363,7 +383,7 @@ def analizarPdfs(pdfs: list[Path], config: dict, cache, reglas: dict,
     _marcarCopias(docs, reglas)
     membretes = lineasRepetidas(todos_textos)
 
-    return {"docs": docs, "quitadas": quitadas_total, "nombres": nombres, "lecturas": lecturas,
+    return {"docs": docs, "quitadas": quitadas_total, "nombres": nombres, "lecturas": lecturas, "omitidos": omitidos,
             "paginas": total_paginas, "textos": todos_textos, "membretes": membretes}
 
 
@@ -372,8 +392,10 @@ def armarPaquete(entradas: list[str | Path], config: dict, convenio: str = "",
                  avance: Callable[[str], None] | None = None,
                  cancelado: Callable[[], bool] | None = None,
                  reglas: dict | None = None,
-                 previas: list[tuple[str, list[tuple[str, float]]]] | None = None) -> dict:
-    """previas: PDF ya leidos antes (nombre, [(texto, confianza) por pagina]), van primero y no se
+                 previas: list[tuple[str, list[tuple[str, float]]]] | None = None,
+                 progreso=None, saltar=None) -> dict:
+    """progreso y saltar: ver analizarPdfs (barra por archivo y "Saltar este archivo").
+    previas: PDF ya leidos antes (nombre, [(texto, confianza) por pagina]), van primero y no se
     vuelven a leer (los usa el seguimiento por expedientes de salida/seguimiento_cierre.py)."""
     from salida.escaneado import CacheOcr
     from salida.lote import listarPdfs
@@ -386,7 +408,9 @@ def armarPaquete(entradas: list[str | Path], config: dict, convenio: str = "",
     if not pdfs and not previas:
         raise ValueError("No se encontraron archivos PDF en lo elegido.")
     cache = CacheOcr(Path(cache_ruta) if cache_ruta else None)
-    a = analizarPdfs(pdfs, config, cache, reglas, avance, cancelado, previas)
+    a = analizarPdfs(pdfs, config, cache, reglas, avance, cancelado, previas, progreso=progreso, saltar=saltar)
+    if not a["nombres"]:
+        raise ValueError("Se saltaron todos los archivos: no quedó nada para armar el paquete.")
     docs, quitadas_total, nombres, lecturas = a["docs"], a["quitadas"], a["nombres"], a["lecturas"]
     total_paginas, todos_textos, membretes = a["paginas"], a["textos"], a["membretes"]
 
@@ -428,10 +452,12 @@ def armarPaquete(entradas: list[str | Path], config: dict, convenio: str = "",
         "Tokens del paquete (aprox.)": tokens,
         "Tokens mandando los PDF (aprox.)": tokens_imagen,
         "Partes": len(partes),
+        "Archivos omitidos": len(a["omitidos"]),
     }
     return {"carpeta": carpeta, "partes": partes, "completo": completo, "indice": indice,
             "convenio": convenio, "pdfs": nombres, "lecturas": lecturas, "datos": datos,
-            "resumen": resumen, "docs": docs, "checklist": checklist, "bytes": caracteres}
+            "resumen": resumen, "docs": docs, "checklist": checklist, "bytes": caracteres,
+            "omitidos": a["omitidos"]}
 
 
 def claveNumero(numero: str) -> str:

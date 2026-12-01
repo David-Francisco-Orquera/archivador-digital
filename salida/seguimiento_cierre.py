@@ -87,7 +87,7 @@ def agregarExpediente(entradas: list[str | Path], origen: str, config: dict, con
                       carpeta: str | Path | None = None, cache_ruta: str | Path | None = None,
                       avance: Callable[[str], None] | None = None,
                       cancelado: Callable[[], bool] | None = None, reglas: dict | None = None,
-                      hoy: _dt.datetime | None = None) -> dict:
+                      hoy: _dt.datetime | None = None, progreso=None, saltar=None) -> dict:
     """Agrega los PDF de `entradas` al convenio cuya carpeta de paquete es `carpeta` (o la que le
     toca a esos PDF). Devuelve lo mismo que armarPaquete mas: expediente, novedades, nuevos,
     ya_estaban, cambios (checklist) y estado."""
@@ -131,7 +131,10 @@ def agregarExpediente(entradas: list[str | Path], origen: str, config: dict, con
 
     r = armarPaquete([p for p, _ in nuevos_pdf], config, convenio=convenio or estado.get("convenio", ""),
                      destino=carpeta, cache_ruta=cache_ruta, avance=avance, cancelado=cancelado,
-                     reglas=reglas, previas=previas)
+                     reglas=reglas, previas=previas, progreso=progreso, saltar=saltar)
+    # un PDF saltado no queda en la memoria del convenio: la proxima vez se vuelve a ofrecer
+    omitidos = set(r.get("omitidos") or [])
+    nuevos_pdf = [(p, h) for p, h in nuevos_pdf if p not in omitidos]
     r["ya_estaban"] = ya_estaban
     r["expediente"] = len(estado["expedientes"])
     r["novedades"] = None
