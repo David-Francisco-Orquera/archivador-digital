@@ -26,7 +26,7 @@ COLORES = {"ok": vq.VERDE, "revisar": vq.AMARILLO, "falta": vq.ROJO, "corregido"
            "vacio": QColor("#FFFFFF")}
 EXPLICA = {"ok": "Tal cual del informe", "revisar": "Revisar", "falta": "Falta: el informe no lo trae",
            "corregido": "Corregido por usted", "vacio": "Vacío"}
-FILTRO = "Informes (*.docx *.pdf *.doc)"
+FILTRO = "Informes y anexos (*.docx *.pdf *.doc *.xlsx *.jpg *.jpeg *.png)"
 
 
 def _ajustes_ruta() -> Path:
@@ -295,7 +295,7 @@ class Ventana(vq.VentanaBase):
 
     def dropEvent(self, e):
         rutas_ = [u.toLocalFile() for u in e.mimeData().urls()]
-        rutas_ = [r for r in rutas_ if Path(r).suffix.lower() in (".docx", ".pdf", ".doc")]
+        rutas_ = [r for r in rutas_ if Path(r).suffix.lower() in (".docx", ".pdf", ".doc", ".xlsx", ".jpg", ".jpeg", ".png")]
         if rutas_:
             self.cargar(rutas_)
 
@@ -313,7 +313,15 @@ class Ventana(vq.VentanaBase):
             self.resultados.append(r)
             it = QListWidgetItem()
             self.lista.addItem(it)
+        avisos = nucleo.asignar_anexos([r for i, r in enumerate(self.resultados) if i not in self.guardados])
+        if avisos:
+            self.estado.setText(" · ".join(avisos)[:300])
         self._rotular_lista()
+        if self.actual >= 0:
+            self.pintar_tabla()
+        informes = [primero + k for k, r in enumerate(resultados) if r.filas]
+        if informes:
+            primero = informes[0]
         if resultados:
             self.lista.setCurrentRow(primero)
             self.mostrar_informe(primero, animar=self.ver_llenado.isChecked())
@@ -324,6 +332,8 @@ class Ventana(vq.VentanaBase):
             c = r.contar()
             if i in self.guardados:
                 txt, color = f"✓ guardado — {r.nombre}", vq.GRIS
+            elif r.anexo_de:
+                txt, color = f"📎 {r.nombre}: anexo de «{r.anexo_de}» (va en su columna Anexos)", vq.GRIS
             elif r.avisos and not r.filas:
                 txt, color = f"✗ {r.nombre}: {r.avisos[0]}", vq.ROJO
             else:

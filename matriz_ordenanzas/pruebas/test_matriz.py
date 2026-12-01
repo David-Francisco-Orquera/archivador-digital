@@ -277,3 +277,33 @@ def test_comparar_matriz_con_sus_informes(tmp_path):
         f["ordenanza"] = otro.filas[0]["ordenanza"]
     _, res2 = revision.comparar(matriz.leer_filas(m), [otro])
     assert "no encontré sus filas" in res2[0]
+
+
+def test_archivos_que_no_son_informes_van_como_anexos(tmp_path, monkeypatch):
+    import docx
+    from app import ejemplo, nucleo
+    inf = ejemplo.crear_docx(tmp_path / "IMI-DGA-2026-0123-M informe residuos.docx")
+    d = docx.Document()
+    d.add_paragraph("REGISTRO DE ASISTENCIA - Campaña de residuos, mayo 2026")
+    d.save(str(tmp_path / "asistencia residuos.docx"))
+    (tmp_path / "foto campaña.jpg").write_bytes(b"no es una imagen de verdad")
+    rs = nucleo.procesar(None, [str(inf), str(tmp_path / "asistencia residuos.docx"), str(tmp_path / "foto campaña.jpg")])
+    avisos = nucleo.asignar_anexos(rs)
+    assert len(avisos) == 2
+    assert rs[1].anexo_de == inf.name and rs[2].anexo_de == inf.name
+    anexos = rs[0].filas[2]["anexos"]
+    assert "Adjunto: asistencia residuos.docx (REGISTRO DE ASISTENCIA" in anexos.valor
+    assert "Adjunto: foto campaña.jpg" in anexos.valor and anexos.valor.startswith("Informe técnico 045-2026")
+    assert anexos.estado == "revisar" and "no es un informe" in anexos.nota
+    assert nucleo.asignar_anexos(rs) == []                       # no se repite
+    # en la pantalla: la lista lo muestra como anexo
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from app import ventana
+    app = QApplication.instance() or QApplication([])
+    w = ventana.Ventana()
+    w.ver_llenado.setChecked(False)
+    w._cargados(nucleo.procesar(None, [str(inf), str(tmp_path / "asistencia residuos.docx")]))
+    assert "anexo de" in w.lista.item(1).text() and w.lista.currentRow() == 0
+    w.close()
+    app.processEvents()

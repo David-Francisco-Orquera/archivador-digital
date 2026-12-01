@@ -76,6 +76,7 @@ class Resultado:
     informe: lector.Informe
     filas: list[dict[str, Celda]] = field(default_factory=list)
     avisos: list[str] = field(default_factory=list)
+    anexo_de: str = ""            # si no es un informe: nombre del informe del que es anexo
 
     @property
     def nombre(self) -> str:
@@ -521,3 +522,77 @@ def procesar(t, rutas: list[str], tecnico: str = "") -> list[Resultado]:
             t.avisar(i, len(rutas), Path(ruta).name)
         out.append(extraer(lector.armar(ruta), tecnico))
     return out
+
+
+# ------------------------------------------------------------------ archivos que no son informes: ¿anexos?
+_PALABRA = re.compile(r"[A-Z0-9]{4,}")
+_COMUNES = {"INFORME", "ORDENANZA", "ORDENANZAS", "CUMPLIMIENTO", "SIGNED", "FIRMADO", "ANEXO", "ANEXOS", "COPIA",
+            "SCAN", "SCANNED", "DOCUMENTO", "MUNICIPAL", "IMAGE"}
+
+
+def _palabras(t: str) -> set[str]:
+    return {w for w in _PALABRA.findall(sin_tildes(t)) if w not in _COMUNES and (not w.isdigit() or len(w) >= 5)}
+
+
+def describir(inf: lector.Informe) -> str:
+    """Primera línea con contenido, para saber qué es el archivo."""
+    for elementos in inf.secciones.values():
+        for e in elementos:
+            t = e.texto if e.tipo == "p" else " ".join(c for f in e.filas[:1] for c in f if c)
+            t = re.sub(r"\s+", " ", t or "").strip()
+            if len(t) > 8:
+                return t[:90]
+    return "sin texto (escaneado o imagen)"
+
+
+def asignar_anexos(resultados: list[Resultado]) -> list[str]:
+    """Los archivos que NO son informes se revisan como posibles anexos de un informe cargado y se anotan
+    en su columna ANEXOS (en amarillo, para confirmar). Devuelve lo que se hizo, para avisar."""
+    informes = [r for r in resultados if r.filas and not r.informe.error]
+    otros = [r for r in resultados if not r.filas and not r.anexo_de]
+    avisos = []
+    for o in otros:
+        if not informes:
+            break
+        carpeta, nombre = o.informe.ruta.parent, o.informe.ruta.stem
+        texto_o = " ".join(e.texto if e.tipo == "p" else " ".join(c for f in e.filas for c in f if c)
+                           for el in o.informe.secciones.values() for e in el)[:20000]
+        mejor, puntos_mejor, razon_mejor = None, -1, ""
+        for r in informes:
+            puntos, razones = 0, []
+            if r.informe.ruta.parent == carpeta:
+                puntos += 2
+                razones.append("está en la misma carpeta")
+            memo = r.filas[0]["memorando"].texto()
+            if memo and (memo in sin_tildes(nombre) or memo in sin_tildes(texto_o)):
+                puntos += 3
+                razones.append(f"menciona el memorando {memo}")
+            anexos_txt = r.filas[0]["anexos"].texto()
+            comunes_anexos = _palabras(nombre) & _palabras(anexos_txt)
+            if comunes_anexos:
+                puntos += 2
+                razones.append("el informe lo nombra en sus anexos")
+            comunes = _palabras(nombre) & _palabras(r.informe.ruta.stem)
+            if comunes:
+                puntos += min(2, len(comunes))
+                razones.append("su nombre se parece al del informe")
+            if puntos > puntos_mejor:
+                mejor, puntos_mejor, razon_mejor = r, puntos, ", ".join(razones)
+        if mejor is None or (len(informes) > 1 and puntos_mejor <= 0):
+            continue
+        if not razon_mejor:
+            razon_mejor = "vino junto con el informe"
+        o.anexo_de = mejor.nombre
+        linea = f"Adjunto: {o.nombre} ({describir(o.informe)})"
+        for f in mejor.filas:
+            c = f["anexos"]
+            if o.nombre in c.texto():
+                continue
+            previo = c.texto()
+            if sin_tildes(previo).strip(" .") in ("NO APLICA", "NINGUNO", "NINGUNA", ""):
+                previo = (previo + " (según el informe)") if previo else ""
+            nota = (c.nota + "\n" if c.nota else "") + (f"«{o.nombre}» no es un informe: se tomó como anexo porque "
+                                                       f"{razon_mejor}. Confirme.")
+            f["anexos"] = Celda((previo + "\n" if previo else "") + linea, "revisar", nota, o.nombre)
+        avisos.append(f"«{o.nombre}» no es un informe: lo puse como anexo de «{mejor.nombre}» ({razon_mejor}).")
+    return avisos
