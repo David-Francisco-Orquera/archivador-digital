@@ -123,6 +123,7 @@ class Inventario:
     ya_tenias: list = field(default_factory=list)      # (nuevo, donde ya esta) archivos identicos
     propuesta: list = field(default_factory=list)      # acciones de proponerOrden (las muestra la pantalla)
     omitidos: list = field(default_factory=list)       # PDF que el usuario salto (no se leyeron)
+    errores: dict = field(default_factory=dict)        # PDF que no se pudieron leer -> motivo (no van en omitidos)
 
     def donde(self, d: DocPaquete) -> str:
         return f"{d.pdf} pág. {d.pags}"
@@ -199,7 +200,8 @@ def inventariar(carpeta: str | Path, config: dict, cache_ruta: str | Path | None
     cache = CacheOcr(Path(cache_ruta) if cache_ruta else None)
     a = analizarPdfs(unicos, config, cache, reglas, avance, cancelado, nombrar=lambda p: rel[p],
                      progreso=progreso, saltar=saltar)
-    inv.omitidos = [rel[p] for p in a["omitidos"]]
+    inv.errores = {rel[p]: m for p, m in a["errores"].items()}
+    inv.omitidos = [rel[p] for p in a["omitidos"] if p not in a["errores"]]
     inv.docs, inv.pdfs, inv.paginas = a["docs"], a["nombres"], a["paginas"]
     inv.checklist = armarChecklist(inv.docs, reglas)
     for d in inv.docs:
@@ -269,7 +271,9 @@ def escribirInventario(inv: Inventario, ruta: Path | None = None, hoy: _dt.datet
     r.append([f"{inv.carpeta}  ·  revisado el {hoy:%d/%m/%Y %H:%M}  ·  {len(inv.pdfs)} PDF leídos, "
               f"{inv.paginas} páginas, {len(inv.docs)} documentos, {len(inv.repetidos)} archivos repetidos, "
               f"{len(inv.otros)} archivos de otro tipo (no se tocan)."
-              + (f" OMITIDOS (los saltó el usuario, no se revisaron): {'; '.join(inv.omitidos)}." if inv.omitidos else "")])
+              + (f" OMITIDOS (los saltó el usuario, no se revisaron): {'; '.join(inv.omitidos)}." if inv.omitidos else "")
+              + (f" NO SE PUDIERON LEER: {'; '.join(f'{k} ({m})' for k, m in inv.errores.items())}."
+                 if inv.errores else "")])
     r.append(["Automático: verificar. «Está» = el documento está en la carpeta; «Solo citado» = otro documento "
               "lo menciona pero no se encontró; «No hallado» = falta."])
     r.append([])
@@ -308,6 +312,11 @@ def escribirInventario(inv: Inventario, ruta: Path | None = None, hoy: _dt.datet
         d.append(["—", str(Path(*partes[:-1])) if len(partes) > 1 else "(raíz)", partes[-1], "", "", "", "", None,
                   "Omitido", "lo saltó el usuario: no se revisó (vuelva a Revisar sin saltarlo)"])
         d.cell(row=d.max_row, column=9).fill = PatternFill("solid", fgColor="FFEB9C")
+    for x, motivo in inv.errores.items():
+        partes = Path(x).parts
+        d.append(["—", str(Path(*partes[:-1])) if len(partes) > 1 else "(raíz)", partes[-1], "", "", "", "", None,
+                  "No se pudo leer", motivo + ": revíselo a mano (si está vacío, se puede borrar)"])
+        d.cell(row=d.max_row, column=9).fill = PatternFill("solid", fgColor="FFC7CE")
     d.freeze_panes = "A2"
     d.auto_filter.ref = f"A1:J{max(d.max_row, 1)}"
 

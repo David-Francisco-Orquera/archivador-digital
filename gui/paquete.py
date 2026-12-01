@@ -354,9 +354,14 @@ class PantallaPaquete(QWidget):
                        "conversación del convenio. El paquete completo también quedó al día. " + texto)
         elif r.get("ya_estaban") and not r["nuevos"] and r["expediente"] > 0:
             texto = "Esos PDF ya estaban en el convenio: no hay nada nuevo (se rearmó el paquete). " + texto
-        if r.get("omitidos"):
-            texto += (f" OMITIDOS (los saltó usted, no se leyeron): {', '.join(p.name for p in r['omitidos'])}. "
+        malos = r.get("errores") or {}
+        saltados = [p for p in r.get("omitidos") or [] if p not in malos]
+        if saltados:
+            texto += (f" OMITIDOS (los saltó usted, no se leyeron): {', '.join(p.name for p in saltados)}. "
                       "Vuelva a agregarlos cuando tenga tiempo.")
+        if malos:
+            texto += (" NO SE PUDIERON LEER y se siguió con los demás: "
+                      + "; ".join(f"{p.name} ({m})" for p, m in malos.items()) + ".")
         if s["Partes"] > 1 and not r.get("novedades"):
             texto += f" Está en {s['Partes']} partes: mándelas en orden."
         if r.get("maestro"):

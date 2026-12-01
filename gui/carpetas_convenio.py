@@ -60,10 +60,16 @@ class _Trabajo(QObject):
             resultados, avisos = [], []
             for k, c in enumerate(convenios, start=1):
                 etiqueta = f"[{k}/{len(convenios)}] {c.name}: "
-                inv = cc.inventariar(c, cargarConfig(), cache_ruta=ruta_datos("cache_ocr_paquete.json"),
-                                     avance=lambda t, e=etiqueta: self.avance.emit(e + t),
-                                     cancelado=self.parar.is_set, nuevos=self.nuevos,
-                                     progreso=self.progreso.emit, saltar=self.saltar)
+                try:
+                    inv = cc.inventariar(c, cargarConfig(), cache_ruta=ruta_datos("cache_ocr_paquete.json"),
+                                         avance=lambda t, e=etiqueta: self.avance.emit(e + t),
+                                         cancelado=self.parar.is_set, nuevos=self.nuevos,
+                                         progreso=self.progreso.emit, saltar=self.saltar)
+                except Exception as e:  # un convenio con problemas no detiene a los demas
+                    if type(e).__name__ == "CanceladoPorUsuario" or len(convenios) == 1:
+                        raise
+                    avisos.append(f"{c.name}: no se pudo revisar ({str(e) or type(e).__name__})")
+                    continue
                 inv.propuesta = cc.proponerOrden(inv, financiero=self.financiero)
                 if not self.nuevos:      # con documentos nuevos el inventario se actualiza al aplicar
                     try:
@@ -291,6 +297,10 @@ class PantallaCarpetas(QWidget):
         omit = [f"{i.convenio}: {x}" for i in self.inventarios for x in i.omitidos]
         if omit:
             texto += f" OMITIDOS (los saltó usted, no se revisaron): {'; '.join(omit)}."
+        malos = [f"{i.convenio}: {x} ({m})" for i in self.inventarios for x, m in i.errores.items()]
+        if malos:
+            texto += (f" NO SE PUDIERON LEER y se siguió con los demás: {'; '.join(malos)}. "
+                      "Están en la hoja Documentos del inventario.")
         if r["avisos"]:
             texto += " Ojo: " + "; ".join(r["avisos"]) + "."
         self.lbl.setText(texto)
