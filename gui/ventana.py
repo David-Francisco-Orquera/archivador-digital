@@ -532,6 +532,7 @@ QLabel#zona { border: 2px dashed #8EA9DB; border-radius: 10px; background: #F2F6
 QLabel#aviso { color: #B71C1C; font-weight: bold; }
 QLabel#resumen { font-size: 12pt; font-weight: bold; color: #1F3864; }
 QPushButton { padding: 6px 14px; }
+QPushButton:disabled { color: #A6A6A6; }
 QPushButton#principal { background: #305496; color: white; font-weight: bold; border-radius: 5px; }
 QPushButton#principal:disabled { background: #9DB0D3; }
 QListWidget { font-size: 12pt; }
