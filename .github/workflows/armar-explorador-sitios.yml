@@ -44,9 +44,10 @@ jobs:
         run: python -m pip install -r requisitos_armado.txt
 
       - name: Pruebas
+        timeout-minutes: 15
         shell: pwsh
         run: |
-          python -X faulthandler -m pytest biblioteca/pruebas "$env:CARPETA/pruebas" -q -p no:cacheprovider
+          python -u -X faulthandler -m pytest biblioteca/pruebas "$env:CARPETA/pruebas" -v -p no:cacheprovider -o faulthandler_timeout=90
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Armar paquete
