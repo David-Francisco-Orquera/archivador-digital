@@ -25,13 +25,21 @@ from pathlib import Path
 from typing import Callable
 
 from salida.paquete_cierre import (COPIA, SUFIJO_CARPETA, DocPaquete, analizarPdfs, armarChecklist,
-                                   cargarReglas, fechaCorta)
+                                   cargarReglas, fechaCorta, rangos)
 
 CUARENTENA = "_REPETIDOS_cuarentena"
 NOMBRE_INVENTARIO = "INVENTARIO_CARPETA.xlsx"
 SALTAR_CARPETAS = {CUARENTENA.lower(), "$recycle.bin", "system volume information"}
 SALTAR_ARCHIVOS = {"desktop.ini", "thumbs.db", ".ds_store"}
 _ES_CONVENIO = re.compile(r"^\s*\d{1,4}\s*-\s*[A-Za-z].*20\d\d")
+NUEVO = "[NUEVO] "
+REGISTRO_ORDEN = "_ORDEN_registro.csv"
+# subcarpetas de David: 00 control (Excel maestro), 01 habilitantes (todos los documentos),
+# 05 financiero (expedientes de Financiero tal como llegan), 06 campo (fotos, actas de visitas),
+# 09 informe de cierre (informes, versiones e indices). Lo demas es para ordenar.
+CARPETAS = {"00": "00_CONTROL", "01": "01_HABILITANTES", "05": "05_FINANCIERO", "06": "06_CAMPO",
+            "09": "09_INFORME_CIERRE"}
+PROTEGIDAS = {"00_", "05_", "06_", "09_"}
 _COPIA_EN_NOMBRE = re.compile(r"(\s-\s*copia|\bcopia\b|\bcopy\b|\(\d{1,2}\)\s*$)", re.I)
 
 
@@ -111,6 +119,9 @@ class Inventario:
     paginas: int = 0
     docs_por_pdf: dict = field(default_factory=dict)
     excel: Path | None = None
+    rutas: dict = field(default_factory=dict)          # nombre en el inventario -> ruta real
+    ya_tenias: list = field(default_factory=list)      # (nuevo, donde ya esta) archivos identicos
+    propuesta: list = field(default_factory=list)      # acciones de proponerOrden (las muestra la pantalla)
 
     def donde(self, d: DocPaquete) -> str:
         return f"{d.pdf} pág. {d.pags}"
@@ -121,8 +132,11 @@ class Inventario:
 
 def inventariar(carpeta: str | Path, config: dict, cache_ruta: str | Path | None = None,
                 avance: Callable[[str], None] | None = None, cancelado: Callable[[], bool] | None = None,
-                reglas: dict | None = None) -> Inventario:
+                reglas: dict | None = None, nuevos: list[str | Path] | None = None) -> Inventario:
+    """nuevos: PDF que llegaron (otro expediente, lo que separo el Archivador...) para cruzarlos con lo
+    que ya tiene el convenio: van al final, asi lo repetido son ellos y no lo que ya esta."""
     from salida.escaneado import CacheOcr
+    from salida.lote import listarPdfs
 
     carpeta = Path(carpeta)
     avance = avance or (lambda t: None)
@@ -133,7 +147,7 @@ def inventariar(carpeta: str | Path, config: dict, cache_ruta: str | Path | None
     for raiz, dirs, archivos in os.walk(carpeta):
         dirs[:] = sorted(d for d in dirs if d.lower() not in SALTAR_CARPETAS and not d.endswith(SUFIJO_CARPETA))
         for nom in sorted(archivos):
-            if nom.lower() in SALTAR_ARCHIVOS or nom.startswith("~$"):
+            if nom.lower() in SALTAR_ARCHIVOS or nom.startswith("~$") or nom.startswith(REGISTRO_ORDEN[:7]):
                 continue
             ruta = Path(raiz) / nom
             if ruta.suffix.lower() == ".pdf":
@@ -146,6 +160,15 @@ def inventariar(carpeta: str | Path, config: dict, cache_ruta: str | Path | None
                     pass
     rel = {p: str(p.relative_to(carpeta)) for p in pdfs}
     pdfs.sort(key=lambda p: rango(rel[p]))
+    for p in listarPdfs(nuevos or []):
+        if p in rel or carpeta in p.parents:
+            continue
+        nombre, k = NUEVO + p.name, 2
+        while nombre in rel.values():
+            nombre, k = f"{NUEVO}{p.stem} ({k}){p.suffix}", k + 1
+        rel[p] = nombre
+        pdfs.append(p)
+    inv.rutas = {r: p for p, r in rel.items()}
 
     # 1) archivos identicos (byte a byte): se lee solo uno
     unicos, por_huella = [], {}
@@ -159,7 +182,10 @@ def inventariar(carpeta: str | Path, config: dict, cache_ruta: str | Path | None
         except OSError:
             continue
         if h in por_huella:
-            inv.repetidos.append(Repetido(rel[p], rel[por_huella[h]], "archivo idéntico", p.stat().st_size))
+            if not rel[p].startswith(NUEVO):
+                inv.repetidos.append(Repetido(rel[p], rel[por_huella[h]], "archivo idéntico", p.stat().st_size))
+            else:
+                inv.ya_tenias.append((rel[p], rel[por_huella[h]]))
         else:
             por_huella[h] = p
             unicos.append(p)
@@ -182,6 +208,8 @@ def inventariar(carpeta: str | Path, config: dict, cache_ruta: str | Path | None
         if not propios or any(d.detalle != COPIA for d in propios):
             continue
         otros = {ids[d.copia_de].pdf for d in propios if d.copia_de in ids}
+        if nombre.startswith(NUEVO) or Path(nombre).parts[0][:3] in PROTEGIDAS:
+            continue    # lo nuevo se informa aparte; financiero, campo, control y cierre no se vacian
         if otros and nombre not in otros:
             ruta = carpeta / nombre
             inv.repetidos.append(Repetido(nombre, "; ".join(sorted(otros)), "su contenido ya está en otro archivo",
@@ -375,3 +403,218 @@ def borrarCuarentena(carpeta: str | Path) -> int:
         rm.borrar_sesion_definitivo(str(s))
         n += k
     return n
+
+
+# ---------------------------------------------------------------------- propuesta de orden
+SEPARAR, MOVER, COPIAR, CUARENTENA_ACCION, YA_ESTA = "Separar", "Mover", "Copiar", "Cuarentena", "Ya lo tienes"
+__all__ = ["rangos"]  # rangos se usa desde la pantalla
+_FOTOS = {".jpg", ".jpeg", ".png", ".heic", ".gif", ".bmp", ".tif", ".tiff", ".mp4", ".mov", ".3gp"}
+_CIERRE = re.compile(r"(?i)informe|indice|índice|entrega|liquidaci|cierre")
+_MAESTRO = re.compile(r"(?i)registro[\s_-]*maestro")
+
+
+@dataclass
+class Accion:
+    tipo: str               # Separar / Mover / Copiar / Cuarentena / Ya lo tienes
+    origen: str             # nombre en el inventario (relativo, o "[NUEVO] archivo.pdf")
+    destino: str            # relativo a la carpeta del convenio ("" si no se copia)
+    motivo: str
+    paginas: list[int] = field(default_factory=list)   # 0-based, para Separar
+    marcada: bool = True
+    repetido: Repetido | None = None
+
+
+def carpetaReal(carpeta: Path, codigo: str) -> str:
+    """La subcarpeta que ya tiene el usuario con ese numero (01_HABILITANTES...), o la estandar."""
+    if carpeta.is_dir():
+        for c in sorted(carpeta.iterdir()):
+            if c.is_dir() and c.name.startswith(codigo + "_"):
+                return c.name
+    return CARPETAS[codigo]
+
+
+def nombreDocumento(d: DocPaquete) -> str:
+    from salida.pdf_capa_texto import sanearNombre
+    return sanearNombre(f"{d.fecha or 'SIN_FECHA'}_{d.tipo}_{d.numero or 'SIN_NUMERO'}") + ".pdf"
+
+
+def _libre(carpeta: Path, rel: str, usados: set[str]) -> str:
+    base, ext = os.path.splitext(rel)
+    cand, n = rel, 2
+    while (carpeta / cand).exists() or cand.lower() in usados:
+        cand, n = f"{base}_({n}){ext}", n + 1
+    usados.add(cand.lower())
+    return cand
+
+
+def _en(rel: str) -> str:
+    """Subcarpeta de primer nivel donde esta (o "" si esta suelto en la raiz o es nuevo)."""
+    partes = Path(rel).parts
+    return partes[0] if len(partes) > 1 and not rel.startswith(NUEVO) else ""
+
+
+def proponerOrden(inv: Inventario, financiero: bool = False) -> list[Accion]:
+    """Que hacer para que la carpeta quede como la ordena David. Nada se aplica sin que el
+    usuario lo acepte. financiero: los PDF nuevos son un expediente de Financiero (el archivo
+    entero va a 05_FINANCIERO, ademas de separar a 01 lo que no estaba)."""
+    c = inv.carpeta
+    hab, fin = carpetaReal(c, "01"), carpetaReal(c, "05")
+    usados: set[str] = set()
+    acciones: list[Accion] = []
+    ids = inv.porId()
+
+    # lo nuevo que ya estaba
+    for nuevo, donde in inv.ya_tenias:
+        acciones.append(Accion(YA_ESTA, nuevo, "", f"archivo idéntico a {donde}: no hace falta ponerlo", marcada=False))
+    nuevos_pdf = [n for n in inv.pdfs if n.startswith(NUEVO)]
+    for n in nuevos_pdf:
+        if financiero:
+            acciones.append(Accion(COPIAR, n, _libre(c, str(Path(fin) / n[len(NUEVO):]), usados),
+                                   "expediente de Financiero: se guarda entero"))
+        for d in inv.docs_por_pdf.get(n, []):
+            if d.detalle == COPIA and d.copia_de in ids:
+                o = ids[d.copia_de]
+                acciones.append(Accion(YA_ESTA, f"{n} pág. {d.pags}", "",
+                                       f"{d.titulo()}: ya está en {o.pdf} pág. {o.pags}", marcada=False))
+            else:
+                solo = len(inv.docs_por_pdf[n]) == 1
+                acciones.append(Accion(COPIAR if solo else SEPARAR, n,
+                                       _libre(c, str(Path(hab) / nombreDocumento(d)), usados),
+                                       f"{d.titulo()}: no lo tenías", paginas=list(d.paginas)))
+
+    # repetidos dentro de la carpeta -> cuarentena
+    for x in inv.repetidos:
+        acciones.append(Accion(CUARENTENA_ACCION, x.quitar, "", f"{x.motivo}; ya está en {x.conservar}",
+                               marcada=x.motivo == "archivo idéntico", repetido=x))
+    en_cuarentena = {x.quitar for x in inv.repetidos}
+
+    # documentos fuera de su lugar
+    for nombre in inv.pdfs:
+        if nombre.startswith(NUEVO) or nombre in en_cuarentena:
+            continue
+        sub = _en(nombre)
+        if sub.startswith("01_") or sub[:3] in {"00_", "06_", "09_"}:
+            continue
+        docs = [d for d in inv.docs_por_pdf.get(nombre, []) if d.detalle != COPIA]
+        todos = inv.docs_por_pdf.get(nombre, [])
+        if sub.startswith("05_"):
+            # el expediente de Financiero se queda como llego; a 01 va una copia de cada documento
+            for d in docs:
+                acciones.append(Accion(SEPARAR if len(todos) > 1 else COPIAR, nombre,
+                                       _libre(c, str(Path(hab) / nombreDocumento(d)), usados),
+                                       f"{d.titulo()}: está solo en el expediente de Financiero",
+                                       paginas=list(d.paginas)))
+            continue
+        if len(todos) == 1 and docs:
+            acciones.append(Accion(MOVER, nombre, _libre(c, str(Path(hab) / nombreDocumento(docs[0])), usados),
+                                   f"{docs[0].titulo()}: documento suelto fuera de {hab}"))
+        else:
+            for d in docs:
+                acciones.append(Accion(SEPARAR, nombre, _libre(c, str(Path(hab) / nombreDocumento(d)), usados),
+                                       f"{d.titulo()}: está dentro de un archivo de {len(todos)} documentos",
+                                       paginas=list(d.paginas)))
+
+    # otros archivos sueltos (Word, Excel, fotos) fuera de las carpetas
+    for nombre, _, _ in inv.otros:
+        if _en(nombre)[:3] in {"00_", "01_", "05_", "06_", "09_"}:
+            continue
+        p = Path(nombre)
+        if _MAESTRO.search(p.stem) and p.suffix.lower() in (".xlsx", ".xlsm", ".xls"):
+            destino, por = carpetaReal(c, "00"), "versión del Excel REGISTRO MAESTRO"
+        elif p.suffix.lower() in _FOTOS:
+            destino, por = carpetaReal(c, "06"), "foto o video (campo)"
+        elif _CIERRE.search(p.stem) and p.suffix.lower() in (".docx", ".doc", ".xlsx", ".xls", ".md"):
+            destino, por = carpetaReal(c, "09"), "informe, índice o entrega"
+        else:
+            continue
+        acciones.append(Accion(MOVER, nombre, _libre(c, str(Path(destino) / p.name), usados), por))
+    return acciones
+
+
+def aplicarOrden(inv: Inventario, acciones: list[Accion]) -> dict:
+    """Aplica las acciones marcadas. Separar y Copiar crean archivos nuevos (el original no se
+    toca); Mover y Cuarentena mueven. Todo queda en _ORDEN_registro.csv para deshacer."""
+    import csv
+    import shutil
+
+    import pymupdf as fitz
+
+    c = inv.carpeta
+    hechas, fallas = [], []
+    sesion = _dt.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    cuar = [a.repetido for a in acciones if a.marcada and a.tipo == CUARENTENA_ACCION and a.repetido]
+    registro = []
+    for a in acciones:
+        if not a.marcada or a.tipo in (CUARENTENA_ACCION, YA_ESTA):
+            continue
+        origen = Path(inv.rutas.get(a.origen) or c / a.origen)
+        destino = c / a.destino
+        try:
+            destino.parent.mkdir(parents=True, exist_ok=True)
+            if destino.exists():
+                raise FileExistsError(f"ya existe {a.destino}")
+            if a.tipo == SEPARAR:
+                with fitz.open(str(origen)) as doc, fitz.open() as nuevo:
+                    for i in a.paginas:
+                        nuevo.insert_pdf(doc, from_page=i, to_page=i)
+                    nuevo.save(str(destino), garbage=3, deflate=True)
+            elif a.tipo == COPIAR:
+                shutil.copy2(origen, destino)
+            elif a.tipo == MOVER:
+                shutil.move(str(origen), str(destino))
+            registro.append([sesion, a.tipo, str(origen), str(destino)])
+            hechas.append(a)
+        except Exception as e:  # se informa y se sigue con lo demas
+            fallas.append((a, str(e)))
+    movidos, fallidos, _ = moverRepetidos(inv, cuar) if cuar else ([], [], [])
+    if registro:
+        ruta = c / REGISTRO_ORDEN
+        nuevo = not ruta.exists()
+        with open(ruta, "a", newline="", encoding="utf-8-sig") as f:
+            w = csv.writer(f, delimiter=";")
+            if nuevo:
+                w.writerow(["sesion", "accion", "origen", "destino"])
+            w.writerows(registro)
+    return {"hechas": hechas, "fallas": fallas + [(None, f"{r}: {m}") for r, m in fallidos],
+            "cuarentena": movidos}
+
+
+def deshacerUltimoOrden(carpeta: str | Path) -> tuple[int, list[str]]:
+    """Deshace la ultima vez que se aplico el orden: borra lo que se creo (Separar/Copiar) y
+    devuelve lo que se movio. La cuarentena se devuelve aparte."""
+    import csv
+    import shutil
+
+    ruta = Path(carpeta) / REGISTRO_ORDEN
+    if not ruta.exists():
+        return 0, []
+    with open(ruta, newline="", encoding="utf-8-sig") as f:
+        filas = [x for x in csv.reader(f, delimiter=";")][1:]
+    if not filas:
+        return 0, []
+    ultima = filas[-1][0]
+    n, fallas = 0, []
+    for sesion, accion, origen, destino in reversed([x for x in filas if x[0] == ultima]):
+        try:
+            if accion == MOVER:
+                if Path(origen).exists():
+                    raise FileExistsError(f"ya hay otro archivo en {origen}")
+                Path(origen).parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(destino, origen)
+            elif Path(destino).exists():
+                Path(destino).unlink()
+            n += 1
+        except Exception as e:
+            fallas.append(f"{Path(destino).name}: {e}")
+    resto = [x for x in filas if x[0] != ultima]
+    with open(ruta, "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.writer(f, delimiter=";")
+        w.writerow(["sesion", "accion", "origen", "destino"])
+        w.writerows(resto)
+    if not resto:
+        ruta.unlink()
+    return n, fallas
+
+
+def hayOrdenParaDeshacer(carpeta: str | Path) -> bool:
+    return (Path(carpeta) / REGISTRO_ORDEN).exists()

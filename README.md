@@ -23,7 +23,7 @@ extrae tipo / número / fecha y genera un PDF buscable por documento con un
 | 12 | Informe de cierre: Excel REGISTRO MAESTRO pre-llenado | lista para revisión |
 | 13 | Informe de cierre: Word del informe desde el Excel maestro | lista para revisión |
 | 14 | Informe de cierre: convenio en curso, expedientes por partes (novedades) | lista para revisión |
-| 15 | Ordenar carpetas de convenio (pantalla 9): inventario, repetidos y cuarentena | lista para revisión |
+| 15 | Ordenar carpetas de convenio (pantalla 9): inventario, repetidos, cuarentena, propuesta de orden y cruce de lo nuevo | lista para revisión |
 
 ## Estructura del proyecto
 ```
@@ -181,6 +181,14 @@ archivos) y, si son varios convenios, `RESUMEN_CONVENIOS.xlsx`. Repetidos: archi
 byte, o archivo cuyo contenido entero ya está en otro (se conserva el de la subcarpeta numerada). Lo
 marcado se mueve a `_REPETIDOS_cuarentena\<fecha>\` con registro (mismo formato que Quitar
 repetidos): se puede devolver o borrar para siempre (pide confirmación). Word/Excel no se tocan.
+**Propuesta de orden** (`proponerOrden`/`aplicarOrden`) según las carpetas de David: `01_HABILITANTES`
+todos los documentos (se separan de escaneados grandes y se copian del expediente de Financiero, que
+se queda entero en `05_FINANCIERO`), `00_CONTROL` versiones del Excel maestro, `06_CAMPO` fotos,
+`09_INFORME_CIERRE` informes, índices y entregas; las demás carpetas y archivos sueltos se ordenan.
+Nombres `AAAA-MM-DD_Tipo_Número.pdf`. **Cruzar documentos nuevos**: compara lo que llegó (otro
+expediente, la salida del Archivador) con lo que ya tiene el convenio: «Ya lo tienes en …» o «no lo
+tenías, va en …» (opción expediente de Financiero: el archivo entero a 05). Solo se aplica lo
+marcado; separar/copiar nunca tocan el original y `_ORDEN_registro.csv` permite deshacer.
 
 ## Páginas repetidas y orden de páginas
 Módulo `segmentacion/ordenador.py`, reglas en `config/reglas/orden_y_repetidas.json`.

@@ -112,6 +112,12 @@ ORDENAR CARPETAS DE CONVENIO (pantalla 9)
   del checklist A01-A13 y que archivos estan repetidos. Word y Excel no se tocan.
 - Los repetidos marcados van a _REPETIDOS_cuarentena dentro del convenio: "Devolver la
   cuarentena" los regresa; "Borrar la cuarentena para siempre" los elimina (pide confirmar).
+- Propone el orden: documentos a 01_HABILITANTES (separados de los escaneados grandes y
+  copiados del expediente de Financiero, que queda entero en 05), Excel maestro a
+  00_CONTROL, fotos a 06_CAMPO, informes e indices a 09_INFORME_CIERRE. Solo se hace lo
+  marcado al pulsar "Aplicar lo marcado"; "Deshacer el ultimo orden" lo revierte.
+- "Cruzar documentos nuevos": elija lo que llego; dice "ya lo tienes en..." o "no lo
+  tenias, va en..." y lo guarda donde va (marque "expediente de Financiero" si lo es).
 
 ACTUALIZAR A UNA VERSION NUEVA SIN PERDER LO APRENDIDO
 1. Cierre Archivador.exe.

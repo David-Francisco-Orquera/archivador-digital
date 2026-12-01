@@ -1,6 +1,7 @@
 """Pruebas de revisar y ordenar la carpeta de trabajo del convenio (salida/carpeta_convenio.py)."""
 from __future__ import annotations
 
+import os
 import shutil
 
 import openpyxl
@@ -24,6 +25,12 @@ def _convenio(raiz):
     (c / "00_CONTROL").mkdir()
     (c / "LINEA_DE_TIEMPO.docx").write_bytes(b"x")
     return c
+
+
+COMPROBANTE_TXT = ("COMPROBANTE DE EGRESO Nro. CE-2020-1401\nIbarra, 11 de septiembre de 2020\nTransferencia SPI "
+                   "al GAD Parroquial Rural de Ambuquí por USD 69.300,00 primer desembolso del convenio "
+                   "33-PSM-2020, según la certificación presupuestaria, memorando de pago y orden de pago "
+                   "aprobada por la Dirección Financiera del GAD Municipal de San Miguel de Ibarra.")
 
 
 def test_buscar_convenios(tmp_path):
@@ -86,10 +93,9 @@ def test_cuarentena_devolver_y_borrar(tmp_path):
 
 
 def test_pantalla(tmp_path, monkeypatch):
-    import os
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtCore import Qt
-    from PySide6.QtWidgets import QApplication, QMessageBox
+    from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
     QApplication.instance() or QApplication([])
     import gui.carpetas_convenio as gc
     monkeypatch.setattr(gc, "guardar_json", lambda *a, **k: None)
@@ -97,20 +103,103 @@ def test_pantalla(tmp_path, monkeypatch):
     c = _convenio(tmp_path / "CONVENIOS")
     _convenio(tmp_path / "CONVENIOS" / "PARROQUIA_X").rename(tmp_path / "CONVENIOS" / "PARROQUIA_X" / "29-PSM-2020_X")
     p = gc.PantallaCarpetas()
-    t = gc._Trabajo(str(tmp_path / "CONVENIOS"))
-    res = []
-    t.terminado.connect(res.append)
-    t.fallo.connect(res.append)
-    t.ejecutar()
-    assert isinstance(res[0], dict), res
-    p._alTerminar(res[0])
+
+    def correr(trabajo):
+        res = []
+        trabajo.terminado.connect(res.append)
+        trabajo.fallo.connect(res.append)
+        trabajo.ejecutar()
+        assert isinstance(res[0], dict), res
+        p._alTerminar(res[0])
+
+    correr(gc._Trabajo(str(tmp_path / "CONVENIOS")))
     assert p.t_conv.rowCount() == 2 and p.general.name == "RESUMEN_CONVENIOS.xlsx"
     p.t_conv.selectRow(0)
-    assert p._actual().carpeta == c and p.t_rep.rowCount() == 2
-    assert p.t_rep.item(1, 0).checkState() == Qt.Unchecked     # «mismo contenido»: lo marca el usuario
-    p._mover()
-    assert "1 archivo(s) movidos" in p.lbl.text() and p.b_borrar.isEnabled()
+    assert p._actual().carpeta == c and p.t_prop.rowCount() >= 3
+    filas = {p.t_prop.item(i, 1).text(): i for i in range(p.t_prop.rowCount())}
+    i_cont = filas[os.path.join("DOCUMENTACION", "convenio escaneado.pdf")]
+    assert p.t_prop.item(i_cont, 0).checkState() == Qt.Unchecked      # «mismo contenido»: lo marca el usuario
+    p._aplicar()
+    assert "a cuarentena" in p.lbl.text() and p.b_borrar.isEnabled() and p.b_deshacer.isEnabled()
+    assert (c / "01_HABILITANTES").glob("*Oficio*")
     monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: QMessageBox.Yes)
     p._borrar()
     assert "borrados para siempre" in p.lbl.text() and not (c / "_REPETIDOS_cuarentena").exists()
+    p._deshacer()
+    assert "Deshecho" in p.lbl.text() and not list((c / "01_HABILITANTES").glob("*Oficio*"))
+
+    # cruzar documentos nuevos con el convenio elegido
+    llega = tmp_path / "llega"
+    _pdf(llega / "exp.pdf", [COMPROBANTE_TXT, CERTIFICACION])
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: str(llega))
+    p.t_conv.selectRow(0)
+    trabajos = []
+    monkeypatch.setattr(p, "_lanzar", trabajos.append)
+    p._cruzarNuevos()
+    correr(trabajos[0])
+    assert "1 ya los tienes y 1 no los tienes" in p.lbl.text()
     assert not p.ocupado()
+
+
+def test_propuesta_de_orden(tmp_path):
+    import pymupdf as fitz
+    from salida.carpeta_convenio import (COPIAR, CUARENTENA_ACCION, MOVER, SEPARAR, aplicarOrden,
+                                         deshacerUltimoOrden, hayOrdenParaDeshacer, proponerOrden)
+    c = _convenio(tmp_path)
+    _pdf(c / "05_FINANCIERO" / "expediente email.pdf", [COMPROBANTE_TXT, CERTIFICACION])
+    (c / "33-PSM-2020_00_REGISTRO-MAESTRO_v3.xlsx").write_bytes(b"x")
+    (c / "foto obra.jpg").write_bytes(b"x")
+    (c / "INFORME_CIERRE_v2.docx").write_bytes(b"x")
+    (c / "notas varias.txt").write_bytes(b"x")
+    inv = inventariar(c, {})
+    acc = proponerOrden(inv)
+    por = {(a.tipo, a.origen): a for a in acc}
+    # el oficio que estaba solo dentro del escaneado se separa a 01_HABILITANTES
+    sep = [a for a in acc if a.tipo == SEPARAR and "folder 2" in a.origen]
+    assert len(sep) == 1 and sep[0].destino.startswith("01_HABILITANTES") and "Oficio" in sep[0].destino
+    assert sep[0].paginas == [2]
+    # del expediente de Financiero: copia a 01 solo del comprobante (la certificacion ya estaba)
+    fin = [a for a in acc if "expediente email" in a.origen]
+    assert len(fin) == 1 and fin[0].tipo == SEPARAR and "Comprobante" in fin[0].destino
+    # sueltos: maestro a 00_CONTROL, foto a 06_CAMPO, informe a 09; lo dudoso se deja
+    assert por[(MOVER, "33-PSM-2020_00_REGISTRO-MAESTRO_v3.xlsx")].destino.startswith("00_CONTROL")
+    assert por[(MOVER, "foto obra.jpg")].destino.startswith("06_CAMPO")
+    assert por[(MOVER, "INFORME_CIERRE_v2.docx")].destino.startswith("09_INFORME_CIERRE")
+    assert not any("notas varias" in a.origen for a in acc)
+    # cuarentena: identico marcado, "mismo contenido" sin marcar
+    cu = {a.origen: a.marcada for a in acc if a.tipo == CUARENTENA_ACCION}
+    assert cu == {"certificacion - copia.pdf": True, os.path.join("DOCUMENTACION", "convenio escaneado.pdf"): False}
+
+    r = aplicarOrden(inv, acc)
+    assert not r["fallas"], r["fallas"]
+    nuevo = c / sep[0].destino
+    assert nuevo.is_file() and fitz.open(str(nuevo)).page_count == 1
+    assert (c / "DOCUMENTOS ESCANEADOS" / "folder 2.pdf").is_file()            # el original no se toca
+    assert (c / "06_CAMPO" / "foto obra.jpg").is_file() and not (c / "foto obra.jpg").exists()
+    assert not (c / "certificacion - copia.pdf").exists()                     # a cuarentena
+    assert (c / "DOCUMENTACION" / "convenio escaneado.pdf").exists()          # no estaba marcado
+    assert hayOrdenParaDeshacer(c)
+    n, f = deshacerUltimoOrden(c)
+    assert n == len(r["hechas"]) and not f
+    assert not nuevo.exists() and (c / "foto obra.jpg").exists() and not hayOrdenParaDeshacer(c)
+
+
+def test_cruzar_lo_nuevo(tmp_path):
+    from salida.carpeta_convenio import COPIAR, SEPARAR, YA_ESTA, aplicarOrden, proponerOrden
+    c = _convenio(tmp_path)
+    llega = tmp_path / "salida Archivador"
+    shutil.copy(c / "01_HABILITANTES" / "certificacion.pdf", llega.mkdir() or llega / "2020-08-20_Cert.pdf")
+    _pdf(llega / "expediente financiero.pdf", [COMPROBANTE_TXT, CERTIFICACION])
+    inv = inventariar(c, {}, nuevos=[llega])
+    acc = [a for a in proponerOrden(inv, financiero=True) if a.origen.startswith("[NUEVO]")]
+    tipos = [(a.tipo, a.origen) for a in acc]
+    assert (YA_ESTA, "[NUEVO] 2020-08-20_Cert.pdf") in tipos                  # identico: ya lo tienes
+    ya = [a for a in acc if a.tipo == YA_ESTA and "expediente financiero" in a.origen]
+    assert ya and "01_HABILITANTES" in ya[0].motivo                           # la certificacion ya estaba
+    entero = [a for a in acc if a.tipo == COPIAR and a.destino.startswith("05_FINANCIERO")]
+    assert len(entero) == 1
+    nuevo = [a for a in acc if a.tipo == SEPARAR]
+    assert len(nuevo) == 1 and "Comprobante" in nuevo[0].destino and nuevo[0].destino.startswith("01_")
+    r = aplicarOrden(inv, acc)
+    assert not r["fallas"] and (c / entero[0].destino).is_file() and (c / nuevo[0].destino).is_file()
+    assert (llega / "expediente financiero.pdf").is_file()                     # lo que llego no se mueve
