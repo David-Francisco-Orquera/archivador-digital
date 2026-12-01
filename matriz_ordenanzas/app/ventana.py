@@ -218,6 +218,7 @@ class Ventana(vq.VentanaBase):
         self.btn_copia_rev.setEnabled(False)
         lt.addLayout(abajo_t)
         self.revision: dict = {}
+        self.resumen_comparacion: list[str] = []
 
         self.pestanas = QTabWidget()
         self.pestanas.addTab(der, "1. Revisar el informe")
@@ -596,7 +597,9 @@ class Ventana(vq.VentanaBase):
         return (f"<br><b>Revisión de lo que ya tenía:</b> {filas} filas con algo que mirar · "
                 f"<span style='background:#F8CBAD'>&nbsp;{rojas} rojas (falta o está mal)&nbsp;</span> "
                 f"<span style='background:#FFF2CC'>&nbsp;{amarillas} amarillas (conviene revisar)&nbsp;</span>"
-                " — haga clic en una celda para ver qué cambiar.")
+                " — haga clic en una celda para ver qué cambiar."
+                + ("<br><b>Comparación con los informes:</b><br>" + "<br>".join(
+                    html.escape(x) for x in self.resumen_comparacion) if self.resumen_comparacion else ""))
 
     def _nota_toda(self, r: int, c: int):
         it = self.tabla_toda.item(r, c) if r >= 0 and c >= 0 else None
@@ -607,12 +610,20 @@ class Ventana(vq.VentanaBase):
         if self.ruta_matriz is None:
             return self.aviso("Primero abra la matriz que quiere revisar (arriba, «Abrir matriz...»).")
         try:
-            self.revision = revision.revisar(matriz.leer_filas(self.ruta_matriz))
+            filas = matriz.leer_filas(self.ruta_matriz)
+            self.revision = revision.revisar(filas)
+            self.resumen_comparacion = []
+            if self.resultados:
+                h2, self.resumen_comparacion = revision.comparar(filas, self.resultados)
+                self.revision = revision.unir(self.revision, h2)
         except Exception as e:  # noqa: BLE001
             return self.error(f"No se pudo leer la matriz:\n{e}")
         self.btn_copia_rev.setEnabled(bool(self.revision))
         self.pestanas.setCurrentIndex(1)
         self.pintar_toda()
+        if not self.resultados:
+            self.estado.setText("Consejo: si agrega los informes en los que se basó la matriz, también se compara "
+                                "cada fila con su informe.")
         if not self.revision:
             self.aviso("Revisé todas las filas que ya tiene la matriz y no encontré nada que cambiar. ✓")
 

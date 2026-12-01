@@ -250,3 +250,30 @@ def test_revisar_matriz_llenada_a_mano(tmp_path, monkeypatch):
     assert "⚠" in w.tabla_toda.verticalHeaderItem(0).text() and "rojas" in w.lbl_toda.text()
     w.close()
     app.processEvents()
+
+
+def test_comparar_matriz_con_sus_informes(tmp_path):
+    import openpyxl
+    from app import ejemplo, lector, matriz, nucleo, revision
+    r = nucleo.extraer(lector.armar(ejemplo.crear_docx(tmp_path / "a.docx")))
+    m = matriz.crear(tmp_path / "m.xlsx")
+    matriz.escribir(m, [r.filas])                     # filas 10-12, iguales al informe
+    h, res = revision.comparar(matriz.leer_filas(m), [r])
+    assert h == {} and "coincide" in res[0]
+    wb = openpyxl.load_workbook(m)
+    ws = wb["MATRIZ"]
+    ws.cell(11, 15).value = "Cumplida"                # el informe dice "En proceso" (Parcial)
+    ws.cell(12, 13).value = "Algo totalmente distinto escrito a mano"
+    for c in range(2, 29):
+        ws.cell(10, c).value = None                   # el Art. 12 se borró de la matriz
+    wb.save(m)
+    h, res = revision.comparar(matriz.leer_filas(m), [r])
+    assert "En proceso" in h[11]["estado"][1]
+    assert "Publicar el catastro" in h[12]["obligacion"][1]
+    assert any("Art. 12" in x and "no está en la matriz" in x for x in res)
+    otro = nucleo.extraer(lector.armar(ejemplo.crear_pdf(tmp_path / "b.pdf")))
+    otro.filas[0]["ordenanza"].valor = "Ordenanza de tránsito ficticia"
+    for f in otro.filas:
+        f["ordenanza"] = otro.filas[0]["ordenanza"]
+    _, res2 = revision.comparar(matriz.leer_filas(m), [otro])
+    assert "no encontré sus filas" in res2[0]

@@ -164,3 +164,99 @@ def guardar_copia(ruta: str | Path, h: Hallazgos, destino: str | Path | None = N
     finally:
         wb.close()
     return destino
+
+
+# ------------------------------------------------------------------ comparar con los informes
+_CAMPOS_COMPARAR = ["direccion", "servidor", "desde", "hasta", "ordenanza", "articulo", "obligacion", "acciones",
+                    "estado", "evidencia"]
+
+
+def _norm(v) -> str:
+    if isinstance(v, (dt.date, dt.datetime)):
+        return _txt(v)
+    return re.sub(r"[^A-Z0-9]+", " ", sin_tildes(_txt(v))).strip()
+
+
+def _parecido(a: str, b: str) -> float:
+    from difflib import SequenceMatcher
+    if not a or not b:
+        return 0.0
+    if a == b or (len(a) > 20 and (a in b or b in a)):
+        return 1.0
+    return SequenceMatcher(None, a, b).ratio()
+
+
+def _art(t) -> str:
+    return re.sub(r"[^0-9A-Z]", "", sin_tildes(_txt(t)).replace("ARTICULOS", "").replace("ARTICULO", "")
+                  .replace("ARTS", "").replace("ART", ""))
+
+
+def unir(*hallazgos: Hallazgos) -> Hallazgos:
+    out: Hallazgos = {}
+    for h in hallazgos:
+        for r, celdas in h.items():
+            for k, (nivel, texto) in celdas.items():
+                previo = out.setdefault(r, {}).get(k)
+                if previo:
+                    nivel = "falta" if "falta" in (nivel, previo[0]) else nivel
+                    texto = previo[1] + "\n" + texto
+                out[r][k] = (nivel, texto)
+    return out
+
+
+def comparar(filas: list[tuple[int, list]], resultados) -> tuple[Hallazgos, list[str]]:
+    """Compara las filas de la matriz con los informes cargados (nucleo.Resultado). Devuelve las celdas
+    que no coinciden con su informe y un resumen por informe."""
+    h: Hallazgos = defaultdict(dict)
+    resumen: list[str] = []
+    datos = [(r, dict(zip(CLAVES, vals))) for r, vals in filas]
+    for res in resultados:
+        if not res.filas:
+            continue
+        g = res.filas[0]
+        memo = _norm(g["memorando"].valor)
+        dire, orde = _norm(g["direccion"].valor), _norm(g["ordenanza"].valor)
+        suyas = [(r, d) for r, d in datos
+                 if (memo and _norm(d["memorando"]) == memo)
+                 or (_parecido(_norm(d["ordenanza"]), orde) > 0.85 and _parecido(_norm(d["direccion"]), dire) > 0.8
+                     and (not g["desde"].valor or _txt(d["desde"]) in ("", g["desde"].texto())))]
+        if not suyas:
+            resumen.append(f"«{res.nombre}»: no encontré sus filas en la matriz (¿falta ingresarlo, o la dirección "
+                           "u ordenanza están escritas muy distinto?).")
+            continue
+        diferencias = 0
+        usadas = set()
+        for fi, f in enumerate(res.filas):
+            art = _art(f["articulo"].valor)
+            if not art:
+                continue
+            candidatas = [(r, d) for r, d in suyas if _art(d["articulo"]) == art and r not in usadas]
+            if not candidatas:
+                resumen.append(f"«{res.nombre}»: el {f['articulo'].texto()} del informe no está en la matriz.")
+                diferencias += 1
+                continue
+            r, d = candidatas[0]
+            usadas.add(r)
+            for k in _CAMPOS_COMPARAR:
+                inf_v, mat_v = f[k], d[k]
+                if inf_v.estado == "falta" or not inf_v.texto():
+                    continue
+                if k in FECHAS:
+                    igual = _fecha(mat_v) == inf_v.valor
+                elif k == "estado":
+                    igual = _txt(mat_v) == inf_v.texto()
+                else:
+                    igual = _parecido(_norm(mat_v), _norm(inf_v.valor)) >= 0.85
+                if not igual:
+                    diferencias += 1
+                    dice = inf_v.texto() if k != "estado" else f"{inf_v.fuente or inf_v.texto()} (= {inf_v.texto()})"
+                    nivel = "falta" if not _txt(mat_v) else "revisar"
+                    h[r][k] = (nivel, f"El informe «{res.nombre}» dice: «{dice[:300]}»")
+        for r, d in suyas:
+            if r not in usadas and _txt(d["articulo"]):
+                h[r]["articulo"] = ("revisar", f"Este artículo no aparece en el informe «{res.nombre}».")
+                diferencias += 1
+        filas_txt = f"filas {min(r for r, _ in suyas)} a {max(r for r, _ in suyas)}"
+        resumen.append(f"«{res.nombre}» ({filas_txt}): " + ("coincide con la matriz ✓" if not diferencias
+                                                           else f"{diferencias} diferencias marcadas"))
+    return {r: dict(v) for r, v in h.items()}, resumen
