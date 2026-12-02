@@ -170,3 +170,35 @@ def test_login_fallido_deja_diagnostico(sitio):
     d = (r["carpeta"] / "login_diagnostico.txt").read_text(encoding="utf-8")
     assert "formMain:j_id_i:btnSG" in d and "Respuesta del sitio" in d
     assert "clave-ficticia" not in d
+
+
+def test_sesion_que_se_cierra_sigue_solo(sitio):
+    """El sitio saca la sesión en medio del recorrido: el programa vuelve a entrar, reintenta y sigue."""
+    url, S = sitio
+    from app import nucleo, sitio_prueba
+    aj = _aj(url + "sistema/bandeja", login_url=url + "sistema/iniciarSesion", usuario="prueba",
+             clave="clave-ficticia-123")
+    r = nucleo.explorar(None, aj, continuar=False)
+    assert "error" not in r, r
+    filas = {f["url"].replace(url, "/"): f for f in nucleo.Indice(r["carpeta"]).filas()}
+    assert filas["/sistema/tramite2"]["estado"] == "bien"        # se reintentó tras volver a entrar
+    assert filas["/sistema/tramite?id=7"]["estado"] == "bien"    # y el resto siguió normal
+    assert S.expiro and any("volvió a entrar" in m for m in r["mensajes"])
+    assert sum(1 for v in S.visitas if v == "POST /sistema/login") == 2
+    assert sitio_prueba.USUARIO
+
+
+def test_sesion_que_no_vuelve_no_detiene_todo(sitio, monkeypatch):
+    """Si no se puede volver a entrar, esas páginas quedan anotadas y el recorrido termina igual."""
+    url, S = sitio
+    from app import nucleo
+    aj = _aj(url + "sistema/bandeja", login_url=url + "sistema/iniciarSesion", usuario="prueba",
+             clave="clave-ficticia-123")
+    ex = nucleo.Explorador(aj, None)
+    monkeypatch.setattr(ex, "_volver_a_entrar", lambda: False)
+    r = ex.correr(False)
+    assert "error" not in r
+    filas = {f["url"].replace(url, "/"): f for f in nucleo.Indice(r["carpeta"]).filas()}
+    assert filas["/sistema/tramite2"]["estado"] == "error"
+    assert filas["/sistema/tramite?id=7"]["estado"] in ("bien", "error")
+    assert r["pendiente"] == 0

@@ -26,6 +26,7 @@ from . import web
 
 ESTADOS = {"pendiente": "Pendiente", "bien": "Descargado", "error": "No se pudo", "omitido": "Omitido",
            "grande": "Muy grande", "repetido": "Repetido"}
+MAX_REENTRADAS = 60    # veces que se vuelve a iniciar sesión sola en una vuelta
 MAX_VARIANTES = 200   # máximo de direcciones "pagina?algo=..." por cada página
 
 
@@ -146,6 +147,17 @@ class Indice:
         return [dict(zip(cols, f)) for f in self.db.execute(f"SELECT {', '.join(cols)} FROM paginas ORDER BY id")]
 
 
+def _sesion_perdida(final: str, pag, login_url: str) -> bool:
+    """¿El sitio nos mandó a la página de entrada (o dijo que la sesión terminó)?"""
+    if pag.pide_clave():
+        return True
+    if login_url and web.normalizar(final) == web.normalizar(login_url):
+        return True
+    t = (pag.titulo + " " + pag.texto[:600]).lower()
+    return bool(re.search(r"viewexpired|view expired|sesi[oó]n (ha )?(expir|caduc|termin|finaliz)|su sesi[oó]n|"
+                          r"session (has )?expired|tiempo de sesi[oó]n", t))
+
+
 # ------------------------------------------------------------------ leer documentos bajados
 def texto_documento(ruta: Path) -> tuple[str, str]:
     """(texto para buscar, nota). Los escaneados no se leen (sin OCR): se buscan solo por el nombre."""
@@ -221,6 +233,8 @@ class Explorador:
         self.cli.parar = self.parar
         self.robots = None
         self.con_sesion = False
+        self.reentradas = 0          # veces que el sitio sacó la sesión y se volvió a entrar solo
+        self.fallos_seguidos = 0     # intentos seguidos de volver a entrar que no funcionaron
         self.mensajes: list[str] = []
         base = urllib.parse.urlsplit(aj.inicio).path
         self.variantes: dict[str, set] = {}   # misma página con muchas ?consultas (calendarios infinitos)
@@ -284,12 +298,28 @@ class Explorador:
         self.con_sesion = bien
         return bien, msg
 
+    def _volver_a_entrar(self) -> bool:
+        """El sitio sacó la sesión: se entra otra vez (máx. 60 veces por vuelta; si falla 3 veces seguidas
+        deja de intentar para no insistir con la clave). Nunca detiene el recorrido."""
+        if self.reentradas >= MAX_REENTRADAS or self.fallos_seguidos >= 3:
+            return False
+        bien = self._sesion()[0]
+        if bien:
+            self.reentradas += 1
+            self.fallos_seguidos = 0
+        else:
+            self.fallos_seguidos += 1
+        return bien
+
     # ---------------------------------------------- recorrido
     def correr(self, continuar: bool = True) -> dict:
         (self.carpeta / "ajustes.json").write_text(json.dumps(self.aj.guardable(), ensure_ascii=False, indent=2),
                                                     encoding="utf-8")
         if not continuar:
             self.idx.reiniciar()
+        else:   # lo que falló porque el sitio sacó la sesión se vuelve a intentar
+            self.idx.db.execute("UPDATE paginas SET estado='pendiente' WHERE estado='error' "
+                                "AND nota LIKE 'El sitio pidió iniciar sesión%'")
         self.idx.agregar(self.aj.inicio, 0, "", "Inicio")
         self.idx.confirmar()
         self.avisar(0, self.aj.max_paginas, "Conectando...")
@@ -313,10 +343,19 @@ class Explorador:
                 url, prof, clase, texto_enlace = sig
                 hechas += 1
                 self.avisar(hechas, self.aj.max_paginas, url)
-                self.procesar(url, prof, clase, texto_enlace)
+                try:
+                    self.procesar(url, prof, clase, texto_enlace)
+                except Exception as e:  # noqa: BLE001  (una página rara nunca detiene todo el recorrido)
+                    self.idx.marcar(url, "error", nota=f"No se pudo procesar ({e})")
                 self.idx.confirmar()
         finally:
             self.idx.confirmar()
+        if self.reentradas:
+            self.mensajes.append(f"El sitio cerró la sesión {self.reentradas} "
+                                 f"vez{'es' if self.reentradas != 1 else ''}; el programa volvió a entrar solo.")
+        if self.fallos_seguidos >= 3:
+            self.mensajes.append("El sitio siguió cerrando la sesión y no se pudo volver a entrar: esas páginas "
+                                 "quedaron anotadas. Use «Continuar donde quedó» para reintentarlas.")
         resumen = {"carpeta": self.carpeta, "hechas": hechas, "detenido": self.parar(), **self.idx.cuentas(),
                    "mensajes": self.mensajes}
         try:
@@ -349,7 +388,7 @@ class Explorador:
         tipo = r.tipo.split(";")[0].strip().lower()
         ext = web.TIPOS_DOC.get(tipo) or (web.extension(final) if web.extension(final) in web.DOCUMENTOS else "")
         if "html" in tipo or (not ext and tipo in ("", "text/xml", "application/xhtml+xml")):
-            self._pagina(url, final, prof, r, reintento, texto_enlace)
+            self._pagina(url, final, prof, r, reintento, texto_enlace, clase)
         elif ext:
             self._documento(url, r, ext, texto_enlace)
         else:
@@ -359,14 +398,16 @@ class Explorador:
             self.idx.db.execute("UPDATE paginas SET estado='repetido', nota=? WHERE url=? AND estado='pendiente'",
                                 (f"Es la misma que {url}", final))
 
-    def _pagina(self, url, final, prof, r, reintento, texto_enlace):
+    def _pagina(self, url, final, prof, r, reintento, texto_enlace, clase="pagina"):
         html = web.decodificar(r.datos, r.tipo)
         pag = web.leer_html(html, final)
-        if self.con_sesion and pag.pide_clave() and final != self.aj.login_url:
-            # la sesión se venció: se vuelve a entrar UNA vez y se reintenta
-            if not reintento and self._sesion()[0]:
-                return self.procesar(url, prof, "pagina", texto_enlace, reintento=True)
-            self.idx.marcar(url, "error", nota="Pide iniciar sesión otra vez (la sesión se cerró o no hay acceso)")
+        if self.con_sesion and url != self.aj.login_url and _sesion_perdida(final, pag, self.aj.login_url):
+            # el sitio sacó la sesión: se vuelve a entrar y se reintenta esta página UNA vez; si no se puede,
+            # se anota y el recorrido sigue
+            if not reintento and self._volver_a_entrar():
+                return self.procesar(url, prof, clase, texto_enlace, reintento=True)
+            self.idx.marcar(url, "error", nota="El sitio pidió iniciar sesión otra vez y no se pudo entrar de "
+                                               "nuevo (o esta cuenta no tiene acceso). Se reintenta con «Continuar».")
             return
         titulo = pag.titulo or texto_enlace or final
         nombre = _archivo_pagina(url)

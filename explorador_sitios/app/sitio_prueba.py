@@ -67,6 +67,7 @@ LOGIN = """<html><head><title>Iniciar sesión</title></head><body>
 
 BANDEJA = """<html><head><title>Mi bandeja</title></head><body><h1>Bandeja de tareas</h1>
 <a href="/sistema/tramite?id=7">Trámite 7 de prueba</a>
+<a href="/sistema/tramite2">Trámite 2 (la sesión se cierra aquí)</a>
 <a href="/sistema/eliminar?id=7">Eliminar</a>
 <a href="/sistema/cerrarSesion">Salir</a>
 <a href="/sistema/solo-jefes">Reportes de jefatura</a></body></html>"""
@@ -98,6 +99,7 @@ class Sitio(BaseHTTPRequestHandler):
     sesiones: set[str] = set()
     pdf = b""
     docx = b""
+    expiro = False   # el sitio saca la sesión UNA vez (como hace SmartGob a veces)
 
     def log_message(self, *a):
         pass
@@ -139,6 +141,13 @@ class Sitio(BaseHTTPRequestHandler):
                                      "<p>Bandeja de tramites ficticia.</p></body></html>")
         if ruta == "/sistema/iniciarSesion":
             return self._enviar(200, LOGIN)
+        if ruta == "/sistema/tramite2" and not Sitio.expiro and self._con_sesion():
+            Sitio.expiro = True
+            Sitio.sesiones.clear()
+            return self._enviar(302, "", extra={"Location": "/sistema/iniciarSesion"})
+        if ruta == "/sistema/tramite2" and self._con_sesion():
+            return self._enviar(200, "<html><head><title>Trámite 2</title></head><body>Expediente número dos "
+                                     "de prueba.</body></html>")
         if ruta.startswith("/sistema/"):
             if not self._con_sesion():
                 return self._enviar(302, "", extra={"Location": "/sistema/iniciarSesion"})
@@ -181,7 +190,7 @@ class Sitio(BaseHTTPRequestHandler):
 
 def arrancar():
     """Devuelve (servidor, dirección). Cerrar con servidor.shutdown(); servidor.server_close()."""
-    Sitio.visitas, Sitio.sesiones = [], set()
+    Sitio.visitas, Sitio.sesiones, Sitio.expiro = [], set(), False
     Sitio.pdf, Sitio.docx = _pdf(), _docx()
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Sitio)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
