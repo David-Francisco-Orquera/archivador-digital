@@ -213,11 +213,35 @@ class ExploradorNavegador(nucleo.Explorador):
         self.logueado = False
         self.descargas: list = []
         self.pendientes_extra: list[str] = []
+        self.vista = None
         self.visitados: set[str] = set()
         self.menu_volcado = False
         self.bitacora: list[str] = []
         self.estados = 0
         self._capturas: list = []
+
+    def poner_vista(self) -> None:
+        """Ventana para MIRAR el navegador mientras trabaja (no hace falta tocar nada)."""
+        if self.vista is not None:
+            return
+        from PySide6.QtWebEngineWidgets import QWebEngineView
+        v = QWebEngineView()
+        v.setPage(self.page)
+        v.setWindowTitle("Navegador del Explorador: mire por dónde va (si pide entrar y no puede solo, le avisa para que entre usted)")
+        v.resize(1150, 780)
+        v.show()
+        self.vista = v
+
+    def quitar_vista(self) -> None:
+        v, self.vista = self.vista, None
+        if v is None:
+            return
+        try:
+            v.setPage(None)
+        except (TypeError, RuntimeError):
+            pass
+        v.close()
+        v.deleteLater()
 
     def anotar(self, texto: str) -> None:
         self.bitacora.append(f"{time.strftime('%H:%M:%S')} {texto}")
@@ -392,7 +416,12 @@ class ExploradorNavegador(nucleo.Explorador):
         """La persona entra a mano en una ventana del navegador; después el programa sigue con esa sesión."""
         if self.pedir_manual is None:
             return False, motivo
-        if self.pedir_manual(self.page, motivo + "\nEntre usted en la ventana y pulse «Ya entré».") and not self.hay_clave():
+        tenia_vista = self.vista is not None
+        self.quitar_vista()            # la ventana de «entre usted» usa el mismo navegador
+        ok = self.pedir_manual(self.page, motivo + "\nEntre usted en la ventana y pulse «Ya entré».")
+        if tenia_vista:
+            self.poner_vista()
+        if ok and not self.hay_clave():
             self.logueado = True
             return True, "Sesión iniciada a mano."
         return False, motivo
@@ -440,6 +469,8 @@ class ExploradorNavegador(nucleo.Explorador):
         self.idx.agregar(aj.inicio, 0, "", "Inicio")
         self.idx.confirmar()
         self.avisar(0, aj.max_paginas, "Abriendo el navegador...")
+        if aj.ver_navegador:
+            self.poner_vista()
         bien, msg = self.entrar()
         if not bien:
             self.anotar(f"NO ENTRÓ: {msg}")
@@ -637,6 +668,7 @@ class ExploradorNavegador(nucleo.Explorador):
     def cerrar(self) -> None:
         """Suelta el navegador (sus procesos hijos terminan con él)."""
         self._cerrado = True
+        self.quitar_vista()
         try:
             self.page.loadFinished.disconnect()
         except (RuntimeError, TypeError):

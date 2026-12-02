@@ -104,3 +104,16 @@ def test_sesion_que_se_cierra_en_navegador(sitio):
     assert S.expiro
     assert nucleo.buscar(r["carpeta"], "Expediente numero dos")
     assert not any("eliminar" in v or "cerrarSesion" in v for v in S.visitas)
+
+
+def test_ver_navegador_abre_y_cierra_ventana(sitio):
+    url, S = sitio
+    from PySide6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])  # noqa: F841
+    from app import navegador, nucleo
+    aj = nucleo.Ajustes(inicio=url + "js/", espera=0.1, max_paginas=3, ver_navegador=True)
+    ex = navegador.ExploradorNavegador(aj, None)
+    r = ex.correr(False)
+    assert "error" not in r, r
+    assert ex.vista is None                 # la ventana se cierra al terminar
+    assert nucleo.buscar(r["carpeta"], "Bienvenido")

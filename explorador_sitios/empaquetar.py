@@ -33,7 +33,9 @@ USO
 MODO NAVEGADOR (para sitios con menús de JavaScript, como SmartGob)
 - Marque "Modo navegador". El programa abre el sitio con un navegador interno (sin mostrarlo), despliega
   los menús, hace clic en menús, pestañas y enlaces, y guarda lo que aparece.
-- Si no puede entrar solo, se abre una ventana: entre usted y pulse "Ya entré".
+- Con "Mostrar el navegador" ve por dónde va. Si no puede entrar solo (o el sitio pide entrar de nuevo
+  y falla), se abre una ventana: entre usted y pulse "Ya entré"; el recorrido sigue.
+- Deja navegador_diagnostico.txt en la carpeta del sitio (qué menús vio y en cuáles hizo clic).
 - NUNCA hace clic en botones, ni en nada que diga Cerrar sesión, Eliminar, Guardar, Enviar, Aprobar...
 
 SEGURIDAD

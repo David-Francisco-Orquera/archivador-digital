@@ -109,6 +109,8 @@ class Ventana(vq.VentanaBase):
         self.prof.setSpecialValueText("sin límite")
         self.modo_nav = QCheckBox("Modo navegador: para sitios con menús y botones de JavaScript (ej. SmartGob). "
                                   "Más lento, pero despliega los menús y hace clic en ellos")
+        self.ver_nav = QCheckBox("Mostrar el navegador mientras explora (para mirar por dónde va; si pide entrar y no puede solo, le avisa y usted entra a mano)")
+        self.ver_nav.setChecked(True)
         self.docs = QCheckBox("Bajar documentos (PDF, Word, Excel, PowerPoint, ZIP...)")
         self.docs.setChecked(True)
         self.subdom = QCheckBox("Incluir subdominios (ej. tramites.sitio.gob.ec si empezó en sitio.gob.ec)")
@@ -120,7 +122,7 @@ class Ventana(vq.VentanaBase):
         fl.addRow("Esperar entre una página y otra:", self.espera)
         fl.addRow("No bajar documentos de más de:", self.max_mb)
         fl.addRow("Profundidad (clics desde la dirección):", self.prof)
-        for c in (self.modo_nav, self.docs, self.subdom, self.debajo, self.robots, self.cert):
+        for c in (self.modo_nav, self.ver_nav, self.docs, self.subdom, self.debajo, self.robots, self.cert):
             fl.addRow(c)
         v.addWidget(gl)
 
@@ -145,7 +147,7 @@ class Ventana(vq.VentanaBase):
             inicio=self.direccion.text().strip(), max_paginas=self.max_pag.value(), espera=self.espera.value(),
             max_mb=self.max_mb.value(), profundidad=self.prof.value(), documentos=self.docs.isChecked(),
             subdominios=self.subdom.isChecked(), solo_debajo=self.debajo.isChecked(),
-            certificado_estricto=not self.cert.isChecked(), navegador=self.modo_nav.isChecked(), respetar_robots=self.robots.isChecked(),
+            certificado_estricto=not self.cert.isChecked(), navegador=self.modo_nav.isChecked(), ver_navegador=self.ver_nav.isChecked(), respetar_robots=self.robots.isChecked(),
             login_url=self.login.text().strip() if sesion else "", panel=self.panel.text().strip() if sesion else "",
             usuario=self.usuario.text().strip() if sesion else "",
             clave=self.clave.text() if sesion else "")
@@ -163,6 +165,7 @@ class Ventana(vq.VentanaBase):
         self.robots.setChecked(bool(d.get("respetar_robots", True)))
         self.cert.setChecked(not d.get("certificado_estricto", True))
         self.modo_nav.setChecked(bool(d.get("navegador", False)))
+        self.ver_nav.setChecked(bool(d.get("ver_navegador", True)))
         self.g_sesion.setChecked(bool(d.get("login_url")))
         if d.get("login_url"):
             self.login.setText(d["login_url"])
