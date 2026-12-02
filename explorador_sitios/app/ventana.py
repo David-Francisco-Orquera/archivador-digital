@@ -20,6 +20,18 @@ from . import NOMBRE, ULTIMO_DIA, VERSION, credenciales, nucleo
 
 rutas.NOMBRE = NOMBRE
 
+class _Control:
+    """Lo que el modo navegador mira para parar (el recorrido corre en el hilo de la ventana)."""
+    def __init__(self, ventana):
+        self.v = ventana
+        self.parar = False       # se cierra el programa
+        self.detener = False     # botón Detener
+
+    def avisar(self, i, n, texto=""):
+        if i and texto:
+            self.v.escribir(f"{i}. {texto}")
+
+
 AYUDA = ("Ponga la dirección del sitio y pulse «Explorar desde cero». El programa recorre solo las páginas de "
          "ese sitio y guarda todo en Documentos\\Explorador de sitios. Puede detenerlo y seguir otro día con "
          "«Continuar donde quedó». Nunca abre enlaces de Cerrar sesión, Eliminar o Borrar.")
@@ -29,6 +41,7 @@ class Ventana(vq.VentanaBase):
     def __init__(self):
         super().__init__(NOMBRE, VERSION, 1150, 760)
         self.trabajo = None
+        self.control = None
         self.ultimo: dict = {}
         tabs = QTabWidget()
         self.cuerpo.addWidget(tabs, 1)
@@ -94,6 +107,8 @@ class Ventana(vq.VentanaBase):
         self.prof = QSpinBox()
         self.prof.setRange(0, 100)
         self.prof.setSpecialValueText("sin límite")
+        self.modo_nav = QCheckBox("Modo navegador: para sitios con menús y botones de JavaScript (ej. SmartGob). "
+                                  "Más lento, pero despliega los menús y hace clic en ellos")
         self.docs = QCheckBox("Bajar documentos (PDF, Word, Excel, PowerPoint, ZIP...)")
         self.docs.setChecked(True)
         self.subdom = QCheckBox("Incluir subdominios (ej. tramites.sitio.gob.ec si empezó en sitio.gob.ec)")
@@ -105,7 +120,7 @@ class Ventana(vq.VentanaBase):
         fl.addRow("Esperar entre una página y otra:", self.espera)
         fl.addRow("No bajar documentos de más de:", self.max_mb)
         fl.addRow("Profundidad (clics desde la dirección):", self.prof)
-        for c in (self.docs, self.subdom, self.debajo, self.robots, self.cert):
+        for c in (self.modo_nav, self.docs, self.subdom, self.debajo, self.robots, self.cert):
             fl.addRow(c)
         v.addWidget(gl)
 
@@ -130,7 +145,7 @@ class Ventana(vq.VentanaBase):
             inicio=self.direccion.text().strip(), max_paginas=self.max_pag.value(), espera=self.espera.value(),
             max_mb=self.max_mb.value(), profundidad=self.prof.value(), documentos=self.docs.isChecked(),
             subdominios=self.subdom.isChecked(), solo_debajo=self.debajo.isChecked(),
-            certificado_estricto=not self.cert.isChecked(), respetar_robots=self.robots.isChecked(),
+            certificado_estricto=not self.cert.isChecked(), navegador=self.modo_nav.isChecked(), respetar_robots=self.robots.isChecked(),
             login_url=self.login.text().strip() if sesion else "", panel=self.panel.text().strip() if sesion else "",
             usuario=self.usuario.text().strip() if sesion else "",
             clave=self.clave.text() if sesion else "")
@@ -147,6 +162,7 @@ class Ventana(vq.VentanaBase):
         self.debajo.setChecked(bool(d.get("solo_debajo", False)))
         self.robots.setChecked(bool(d.get("respetar_robots", True)))
         self.cert.setChecked(not d.get("certificado_estricto", True))
+        self.modo_nav.setChecked(bool(d.get("navegador", False)))
         self.g_sesion.setChecked(bool(d.get("login_url")))
         if d.get("login_url"):
             self.login.setText(d["login_url"])
@@ -205,11 +221,59 @@ class Ventana(vq.VentanaBase):
         self.b_cero.setEnabled(False)
         self.b_seguir.setEnabled(False)
         self.b_parar.setEnabled(True)
+        if aj.navegador:
+            return self._explorar_navegador(aj, continuar)
         self.trabajo = self.en_segundo_plano(nucleo.explorar, aj, continuar, al_terminar=self.terminado,
                                              al_fallar=self.fallo)
         self.trabajo.progreso.connect(lambda i, n, t: self.escribir(f"{i}. {t}") if i else None)
 
+    def _explorar_navegador(self, aj, continuar):
+        """El navegador interno corre en el hilo de la ventana (con esperas que no la congelan)."""
+        from . import navegador
+        ctl = self.control = _Control(self)
+        self.escribir("Modo navegador: abriendo el sitio (puede tardar un poco; la ventana sigue activa)...")
+        try:
+            r = navegador.explorar_navegador(aj, ctl, continuar, self.pedir_manual)
+        except Exception as e:  # noqa: BLE001
+            import traceback
+            self.control = None
+            return self.fallo(f"Falló el modo navegador: {e}\n{traceback.format_exc()[-800:]}")
+        self.control = None
+        if not ctl.parar:        # (si cerraron el programa, no hay a quién avisarle)
+            self.terminado(r)
+
+    def pedir_manual(self, pagina, texto: str) -> bool:
+        """El programa no pudo entrar solo: se muestra el navegador para que la persona entre y pulse «Ya entré»."""
+        from PySide6.QtWebEngineWidgets import QWebEngineView
+        from PySide6.QtWidgets import QDialog
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Entre al sitio y pulse «Ya entré»")
+        dlg.resize(1000, 700)
+        lay = QVBoxLayout(dlg)
+        etiqueta = QLabel(texto)
+        etiqueta.setWordWrap(True)
+        lay.addWidget(etiqueta)
+        vista = QWebEngineView()
+        vista.setPage(pagina)
+        lay.addWidget(vista, 1)
+        fila = QHBoxLayout()
+        fila.addStretch(1)
+        b_si = self.boton("Ya entré", dlg.accept, fila)
+        b_si.setDefault(True)
+        self.boton("Cancelar", dlg.reject, fila)
+        lay.addLayout(fila)
+        ok = dlg.exec() == QDialog.DialogCode.Accepted
+        try:
+            vista.setPage(None)          # la página sigue siendo del programa
+        except (TypeError, RuntimeError):
+            pass
+        dlg.deleteLater()
+        return ok
+
     def detener(self):
+        if getattr(self, "control", None) is not None:
+            self.control.detener = True
+            self.escribir("Deteniendo... (guarda lo hecho y el mapa)")
         if self.trabajo is not None:
             self.trabajo.detener = True
             self.escribir("Deteniendo... (guarda lo hecho y el mapa)")
@@ -357,6 +421,19 @@ class Ventana(vq.VentanaBase):
             self.direccion.setText(d["direccion"])
             self.cargar_ajustes_sitio()
 
+    def ocupado(self) -> bool:
+        return super().ocupado() or getattr(self, "control", None) is not None
+
+    def closeEvent(self, e):
+        c = getattr(self, "control", None)
+        if c is not None:
+            if not self.pregunta("Todavía está explorando. ¿Cerrar de todas formas?"):
+                e.ignore()
+                return
+            c.parar = True
+            self.control = None
+        super().closeEvent(e)
+
     def guardar_estado(self):
         if self.direccion.text().strip():
             (rutas.carpeta_datos() / "ultimo.json").write_text(
@@ -383,6 +460,7 @@ def diagnostico(silencioso: bool) -> int:
         dg.prueba("Buscar dentro de un PDF", lambda: bool(nucleo.buscar(r["carpeta"], "cedula RUC")))
         dg.prueba("Mapa en Excel", lambda: (r["carpeta"] / "MAPA_DEL_SITIO.xlsx").exists())
         dg.prueba("Nunca abre Eliminar ni Cerrar sesión", lambda: _probar_sesion(url))
+        dg.prueba("Navegador interno (menús con JavaScript)", lambda: _probar_navegador(url))
         dg.prueba("Entrada con dos paneles (SmartGob)", lambda: _probar_dos_paneles(url))
         dg.prueba("Clave cifrada con Windows", _probar_clave)
         dg.prueba("Carpeta de trabajo", lambda: str(rutas.carpeta_trabajo()))
@@ -407,6 +485,25 @@ def _probar_sesion(url: str) -> bool:
         raise RuntimeError(r["error"])
     malas = [v for v in sitio_prueba.Sitio.visitas if "eliminar" in v or "cerrarSesion" in v]
     return not malas and bool(nucleo.buscar(r["carpeta"], "licencia ambiental"))
+
+
+def _probar_navegador(url: str):
+    """Abre un sitio ficticio con menús JavaScript en el navegador interno y revisa que haga los clics."""
+    import sys
+    from PySide6.QtCore import QCoreApplication, Qt
+    from PySide6.QtWidgets import QApplication
+    from . import navegador
+    if QApplication.instance() is None:
+        QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True)
+        QApplication(sys.argv)
+    r = navegador.explorar_navegador(nucleo.Ajustes(url + "js/", espera=0.2, max_paginas=20, navegador=True),
+                                     None, False)
+    if r.get("error"):
+        raise RuntimeError(r["error"])
+    if not nucleo.buscar(r["carpeta"], "telefono ficticio") or not nucleo.buscar(r["carpeta"], "Reporte mensual"):
+        return False
+    from . import sitio_prueba
+    return (not sitio_prueba.Sitio.peligro_tocado) and f"{r['bien']} pantallas"
 
 
 def _probar_dos_paneles(url: str) -> bool:

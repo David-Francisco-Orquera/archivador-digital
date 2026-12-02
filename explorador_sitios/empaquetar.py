@@ -30,6 +30,12 @@ USO
    - PARA_CLAUDE_mapa.md (resumen corto del sitio para pasarle a Claude)
 5. Pestaña 2: busque palabras en todo lo guardado (sin importar tildes).
 
+MODO NAVEGADOR (para sitios con menús de JavaScript, como SmartGob)
+- Marque "Modo navegador". El programa abre el sitio con un navegador interno (sin mostrarlo), despliega
+  los menús, hace clic en menús, pestañas y enlaces, y guarda lo que aparece.
+- Si no puede entrar solo, se abre una ventana: entre usted y pulse "Ya entré".
+- NUNCA hace clic en botones, ni en nada que diga Cerrar sesión, Eliminar, Guardar, Enviar, Aprobar...
+
 SEGURIDAD
 - Solo LEE el sitio. Nunca abre enlaces de Cerrar sesión, Eliminar, Borrar o Editar.
 - Lo que su cuenta no puede ver se anota y se sigue: no fuerza nada.
@@ -44,4 +50,5 @@ el programa, cambia los archivos y lo vuelve a abrir. Sus datos (Documentos\\{NO
 if __name__ == "__main__":
     armar(Paquete(nombre=EXE, script=AQUI / "ExploradorSitios.pyw", carpeta=AQUI, version=VERSION, titulo=NOMBRE,
                   leeme=LEEME, con_tesseract=False, usa_office=False,
+                  permitir=["PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets"],   # modo navegador
                   actualizacion={"repo": DESCARGAS, "etiqueta": ETIQUETA}))

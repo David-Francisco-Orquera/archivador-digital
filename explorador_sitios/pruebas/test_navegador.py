@@ -1,0 +1,106 @@
+"""Modo navegador con un sitio FICTICIO que arma sus menús con JavaScript (QtWebEngine, sin internet)."""
+import os
+import sys
+from pathlib import Path
+
+AQUI = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(AQUI))
+for arriba in (AQUI.parent, AQUI.parent.parent):
+    if (arriba / "biblioteca" / "piezas").is_dir():
+        sys.path.insert(0, str(arriba / "biblioteca"))
+        break
+
+import pytest  # noqa: E402
+
+if os.name != "nt":
+    os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--no-sandbox --disable-gpu --disable-software-rasterizer")
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+
+@pytest.fixture()
+def sitio(tmp_path, monkeypatch):
+    monkeypatch.setenv("EXPLORADOR_DE_SITIOS_DATOS", str(tmp_path / "trabajo"))
+    from piezas import rutas
+    rutas.NOMBRE = "Explorador de sitios"
+    from app import sitio_prueba
+    srv, url = sitio_prueba.arrancar()
+    yield url, sitio_prueba.Sitio
+    srv.shutdown()
+    srv.server_close()
+
+
+def test_menus_con_javascript(sitio):
+    url, S = sitio
+    from PySide6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])  # noqa: F841
+    from app import navegador, nucleo
+    aj = nucleo.Ajustes(inicio=url + "js/", espera=0.2, max_paginas=30)
+    r = navegador.explorar_navegador(aj, None, continuar=False)
+    assert "error" not in r, r
+    filas = nucleo.Indice(r["carpeta"]).filas()
+    textos = {f["titulo"]: f for f in filas if f["estado"] == "bien"}
+    buscar = lambda q: nucleo.buscar(r["carpeta"], q)  # noqa: E731
+    # el contenido que solo aparece al hacer clic en el menú quedó guardado y se puede buscar
+    assert buscar("telefono ficticio"), textos.keys()           # Mesa de ayuda
+    assert buscar("Reporte mensual")                             # Administrativo > Reportes (menú desplegado)
+    assert buscar("Solicitud de vacaciones")                     # Talento Humano > Vacaciones
+    # enlaces que salieron del contenido: se siguieron
+    assert buscar("contenido ficticio")                          # /js/directo.html o profundo.html
+    assert any(f["clase"] == "documento" and f["estado"] == "bien" for f in filas)   # formulario.docx bajado
+    # NUNCA se tocó «Eliminar todo»
+    assert not S.peligro_tocado
+    assert not buscar("se eliminaron datos")
+
+
+def test_entrada_dos_paneles_en_navegador(sitio):
+    """Entra con el panel SMART-GOB llenando la página como una persona (sin adivinar el formulario)."""
+    url, S = sitio
+    from PySide6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])  # noqa: F841
+    from app import navegador, nucleo, sitio_prueba
+    aj = nucleo.Ajustes(inicio=url + "sg/bandeja", espera=0.2, max_paginas=5, login_url=url + "sg/iniciarSesion",
+                        usuario=sitio_prueba.SG_USUARIO, clave=sitio_prueba.SG_CLAVE, panel="SMART-GOB")
+    r = navegador.explorar_navegador(aj, None, continuar=False)
+    assert "error" not in r, r
+    assert nucleo.buscar(r["carpeta"], "Bandeja de tramites ficticia")
+
+
+def test_clave_mala_pide_entrar_a_mano_y_sigue(sitio):
+    url, S = sitio
+    from PySide6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])  # noqa: F841
+    from app import navegador, nucleo, sitio_prueba
+    avisos = []
+
+    def a_mano(page, texto):
+        avisos.append(texto)
+        # la "persona" escribe bien su clave en la ventana
+        page.runJavaScript(
+            "(function(){var q=function(n){return document.getElementsByName(n)[0];};"
+            f"q('formMain:j_id_i:usuario').value='{sitio_prueba.SG_USUARIO}';"
+            f"q('formMain:j_id_i:clave').value='{sitio_prueba.SG_CLAVE}';"
+            "q('formMain:j_id_i:btnSG').click();})()")
+        ex.dormir(2)
+        ex.quietud(8)
+        return True
+    aj = nucleo.Ajustes(inicio=url + "sg/bandeja", espera=0.2, max_paginas=5, login_url=url + "sg/iniciarSesion",
+                        usuario="x", clave="mala", panel="SMART-GOB")
+    ex = navegador.ExploradorNavegador(aj, None, a_mano)
+    r = ex.correr(False)
+    assert avisos and "no aceptó" in avisos[0]
+    assert "error" not in r, r
+    assert nucleo.buscar(r["carpeta"], "Bandeja de tramites ficticia")
+
+
+def test_sesion_que_se_cierra_en_navegador(sitio):
+    url, S = sitio
+    from PySide6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])  # noqa: F841
+    from app import navegador, nucleo
+    aj = nucleo.Ajustes(inicio=url + "sistema/bandeja", espera=0.2, max_paginas=20,
+                        login_url=url + "sistema/iniciarSesion", usuario="prueba", clave="clave-ficticia-123")
+    r = navegador.explorar_navegador(aj, None, continuar=False)
+    assert "error" not in r, r
+    assert S.expiro
+    assert nucleo.buscar(r["carpeta"], "Expediente numero dos")
+    assert not any("eliminar" in v or "cerrarSesion" in v for v in S.visitas)

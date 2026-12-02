@@ -44,6 +44,7 @@ class Ajustes:
     respetar_robots: bool = True
     login_url: str = ""             # página con casillas de usuario y contraseña ('' = sin sesión)
     usuario: str = ""
+    navegador: bool = False         # modo navegador (menús con JavaScript)
     panel: str = ""                 # si la página de entrada tiene varios paneles: su nombre (ej. SMART-GOB)
     clave: str = field(default="", repr=False)   # nunca se guarda en ajustes.json
 

@@ -40,6 +40,8 @@ class Paquete:
     leeme: str = ""
     datos: list[tuple[Path, str]] = field(default_factory=list)   # (origen, destino dentro del paquete)
     excluir: list[str] = field(default_factory=list)
+    permitir: list[str] = field(default_factory=list)              # módulos de EXCLUIR_SIEMPRE que SÍ se incluyen
+                                                                   # (ej. PySide6.QtWebEngineCore para un navegador)
     incluir_modulos: list[str] = field(default_factory=list)       # --hidden-import
     recoger_datos: list[str] = field(default_factory=lambda: ["docx"])  # --collect-data
     con_tesseract: bool = False
@@ -94,7 +96,8 @@ def argumentos(p: Paquete, distpath: Path, workpath: Path) -> list[str]:
     mods = list(p.incluir_modulos) + (["comtypes.client", "comtypes.automation"] if p.usa_office else [])
     for m in mods:
         args += ["--hidden-import", m]
-    excluir = EXCLUIR_SIEMPRE + p.excluir + ([] if p.con_tesseract else ["pytesseract", "cv2"])
+    excluir = [m for m in EXCLUIR_SIEMPRE if m not in p.permitir] + p.excluir + (
+        [] if p.con_tesseract else ["pytesseract", "cv2"])
     for m in excluir:
         args += ["--exclude-module", m]
     for origen, destino in p.datos:

@@ -89,7 +89,53 @@ LOGIN2 = """<html><head><title>OrigamiGT</title></head><body>
 <button id="b2" name="formMain:j_id_i:btnSG" type="submit"
  onclick="PrimeFaces.ab({s:&quot;formMain:j_id_i:btnSG&quot;,f:&quot;formMain&quot;,u:&quot;@all&quot;});return false;">Acceder</button></div>
 <input type="hidden" name="javax.faces.ViewState" value="vs-999">
-</form></body></html>"""
+</form>
+<div id="aviso"></div>
+<script>
+var paneles = document.querySelectorAll('#formMain > div[id^="formMain:j_id_i"]');
+paneles[1].style.display = 'none';
+document.querySelectorAll('ul a').forEach(function(a, i){
+  a.addEventListener('click', function(e){ e.preventDefault(); paneles.forEach(function(p, j){ p.style.display = (i === j) ? 'block' : 'none'; }); }); });
+var PrimeFaces = {ab: function(o){
+  var f = document.getElementById(o.f), fd = new FormData(f);
+  var datos = new URLSearchParams(); fd.forEach(function(v, k){ datos.append(k, v); });
+  datos.append(o.s, o.s); datos.append('javax.faces.partial.ajax', 'true'); datos.append('javax.faces.source', o.s);
+  datos.append('javax.faces.partial.execute', '@all'); datos.append('javax.faces.partial.render', '@all');
+  var x = new XMLHttpRequest(); x.open('POST', f.action);
+  x.setRequestHeader('Faces-Request', 'partial/ajax'); x.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+  x.onload = function(){ var m = /<redirect url="([^"]+)"/.exec(x.responseText);
+    if (m) { location.href = m[1]; } else { document.getElementById('aviso').textContent = 'Credenciales invalidas'; } };
+  x.send(datos.toString()); }};
+</script></body></html>"""
+
+JS_HOME = """<html><head><title>Portal JS</title></head><body>
+<ul class="layout-menu">
+ <li><a href="#" id="t1">Administrativo</a>
+   <ul style="display:none">
+     <li><a href="#" onclick="cargar('reportes');return false;">Reportes</a></li>
+     <li><a href="/js/directo.html">Enlace directo</a></li>
+     <li><a href="#" onclick="cargar('peligro');return false;">Eliminar todo</a></li>
+   </ul></li>
+ <li><a href="#" onclick="cargar('ayuda');return false;">Mesa de ayuda</a></li>
+ <li><a href="#" id="t2">Talento Humano</a>
+   <ul style="display:none"><li><a href="#" onclick="cargar('vacaciones');return false;">Vacaciones</a></li></ul></li>
+</ul>
+<div id="contenido">Bienvenido al portal con JavaScript.</div>
+<script>
+document.querySelectorAll('li > a[id^=t]').forEach(function(a){
+  a.addEventListener('click', function(e){ e.preventDefault(); var u=a.parentElement.querySelector('ul');
+    u.style.display = u.style.display === 'none' ? 'block' : 'none'; }); });
+function cargar(x){ fetch('/js/frag?x=' + x).then(function(r){return r.text();})
+  .then(function(h){ document.getElementById('contenido').innerHTML = h; }); }
+</script></body></html>"""
+
+JS_FRAG = {
+    "reportes": 'Reporte mensual de tramites ficticio. <a href="/js/profundo.html">Detalle del reporte</a> '
+                '<a href="/docs/formulario.docx">Formulario</a>',
+    "ayuda": "Mesa de ayuda: telefono ficticio 062-000000.",
+    "vacaciones": "Solicitud de vacaciones ficticia, pestanas: <a href='#' onclick=\"cargar('ayuda');return false;\">Ver ayuda</a>",
+    "peligro": "ESTO NO DEBE VERSE: se eliminaron datos",
+}
 
 SG_USUARIO, SG_CLAVE = "sgprueba", "sg-clave-ficticia"
 
@@ -99,6 +145,7 @@ class Sitio(BaseHTTPRequestHandler):
     sesiones: set[str] = set()
     pdf = b""
     docx = b""
+    peligro_tocado = False
     expiro = False   # el sitio saca la sesión UNA vez (como hace SmartGob a veces)
 
     def log_message(self, *a):
@@ -132,6 +179,16 @@ class Sitio(BaseHTTPRequestHandler):
                                 {"Content-Disposition": 'attachment; filename="formulario.docx"'})
         if ruta == "/tramites/prohibido.html":
             return self._enviar(403, "<html>Prohibido</html>")
+        if ruta == "/js/":
+            return self._enviar(200, JS_HOME)
+        if ruta == "/js/frag":
+            x = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("x", [""])[0]
+            if x == "peligro":
+                Sitio.peligro_tocado = True
+            return self._enviar(200, JS_FRAG.get(x, "nada"))
+        if ruta in ("/js/directo.html", "/js/profundo.html"):
+            return self._enviar(200, f"<html><head><title>{ruta[4:-5]}</title></head><body>Pagina {ruta[4:-5]} "
+                                     "con contenido ficticio.<a href='/js/'>Inicio</a></body></html>")
         if ruta == "/sg/iniciarSesion":
             return self._enviar(200, LOGIN2)
         if ruta.startswith("/sg/") and ruta != "/sg/iniciarSesion":
@@ -190,7 +247,7 @@ class Sitio(BaseHTTPRequestHandler):
 
 def arrancar():
     """Devuelve (servidor, dirección). Cerrar con servidor.shutdown(); servidor.server_close()."""
-    Sitio.visitas, Sitio.sesiones, Sitio.expiro = [], set(), False
+    Sitio.visitas, Sitio.sesiones, Sitio.expiro, Sitio.peligro_tocado = [], set(), False, False
     Sitio.pdf, Sitio.docx = _pdf(), _docx()
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Sitio)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
