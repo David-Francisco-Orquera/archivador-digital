@@ -60,6 +60,9 @@ class Ventana(vq.VentanaBase):
         self.login = QLineEdit()
         self.login.setPlaceholderText("Dirección de la página donde se escribe la clave")
         self.usuario = QLineEdit()
+        self.usuario.setPlaceholderText("Si el sitio pide el correo, escríbalo completo")
+        self.panel = QLineEdit()
+        self.panel.setPlaceholderText("Solo si la página tiene varias pestañas de entrada (ej. SMART-GOB)")
         self.clave = QLineEdit()
         self.clave.setEchoMode(QLineEdit.EchoMode.Password)
         self.recordar = QCheckBox("Recordar usuario y clave en esta PC (la clave queda cifrada con su cuenta de Windows)")
@@ -68,6 +71,7 @@ class Ventana(vq.VentanaBase):
         fila.addWidget(self.recordar, 1)
         self.boton("Olvidar clave guardada", self.olvidar_clave, fila)
         fs.addRow("Página de inicio de sesión:", self.login)
+        fs.addRow("Panel de entrada:", self.panel)
         fs.addRow("Usuario:", self.usuario)
         fs.addRow("Clave:", self.clave)
         fs.addRow(fila)
@@ -127,7 +131,8 @@ class Ventana(vq.VentanaBase):
             max_mb=self.max_mb.value(), profundidad=self.prof.value(), documentos=self.docs.isChecked(),
             subdominios=self.subdom.isChecked(), solo_debajo=self.debajo.isChecked(),
             certificado_estricto=not self.cert.isChecked(), respetar_robots=self.robots.isChecked(),
-            login_url=self.login.text().strip() if sesion else "", usuario=self.usuario.text().strip() if sesion else "",
+            login_url=self.login.text().strip() if sesion else "", panel=self.panel.text().strip() if sesion else "",
+            usuario=self.usuario.text().strip() if sesion else "",
             clave=self.clave.text() if sesion else "")
 
     def poner_ajustes(self, d: dict) -> None:
@@ -145,6 +150,7 @@ class Ventana(vq.VentanaBase):
         self.g_sesion.setChecked(bool(d.get("login_url")))
         if d.get("login_url"):
             self.login.setText(d["login_url"])
+        self.panel.setText(d.get("panel", ""))
 
     def _sitio(self) -> str:
         t = self.direccion.text().strip()
@@ -377,6 +383,7 @@ def diagnostico(silencioso: bool) -> int:
         dg.prueba("Buscar dentro de un PDF", lambda: bool(nucleo.buscar(r["carpeta"], "cedula RUC")))
         dg.prueba("Mapa en Excel", lambda: (r["carpeta"] / "MAPA_DEL_SITIO.xlsx").exists())
         dg.prueba("Nunca abre Eliminar ni Cerrar sesión", lambda: _probar_sesion(url))
+        dg.prueba("Entrada con dos paneles (SmartGob)", lambda: _probar_dos_paneles(url))
         dg.prueba("Clave cifrada con Windows", _probar_clave)
         dg.prueba("Carpeta de trabajo", lambda: str(rutas.carpeta_trabajo()))
         dg.prueba("Fecha de caducidad", lambda: ULTIMO_DIA)
@@ -400,6 +407,15 @@ def _probar_sesion(url: str) -> bool:
         raise RuntimeError(r["error"])
     malas = [v for v in sitio_prueba.Sitio.visitas if "eliminar" in v or "cerrarSesion" in v]
     return not malas and bool(nucleo.buscar(r["carpeta"], "licencia ambiental"))
+
+
+def _probar_dos_paneles(url: str) -> bool:
+    from . import sitio_prueba, web
+    ok, msg = web.Cliente(0).iniciar_sesion(url + "sg/iniciarSesion", sitio_prueba.SG_USUARIO,
+                                            sitio_prueba.SG_CLAVE, "SMART-GOB")
+    if not ok:
+        raise RuntimeError(msg)
+    return True
 
 
 def _probar_clave() -> bool | str:

@@ -72,6 +72,27 @@ BANDEJA = """<html><head><title>Mi bandeja</title></head><body><h1>Bandeja de ta
 <a href="/sistema/solo-jefes">Reportes de jefatura</a></body></html>"""
 
 
+LOGIN2 = """<html><head><title>OrigamiGT</title></head><body>
+<form id="formMain" name="formMain" method="post" action="/sg/iniciarSesion">
+<input type="hidden" name="formMain" value="formMain">
+<ul><li><a href="#formMain:j_id_i:ACTIVE_DIRECTORY">Active directory</a></li>
+<li><a href="#formMain:j_id_i:ORIGAMI_GT">SMART-GOB</a></li></ul>
+<div id="formMain:j_id_i:ACTIVE_DIRECTORY">
+<input type="text" id="u1" name="formMain:j_id_i:usuarioAD" placeholder="Identificacion">
+<input type="password" id="c1" name="formMain:j_id_i:claveAD">
+<button id="b1" name="formMain:j_id_i:btnAD" type="submit"
+ onclick="PrimeFaces.ab({s:&quot;formMain:j_id_i:btnAD&quot;,f:&quot;formMain&quot;,u:&quot;@all&quot;});return false;">Iniciar sesion con AD</button></div>
+<div id="formMain:j_id_i:ORIGAMI_GT">
+<input type="text" id="u2" name="formMain:j_id_i:usuario" placeholder="Usuario">
+<input type="password" id="c2" name="formMain:j_id_i:clave">
+<button id="b2" name="formMain:j_id_i:btnSG" type="submit"
+ onclick="PrimeFaces.ab({s:&quot;formMain:j_id_i:btnSG&quot;,f:&quot;formMain&quot;,u:&quot;@all&quot;});return false;">Acceder</button></div>
+<input type="hidden" name="javax.faces.ViewState" value="vs-999">
+</form></body></html>"""
+
+SG_USUARIO, SG_CLAVE = "sgprueba", "sg-clave-ficticia"
+
+
 class Sitio(BaseHTTPRequestHandler):
     visitas: list[str] = []
     sesiones: set[str] = set()
@@ -109,6 +130,13 @@ class Sitio(BaseHTTPRequestHandler):
                                 {"Content-Disposition": 'attachment; filename="formulario.docx"'})
         if ruta == "/tramites/prohibido.html":
             return self._enviar(403, "<html>Prohibido</html>")
+        if ruta == "/sg/iniciarSesion":
+            return self._enviar(200, LOGIN2)
+        if ruta.startswith("/sg/") and ruta != "/sg/iniciarSesion":
+            if not self._con_sesion():
+                return self._enviar(302, "", extra={"Location": "/sg/iniciarSesion"})
+            return self._enviar(200, "<html><head><title>Mis tramites SmartGob</title></head><body>"
+                                     "<p>Bandeja de tramites ficticia.</p></body></html>")
         if ruta == "/sistema/iniciarSesion":
             return self._enviar(200, LOGIN)
         if ruta.startswith("/sistema/"):
@@ -130,6 +158,19 @@ class Sitio(BaseHTTPRequestHandler):
         largo = int(self.headers.get("Content-Length") or 0)
         datos = urllib.parse.parse_qs(self.rfile.read(largo).decode(), keep_blank_values=True)
         Sitio.visitas.append("POST " + self.path)
+        if self.path == "/sg/iniciarSesion":
+            ajax = self.headers.get("Faces-Request") == "partial/ajax" and datos.get("javax.faces.partial.ajax") == ["true"]
+            ok2 = (ajax and datos.get("formMain:j_id_i:usuario") == [SG_USUARIO]
+                   and datos.get("formMain:j_id_i:clave") == [SG_CLAVE] and "formMain:j_id_i:btnSG" in datos
+                   and datos.get("javax.faces.ViewState") == ["vs-999"])
+            if ok2:
+                Sitio.sesiones.add("abc")
+                return self._enviar(200, '<?xml version="1.0"?><partial-response><redirect url="/sg/bandeja"/>'
+                                         '</partial-response>', "text/xml", {"Set-Cookie": "sesion=abc; Path=/"})
+            return self._enviar(200, '<?xml version="1.0"?><partial-response><changes><update id="msgs">'
+                                     '<![CDATA[<div class="ui-messages">Credenciales invalidas</div>'
+                                     '<input type="password" name="x">]]></update></changes></partial-response>',
+                                "text/xml")
         ok = (datos.get("frmLogin:usuario") == [USUARIO] and datos.get("frmLogin:clave") == [CLAVE]
               and datos.get("javax.faces.ViewState") == ["vs-123"] and "frmLogin:entrar" in datos)
         if self.path == "/sistema/login" and ok:

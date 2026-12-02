@@ -120,7 +120,7 @@ def test_ventana_abre_y_busca(sitio, monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     url, S = sitio
     from PySide6.QtWidgets import QApplication
-    app = QApplication.instance() or QApplication([])  # noqa: F841
+    _app = QApplication.instance() or QApplication([])  # noqa: F841
     from app import nucleo, ventana
     nucleo.explorar(None, _aj(url), continuar=False)
     w = ventana.Ventana()
@@ -132,3 +132,41 @@ def test_ventana_abre_y_busca(sitio, monkeypatch):
     assert w.tabla.rowCount() >= 2
     w.guardar_estado()
     w.close()
+
+
+def test_login_smartgob_dos_paneles_ajax(sitio):
+    """Página de entrada con dos pestañas (AD y SMART-GOB) y botones AJAX tipo PrimeFaces."""
+    url, S = sitio
+    from app import nucleo, sitio_prueba, web
+    cli = web.Cliente(0)
+    # panel por nombre (sin tildes ni mayúsculas) y por número
+    ok, msg = cli.iniciar_sesion(url + "sg/iniciarSesion", sitio_prueba.SG_USUARIO, sitio_prueba.SG_CLAVE, "smart-gob")
+    assert ok, msg
+    cli2 = web.Cliente(0)
+    ok, msg = cli2.iniciar_sesion(url + "sg/iniciarSesion", sitio_prueba.SG_USUARIO, sitio_prueba.SG_CLAVE, "2")
+    assert ok, msg
+    # sin elegir panel se usa el primero (Active Directory): falla y explica qué hacer
+    cli3 = web.Cliente(0)
+    ok, msg = cli3.iniciar_sesion(url + "sg/iniciarSesion", sitio_prueba.SG_USUARIO, sitio_prueba.SG_CLAVE)
+    assert not ok and "Credenciales invalidas" in msg and "Panel de entrada" in msg
+    # panel que no existe
+    ok, msg = web.Cliente(0).iniciar_sesion(url + "sg/iniciarSesion", "a", "b", "otro")
+    assert not ok and "No encontré el panel" in msg
+    # explorar completo con el panel elegido
+    aj = _aj(url + "sg/bandeja", login_url=url + "sg/iniciarSesion", usuario=sitio_prueba.SG_USUARIO,
+             clave=sitio_prueba.SG_CLAVE, panel="SMART-GOB")
+    r = nucleo.explorar(None, aj, continuar=False)
+    assert "error" not in r, r
+    assert any("Bandeja de tramites" in x["fragmento"] or "SmartGob" in x["titulo"]
+               for x in nucleo.buscar(r["carpeta"], "tramites ficticia"))
+
+
+def test_login_fallido_deja_diagnostico(sitio):
+    url, S = sitio
+    from app import nucleo
+    aj = _aj(url + "sg/bandeja", login_url=url + "sg/iniciarSesion", usuario="x", clave="y")
+    r = nucleo.explorar(None, aj, continuar=False)
+    assert "No se pudo iniciar sesión" in r["error"]
+    d = (r["carpeta"] / "login_diagnostico.txt").read_text(encoding="utf-8")
+    assert "formMain:j_id_i:btnSG" in d and "Respuesta del sitio" in d
+    assert "clave-ficticia" not in d

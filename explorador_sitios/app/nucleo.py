@@ -43,6 +43,7 @@ class Ajustes:
     respetar_robots: bool = True
     login_url: str = ""             # página con casillas de usuario y contraseña ('' = sin sesión)
     usuario: str = ""
+    panel: str = ""                 # si la página de entrada tiene varios paneles: su nombre (ej. SMART-GOB)
     clave: str = field(default="", repr=False)   # nunca se guarda en ajustes.json
 
     def guardable(self) -> dict:
@@ -279,7 +280,7 @@ class Explorador:
     def _sesion(self) -> tuple[bool, str]:
         if not (self.aj.login_url and self.aj.usuario):
             return True, ""
-        bien, msg = self.cli.iniciar_sesion(self.aj.login_url, self.aj.usuario, self.aj.clave)
+        bien, msg = self.cli.iniciar_sesion(self.aj.login_url, self.aj.usuario, self.aj.clave, self.aj.panel)
         self.con_sesion = bien
         return bien, msg
 
@@ -294,6 +295,10 @@ class Explorador:
         self.avisar(0, self.aj.max_paginas, "Conectando...")
         bien, msg = self._sesion()
         if not bien:
+            if self.cli.diagnostico_login:   # cómo es la página de entrada (sin datos secretos), para poder ayudar
+                (self.carpeta / "login_diagnostico.txt").write_text(
+                    self.cli.diagnostico_login + "\n\nRespuesta del sitio (recorte):\n"
+                    + re.sub(r"\s+", " ", self.cli.ultima_respuesta_login)[:1500], encoding="utf-8")
             self.idx.cerrar()
             return {"error": "No se pudo iniciar sesión: " + msg, "carpeta": self.carpeta}
         if msg:

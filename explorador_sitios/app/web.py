@@ -99,6 +99,7 @@ class Pagina:
     enlaces: list[tuple[str, str]] = field(default_factory=list)   # (url, texto del enlace)
     formularios: list[Formulario] = field(default_factory=list)
     scripts: int = 0
+    pestanas: list[tuple[str, str]] = field(default_factory=list)   # enlaces "#..." (pestañas de entrada)
 
     def pide_clave(self) -> bool:
         return any(f.tiene_clave() for f in self.formularios)
@@ -146,12 +147,14 @@ class _Lector(HTMLParser):
         elif tag in ("input", "button", "select", "textarea") and self._form is not None and a.get("name"):
             tipo = (a.get("type") or ("submit" if tag == "button" else "text")).lower()
             self._form.campos.append({"nombre": a["name"], "tipo": tipo, "valor": a.get("value", ""),
-                                      "id": a.get("id", ""), "pista": (a.get("placeholder", "") + " "
+                                      "id": a.get("id", ""), "onclick": a.get("onclick", ""), "pista": (a.get("placeholder", "") + " "
                                                                        + a.get("autocomplete", "")).lower()})
 
     def _fin_enlace(self):
         href, txt = self._enlace
         self._enlace = None
+        if href.startswith("#") and len(href) > 1:
+            self.p.pestanas.append((href, re.sub(r"\s+", " ", " ".join(txt)).strip()))
         u = normalizar(href, self.base)
         if u:
             self.p.enlaces.append((u, re.sub(r"\s+", " ", " ".join(txt)).strip()))
@@ -241,6 +244,8 @@ class Cliente:
         self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.cookies),
                                                   urllib.request.HTTPSHandler(context=ctx))
         self.basic: str = ""
+        self.diagnostico_login = ""
+        self.ultima_respuesta_login = ""
         self._ultima = 0.0
         self.parar = lambda: False
 
@@ -251,7 +256,8 @@ class Cliente:
             falta = self.espera - (time.monotonic() - self._ultima)
         self._ultima = time.monotonic()
 
-    def pedir(self, url: str, datos: dict | None = None, referente: str = "") -> Respuesta:
+    def pedir(self, url: str, datos: dict | None = None, referente: str = "", cabeceras: dict | None = None
+              ) -> Respuesta:
         """GET (o POST solo para iniciar sesión). Nunca lanza error: lo deja en Respuesta.error."""
         self._pausa()
         cuerpo = urllib.parse.urlencode(datos).encode() if datos is not None else None
@@ -260,6 +266,8 @@ class Cliente:
             "Accept-Language": "es-EC,es;q=0.9"})
         if referente:
             req.add_header("Referer", referente)
+        for k, v in (cabeceras or {}).items():
+            req.add_header(k, v)
         if self.basic:
             req.add_header("Authorization", "Basic " + self.basic)
         try:
@@ -302,9 +310,14 @@ class Cliente:
     def sesion_basic(self, usuario: str, clave: str) -> None:
         self.basic = base64.b64encode(f"{usuario}:{clave}".encode("utf-8")).decode("ascii")
 
-    def iniciar_sesion(self, url_login: str, usuario: str, clave: str) -> tuple[bool, str]:
-        """Llena el formulario que tiene casilla de contraseña y lo envía. (bien, mensaje)."""
+    def iniciar_sesion(self, url_login: str, usuario: str, clave: str, panel: str = "") -> tuple[bool, str]:
+        """Entra con el formulario de la página (normal, JSF o PrimeFaces con AJAX). (bien, mensaje).
+        Si la página tiene varios paneles de entrada (ej. «Active Directory» y «SMART-GOB») usa el que
+        indica `panel` (texto de la pestaña o número); sin indicar, el primero. Un SOLO intento, para
+        no bloquear la cuenta con claves equivocadas.
+        Deja en self.diagnostico_login un resumen del formulario SIN datos secretos."""
         r = self.pedir(url_login)
+        self.diagnostico_login = ""
         if r.error:
             if r.codigo == 401:  # el sitio usa la ventana de usuario/clave del navegador
                 self.sesion_basic(usuario, clave)
@@ -312,46 +325,124 @@ class Cliente:
                 return (not r2.error, "Sesión iniciada." if not r2.error else "Usuario o clave no aceptados.")
             return False, r.error
         pag = leer_html(decodificar(r.datos, r.tipo), r.url)
-        forms = [f for f in pag.formularios if f.tiene_clave()]
-        if not forms:
+        cands = _candidatos(pag.formularios)
+        self.diagnostico_login = _resumen_formularios(r.url, pag)
+        if not cands:
             return False, ("En esa dirección no hay casillas de usuario y contraseña. Ponga la dirección de la "
                            "página donde se escribe la clave (si el sitio la arma con JavaScript, este programa "
                            "no puede iniciar sesión).")
-        f = forms[0]
-        datos, puso_usuario, enviar = {}, False, None
+        n = _elegir_panel(pag, cands, panel)
+        if n is None:
+            nombres = ", ".join(t for _, t in pag.pestanas if t) or f"{len(cands)} paneles"
+            return False, f"No encontré el panel «{panel}» en esa página (hay: {nombres})."
+        f, campo_u, campo_c, boton = cands[n]
+        bien, msg = self._intentar(f, campo_u, campo_c, boton, usuario, clave, r.url, url_login)
+        if bien:
+            return True, msg + (f" (panel {n + 1} de {len(cands)})" if len(cands) > 1 else "")
+        if len(cands) > 1:
+            nombres = ", ".join(t for _, t in pag.pestanas if t)
+            msg += (f" Esa página tiene {len(cands)} paneles de entrada" + (f" ({nombres})" if nombres else "")
+                    + f"; se usó el panel {n + 1}. Si no es el suyo, cámbielo en «Panel de entrada».")
+        return False, msg
+
+    def _intentar(self, f, campo_u, campo_c, boton, usuario, clave, url_pagina, url_login):
+        datos = {}
         for c in f.campos:
             t = c["tipo"]
-            if t == "password":
-                datos[c["nombre"]] = clave
-            elif t in ("text", "email", "tel", "number") and not puso_usuario:
-                datos[c["nombre"]] = usuario
-                puso_usuario = True
-            elif t in ("submit", "image"):
-                if enviar is None:
-                    enviar = c
-            elif t in ("checkbox", "radio"):
+            if t in ("submit", "image", "button", "checkbox", "radio", "file", "reset"):
                 continue
-            elif t == "button":
-                continue
-            elif c["nombre"] not in datos:
-                datos[c["nombre"]] = c["valor"]
-        if enviar is not None and enviar["nombre"]:
-            datos[enviar["nombre"]] = enviar["valor"]
-        if not puso_usuario:
-            return False, "No se encontró la casilla del usuario en el formulario."
-        accion = f.accion or r.url
-        if f.metodo == "get":
-            sep = "&" if "?" in accion else "?"
-            r2 = self.pedir(accion + sep + urllib.parse.urlencode(datos), referente=r.url)
+            datos[c["nombre"]] = c["valor"]
+        datos[campo_u["nombre"]] = usuario
+        datos[campo_c["nombre"]] = clave
+        ajax = bool(boton and re.search(r"PrimeFaces\.ab|mojarra\.ab|jsf\.ajax|\.ab\(", boton.get("onclick", "")))
+        if boton and boton["nombre"]:
+            datos[boton["nombre"]] = boton["valor"] or boton["nombre"] if ajax else boton["valor"]
+        cab = None
+        if ajax:
+            datos.update({"javax.faces.partial.ajax": "true", "javax.faces.source": boton["nombre"],
+                          "javax.faces.partial.execute": "@all", "javax.faces.partial.render": "@all"})
+            cab = {"Faces-Request": "partial/ajax", "X-Requested-With": "XMLHttpRequest",
+                   "Accept": "application/xml, text/xml, */*; q=0.01"}
+        accion = f.accion or url_pagina
+        if f.metodo == "get" and not ajax:
+            r2 = self.pedir(accion + ("&" if "?" in accion else "?") + urllib.parse.urlencode(datos),
+                            referente=url_pagina)
         else:
-            r2 = self.pedir(accion, datos=datos, referente=r.url)
+            r2 = self.pedir(accion, datos=datos, referente=url_pagina, cabeceras=cab)
         if r2.error:
             return False, f"El sitio respondió: {r2.error}"
-        if "html" in r2.tipo.lower():
-            p2 = leer_html(decodificar(r2.datos, r2.tipo), r2.url)
-            if p2.pide_clave():
-                return False, "El sitio volvió a pedir la clave: revise usuario y contraseña."
+        cuerpo = decodificar(r2.datos, r2.tipo)
+        self.ultima_respuesta_login = cuerpo[:20000]
+        m = re.search(r"<redirect\s+url=\"([^\"]+)\"", cuerpo)
+        if m:                                   # PrimeFaces: «entró, vaya a esta página»
+            self.pedir(urllib.parse.urljoin(r2.url, m.group(1).replace("&amp;", "&")), referente=url_pagina)
+            return True, "Sesión iniciada."
+        texto = leer_html(re.sub(r"<!\[CDATA\[|\]\]>", "", cuerpo), r2.url).texto
+        sigue = bool(re.search(r"type=\"password\"|type='password'", cuerpo, re.I)) if "html" in r2.tipo.lower() \
+            or "xml" in r2.tipo.lower() else False
+        if not sigue and ajax and not m:
+            # sin redirección: se vuelve a pedir la página de entrada; si ya no muestra la clave, se entró
+            r3 = self.pedir(url_login)
+            if not r3.error and "html" in r3.tipo.lower():
+                sigue = leer_html(decodificar(r3.datos, r3.tipo), r3.url).pide_clave()
+        if sigue:
+            razon = _mensaje_del_sitio(texto)
+            return False, "El sitio volvió a pedir la clave" + (f" y dice: «{razon}»" if razon else "") + \
+                ". Revise usuario y contraseña (si el sitio pide el correo, escríbalo completo)."
         return True, "Sesión iniciada."
+
+
+def _elegir_panel(pag: Pagina, cands: list, panel: str):
+    """Índice (0...) del panel de entrada que pide el usuario; None si no existe."""
+    panel = (panel or "").strip()
+    if not panel or len(cands) == 1:
+        return 0
+    if panel.isdigit():
+        n = int(panel) - 1
+        return n if 0 <= n < len(cands) else None
+    clave = re.sub(r"[^a-z0-9]", "", panel.lower())
+    for i, (_, texto) in enumerate(pag.pestanas):
+        if clave and clave in re.sub(r"[^a-z0-9]", "", texto.lower()) and i < len(cands):
+            return i
+    return None
+
+
+def _candidatos(formularios):
+    """[(formulario, campo_usuario, campo_clave, botón)] uno por cada casilla de contraseña, en orden."""
+    r = []
+    for f in formularios:
+        campos = f.campos
+        for i, c in enumerate(campos):
+            if c["tipo"] != "password":
+                continue
+            usuario = next((x for x in reversed(campos[:i]) if x["tipo"] in ("text", "email", "tel", "number")), None)
+            if usuario is None:
+                continue
+            siguiente = next((k for k in range(i + 1, len(campos)) if campos[k]["tipo"] == "password"), len(campos))
+            boton = next((x for x in campos[i + 1:siguiente] if x["tipo"] in ("submit", "image", "button")), None)
+            if boton is None:
+                boton = next((x for x in campos if x["tipo"] == "submit"), None)
+            r.append((f, usuario, c, boton))
+    return r
+
+
+def _mensaje_del_sitio(texto: str) -> str:
+    for linea in texto.splitlines():
+        if re.search(r"inv[aá]lid|incorrect|no existe|bloquead|credencial|error|fall[oó]|no coincid|expir", linea, re.I):
+            return linea.strip()[:160]
+    return ""
+
+
+def _resumen_formularios(url: str, pag: Pagina) -> str:
+    """Qué casillas y botones tiene la página de entrada (sin ningún dato secreto), para poder ayudar."""
+    L = [f"Página: {url}", f"Título: {pag.titulo}"]
+    for n, f in enumerate(pag.formularios, start=1):
+        L.append(f"Formulario {n}: método={f.metodo} acción={f.accion}")
+        for c in f.campos:
+            val = "" if c["tipo"] in ("password", "hidden") else c["valor"]
+            L.append(f"  - {c['tipo']:9} nombre={c['nombre']} id={c['id']} valor={val[:40]} "
+                     f"onclick={c.get('onclick', '')[:120]}")
+    return "\n".join(L)
 
 
 def _explicar_codigo(c: int) -> str:
