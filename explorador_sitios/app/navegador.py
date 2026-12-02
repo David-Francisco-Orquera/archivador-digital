@@ -128,10 +128,23 @@ JS = r"""
      out.push({e: e, k: base + (cuenta[base] > 1 ? ' #' + cuenta[base] : ''), t: t, js: js, nav: enNav(e),
                href: js ? '' : e.href});
    });
+   // iconos sueltos de la barra angosta de la izquierda (sin texto): abren su propio menú
+   var ic = [].slice.call(document.querySelectorAll('a,button,[onclick],[role=button],li,div,span,i,svg')).filter(function(e){
+     if (!vis(e) || txt(e) || peligroso(e)) return false; var r = e.getBoundingClientRect();
+     if (r.left > 90 || r.top < 60 || r.width < 10 || r.width > 80 || r.height < 10 || r.height > 80) return false;
+     if (e.tagName === 'LI' || e.tagName === 'DIV' || e.tagName === 'SPAN' || e.tagName === 'I' || e.tagName.toLowerCase() === 'svg')
+       return e.tagName.toLowerCase() === 'svg' || e.tagName === 'I' || e.getAttribute('onclick') || getComputedStyle(e).cursor === 'pointer';
+     return true; });
+   ic = ic.filter(function(e){ return !ic.some(function(o){ return o !== e && e.contains(o); }); });
+   ic.sort(function(a, b){ return a.getBoundingClientRect().top - b.getBoundingClientRect().top; });
+   ic.forEach(function(e, n){ out.push({e: e, k: 'icono ' + (n + 1), t: 'icono ' + (n + 1), js: true, nav: true, href: ''}); });
    return out; }
+ function pulsar(e){ try { ['mouseover', 'mousedown', 'mouseup', 'click'].forEach(function(t){
+     e.dispatchEvent(new MouseEvent(t, {bubbles: true, cancelable: true, view: window})); }); } catch (x) { try { e.click(); } catch (y) {} } }
+ ex.nvis = function(){ return [].slice.call(document.querySelectorAll('a')).filter(function(a){ return vis(a) && txt(a); }).length; };
  ex.items = function(){ return JSON.stringify(lista().map(function(x){ return {k: x.k, t: x.t, js: x.js, nav: x.nav, href: x.href}; })); };
  ex.click = function(k){ var l = lista(); for (var i = 0; i < l.length; i++) if (l[i].k === k) {
-     try { l[i].e.scrollIntoView({block: 'center'}); } catch (x) {} if (l[i].e.tagName === 'A' && l[i].e.target === '_blank') l[i].e.target = '_self'; l[i].e.click(); return true; } return false; };
+     try { l[i].e.scrollIntoView({block: 'center'}); } catch (x) {} if (l[i].e.tagName === 'A' && l[i].e.target === '_blank') l[i].e.target = '_self'; if (/^icono /.test(k)) pulsar(l[i].e); else l[i].e.click(); return true; } return false; };
 
  ex.menu = function(){ var c = document.querySelector('nav, aside, .layout-menu, .layout-sidebar, [role=navigation], .ui-panelmenu, .ui-menu, [class*=menu]');
    return c ? c.outerHTML.replace(/\s+/g, ' ').slice(0, 9000) : '(no encontré ningún menú en la pantalla)'; };
@@ -574,6 +587,18 @@ class ExploradorNavegador(nucleo.Explorador):
                 return False
         return True
 
+    def clic_k(self, k: str) -> bool:
+        """Clic en un elemento por su nombre. Si es un icono que abre/cierra el menú y lo cerró, se pulsa otra vez."""
+        icono = k.startswith("icono ")
+        antes = self.js("window.__ex.nvis()") if icono else 0
+        if not self.js(f"window.__ex.click({json.dumps(k)})"):
+            return False
+        if icono:
+            self.quietud(3)
+            if (self.js("window.__ex.nvis()") or 0) < (antes or 0):
+                self.js(f"window.__ex.click({json.dumps(k)})")
+        return True
+
     def abrir_camino(self, base: str, camino: list[str]) -> bool:
         if not self.cargar_con_sesion(base):
             return False
@@ -581,7 +606,7 @@ class ExploradorNavegador(nucleo.Explorador):
             self.js("window.__ex.toggles()")
             self.dormir(0.3)
             self.js("window.__ex.toggles()")
-            if not self.js(f"window.__ex.click({json.dumps(k)})"):
+            if not self.clic_k(k):
                 return False
             self.quietud()
         return True
@@ -671,7 +696,7 @@ class ExploradorNavegador(nucleo.Explorador):
             self.avisar(self.estados, self.aj.max_paginas, "clic en: " + it["k"])
             self.pausa()
             antes = web.normalizar(str(self.js("location.href") or ""))
-            if not self.js(f"window.__ex.click({json.dumps(it['k'])})"):
+            if not self.clic_k(it["k"]):
                 self.anotar(f"CLIC no encontró: {it['k']}")
                 continue
             self.quietud()
