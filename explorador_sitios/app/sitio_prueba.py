@@ -146,6 +146,7 @@ class Sitio(BaseHTTPRequestHandler):
     pdf = b""
     docx = b""
     peligro_tocado = False
+    ultimo_post: dict = {}
     expiro = False   # el sitio saca la sesión UNA vez (como hace SmartGob a veces)
 
     def log_message(self, *a):
@@ -224,6 +225,7 @@ class Sitio(BaseHTTPRequestHandler):
         largo = int(self.headers.get("Content-Length") or 0)
         datos = urllib.parse.parse_qs(self.rfile.read(largo).decode(), keep_blank_values=True)
         Sitio.visitas.append("POST " + self.path)
+        Sitio.ultimo_post = {k: v for k, v in datos.items()}
         if self.path == "/sg/iniciarSesion":
             ajax = self.headers.get("Faces-Request") == "partial/ajax" and datos.get("javax.faces.partial.ajax") == ["true"]
             ok2 = (ajax and datos.get("formMain:j_id_i:usuario") == [SG_USUARIO]

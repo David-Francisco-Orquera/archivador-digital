@@ -16,7 +16,7 @@ from piezas import ventana_qt as vq
 from piezas.caducidad import Caducidad
 from piezas.diagnostico import Diagnostico
 
-from . import NOMBRE, ULTIMO_DIA, VERSION, credenciales, nucleo
+from . import NOMBRE, ULTIMO_DIA, VERSION, cdp, credenciales, nucleo
 
 rutas.NOMBRE = NOMBRE
 
@@ -109,6 +109,14 @@ class Ventana(vq.VentanaBase):
         self.prof.setSpecialValueText("sin límite")
         self.modo_nav = QCheckBox("Modo navegador: para sitios con menús y botones de JavaScript (ej. SmartGob). "
                                   "Más lento, pero despliega los menús y hace clic en ellos")
+        self.cual_nav = QComboBox()
+        self.cual_nav.addItem("Navegador interno del programa", "")
+        for clave, nombre in cdp.NOMBRES.items():
+            if cdp.buscar_navegador(clave):
+                self.cual_nav.addItem(f"{nombre} (el de este equipo, se ve en pantalla)", clave)
+        i_brave = self.cual_nav.findData("brave")
+        if i_brave >= 0:
+            self.cual_nav.setCurrentIndex(i_brave)
         self.ver_nav = QCheckBox("Mostrar el navegador mientras explora (para mirar por dónde va; si pide entrar y no puede solo, le avisa y usted entra a mano)")
         self.ver_nav.setChecked(True)
         self.docs = QCheckBox("Bajar documentos (PDF, Word, Excel, PowerPoint, ZIP...)")
@@ -118,6 +126,7 @@ class Ventana(vq.VentanaBase):
         self.robots = QCheckBox("Respetar lo que el sitio pide a los programas (robots.txt) — recomendado")
         self.robots.setChecked(True)
         self.cert = QCheckBox("El sitio tiene el certificado de seguridad vencido: seguir de todas formas")
+        fl.addRow("Navegador para el modo navegador:", self.cual_nav)
         fl.addRow("Máximo de páginas en esta vuelta:", self.max_pag)
         fl.addRow("Esperar entre una página y otra:", self.espera)
         fl.addRow("No bajar documentos de más de:", self.max_mb)
@@ -147,7 +156,7 @@ class Ventana(vq.VentanaBase):
             inicio=self.direccion.text().strip(), max_paginas=self.max_pag.value(), espera=self.espera.value(),
             max_mb=self.max_mb.value(), profundidad=self.prof.value(), documentos=self.docs.isChecked(),
             subdominios=self.subdom.isChecked(), solo_debajo=self.debajo.isChecked(),
-            certificado_estricto=not self.cert.isChecked(), navegador=self.modo_nav.isChecked(), ver_navegador=self.ver_nav.isChecked(), respetar_robots=self.robots.isChecked(),
+            certificado_estricto=not self.cert.isChecked(), navegador=self.modo_nav.isChecked(), ver_navegador=self.ver_nav.isChecked(), navegador_externo=self.cual_nav.currentData() or "", respetar_robots=self.robots.isChecked(),
             login_url=self.login.text().strip() if sesion else "", panel=self.panel.text().strip() if sesion else "",
             usuario=self.usuario.text().strip() if sesion else "",
             clave=self.clave.text() if sesion else "")
@@ -166,6 +175,9 @@ class Ventana(vq.VentanaBase):
         self.cert.setChecked(not d.get("certificado_estricto", True))
         self.modo_nav.setChecked(bool(d.get("navegador", False)))
         self.ver_nav.setChecked(bool(d.get("ver_navegador", True)))
+        i = self.cual_nav.findData(d.get("navegador_externo", ""))
+        if i >= 0:
+            self.cual_nav.setCurrentIndex(i)
         self.g_sesion.setChecked(bool(d.get("login_url")))
         if d.get("login_url"):
             self.login.setText(d["login_url"])
@@ -233,10 +245,14 @@ class Ventana(vq.VentanaBase):
     def _explorar_navegador(self, aj, continuar):
         """El navegador interno corre en el hilo de la ventana (con esperas que no la congelan)."""
         from . import navegador
+        explorar_nav = navegador.explorar_navegador
+        if aj.navegador_externo:
+            from . import navegador_cdp
+            explorar_nav = navegador_cdp.explorar_cdp
         ctl = self.control = _Control(self)
         self.escribir("Modo navegador: abriendo el sitio (puede tardar un poco; la ventana sigue activa)...")
         try:
-            r = navegador.explorar_navegador(aj, ctl, continuar, self.pedir_manual)
+            r = explorar_nav(aj, ctl, continuar, self.pedir_manual)
         except Exception as e:  # noqa: BLE001
             import traceback
             self.control = None
@@ -247,6 +263,10 @@ class Ventana(vq.VentanaBase):
 
     def pedir_manual(self, pagina, texto: str) -> bool:
         """El programa no pudo entrar solo: se muestra el navegador para que la persona entre y pulse «Ya entré»."""
+        if pagina is None:      # navegador externo (Brave/Chrome/Edge): la persona entra en SU ventana
+            from PySide6.QtWidgets import QMessageBox
+            r = QMessageBox.question(self, "Entre usted al sitio", texto + "\n\n¿Ya entró?")
+            return r == QMessageBox.StandardButton.Yes
         from PySide6.QtWebEngineWidgets import QWebEngineView
         from PySide6.QtWidgets import QDialog
         dlg = QDialog(self)

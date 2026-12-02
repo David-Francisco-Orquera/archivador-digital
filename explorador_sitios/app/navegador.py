@@ -73,6 +73,7 @@ JS = r"""
  ex.panel = function(p){ var n = norm(p);
    var c = [].slice.call(document.querySelectorAll('a,button,li,[role=tab],span,div')).filter(function(e){
      var t = norm(txt(e)); return vis(e) && t && txt(e).length < 40 && (t === n || t.indexOf(n) >= 0); });
+   c = c.filter(function(e){ return !c.some(function(o){ return o !== e && e.contains(o); }); });   // el más interno (el enlace, no su li)
    if (!c.length) return 'sin-panel'; c[0].click(); return 'ok'; };
  ex.rellenar = function(u, c){
    var pw = [].slice.call(document.querySelectorAll('input[type=password]')).filter(vis)[0]; if (!pw) return 'sin-clave';
@@ -130,7 +131,7 @@ JS = r"""
    return out; }
  ex.items = function(){ return JSON.stringify(lista().map(function(x){ return {k: x.k, t: x.t, js: x.js, nav: x.nav, href: x.href}; })); };
  ex.click = function(k){ var l = lista(); for (var i = 0; i < l.length; i++) if (l[i].k === k) {
-     try { l[i].e.scrollIntoView({block: 'center'}); } catch (x) {} l[i].e.click(); return true; } return false; };
+     try { l[i].e.scrollIntoView({block: 'center'}); } catch (x) {} if (l[i].e.tagName === 'A' && l[i].e.target === '_blank') l[i].e.target = '_self'; l[i].e.click(); return true; } return false; };
 
  ex.menu = function(){ var c = document.querySelector('nav, aside, .layout-menu, .layout-sidebar, [role=navigation], .ui-panelmenu, .ui-menu, [class*=menu]');
    return c ? c.outerHTML.replace(/\s+/g, ' ').slice(0, 9000) : '(no encontré ningún menú en la pantalla)'; };
@@ -676,6 +677,11 @@ class ExploradorNavegador(nucleo.Explorador):
             self.quietud()
             despues = web.normalizar(str(self.js("location.href") or ""))
             self.anotar(f"CLIC {it['k']}: dirección {'cambió a ' + despues if despues != antes else 'igual'}")
+            if despues and not web.mismo_sitio(despues, self.aj.inicio, self.aj.subdominios):
+                self.anotar(f"SALIÓ DEL SITIO con ese clic ({despues}): se vuelve")
+                if not self.abrir_camino(base, camino):
+                    return
+                continue
             if self.con_sesion and self.sesion_perdida():            # el sitio sacó la sesión con ese clic
                 self.anotar(f"SESIÓN PERDIDA con el clic en {it['k']}")
                 if not (self.reentrar() and self.abrir_camino(base, camino)):

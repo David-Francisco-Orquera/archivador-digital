@@ -44,6 +44,7 @@ class Ajustes:
     respetar_robots: bool = True
     login_url: str = ""             # página con casillas de usuario y contraseña ('' = sin sesión)
     usuario: str = ""
+    navegador_externo: str = ""     # "" = navegador interno; "brave", "chrome" o "edge" = el del equipo (visible)
     ver_navegador: bool = False     # mostrar la ventana del navegador mientras explora (solo para mirar)
     navegador: bool = False         # modo navegador (menús con JavaScript)
     panel: str = ""                 # si la página de entrada tiene varios paneles: su nombre (ej. SMART-GOB)

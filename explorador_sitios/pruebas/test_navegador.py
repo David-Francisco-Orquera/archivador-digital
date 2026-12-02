@@ -131,3 +131,42 @@ def test_inicio_es_la_pagina_de_entrada(sitio):
     assert "error" not in r, r
     assert nucleo.buscar(r["carpeta"], "licencia ambiental")      # llegó a la bandeja y siguió sin volver a la entrada
     assert any("lleva a la entrada" in m for m in r["mensajes"])
+
+
+CHROME = "/opt/pw-browsers/chromium-1243/chrome-linux64/chrome"
+
+
+@pytest.mark.skipif(not os.path.exists(CHROME), reason="sin Chromium de pruebas")
+def test_con_navegador_externo_cdp(sitio, monkeypatch):
+    """Mismo recorrido, pero manejando un Chrome/Brave de verdad por CDP (aquí Chromium sin ventana)."""
+    url, S = sitio
+    monkeypatch.setenv("EXPLORADOR_NAVEGADOR_EXE", CHROME)
+    monkeypatch.setenv("EXPLORADOR_NAVEGADOR_ARGS", "--headless=new --no-sandbox --disable-gpu")
+    from PySide6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])  # noqa: F841
+    from app import navegador_cdp, nucleo
+    aj = nucleo.Ajustes(inicio=url + "js/", espera=0.2, max_paginas=30, navegador=True, navegador_externo="brave")
+    r = navegador_cdp.explorar_cdp(aj, None, continuar=False)
+    assert "error" not in r, r
+    filas = nucleo.Indice(r["carpeta"]).filas()
+    buscar = lambda q: nucleo.buscar(r["carpeta"], q)  # noqa: E731
+    assert buscar("telefono ficticio") and buscar("Reporte mensual") and buscar("Solicitud de vacaciones")
+    assert buscar("contenido ficticio")
+    assert any(f["clase"] == "documento" and f["estado"] == "bien" for f in filas)
+    assert not S.peligro_tocado and not buscar("se eliminaron datos")
+
+
+@pytest.mark.skipif(not os.path.exists(CHROME), reason="sin Chromium de pruebas")
+def test_cdp_entra_y_sigue_si_cierra_sesion(sitio, monkeypatch):
+    url, S = sitio
+    monkeypatch.setenv("EXPLORADOR_NAVEGADOR_EXE", CHROME)
+    monkeypatch.setenv("EXPLORADOR_NAVEGADOR_ARGS", "--headless=new --no-sandbox --disable-gpu")
+    from PySide6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])  # noqa: F841
+    from app import navegador_cdp, nucleo, sitio_prueba
+    aj = nucleo.Ajustes(inicio=url + "sg/iniciarSesion", espera=0.2, max_paginas=8, navegador=True,
+                        navegador_externo="brave", login_url=url + "sg/iniciarSesion",
+                        usuario=sitio_prueba.SG_USUARIO, clave=sitio_prueba.SG_CLAVE, panel="SMART-GOB")
+    r = navegador_cdp.explorar_cdp(aj, None, continuar=False)
+    assert "error" not in r, r
+    assert nucleo.buscar(r["carpeta"], "Bandeja de tramites ficticia")
