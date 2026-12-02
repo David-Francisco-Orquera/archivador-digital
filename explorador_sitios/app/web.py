@@ -336,7 +336,7 @@ class Cliente:
             nombres = ", ".join(t for _, t in pag.pestanas if t) or f"{len(cands)} paneles"
             return False, f"No encontré el panel «{panel}» en esa página (hay: {nombres})."
         f, campo_u, campo_c, boton = cands[n]
-        bien, msg = self._intentar(f, campo_u, campo_c, boton, usuario, clave, r.url, url_login)
+        bien, msg = self._intentar(f, campo_u, campo_c, boton, usuario, clave, r.url, url_login, n)
         if bien:
             return True, msg + (f" (panel {n + 1} de {len(cands)})" if len(cands) > 1 else "")
         if len(cands) > 1:
@@ -345,7 +345,7 @@ class Cliente:
                     + f"; se usó el panel {n + 1}. Si no es el suyo, cámbielo en «Panel de entrada».")
         return False, msg
 
-    def _intentar(self, f, campo_u, campo_c, boton, usuario, clave, url_pagina, url_login):
+    def _intentar(self, f, campo_u, campo_c, boton, usuario, clave, url_pagina, url_login, panel_n=0):
         datos = {}
         for c in f.campos:
             t = c["tipo"]
@@ -359,8 +359,16 @@ class Cliente:
             datos[boton["nombre"]] = boton["valor"] or boton["nombre"] if ajax else boton["valor"]
         cab = None
         if ajax:
+            onclick = boton.get("onclick", "")
+            ejecutar = re.search(r"[{,]p:\"([^\"]*)\"", onclick)
+            actualizar = re.search(r"[{,]u:\"([^\"]*)\"", onclick)
             datos.update({"javax.faces.partial.ajax": "true", "javax.faces.source": boton["nombre"],
-                          "javax.faces.partial.execute": "@all", "javax.faces.partial.render": "@all"})
+                          "javax.faces.partial.execute": (ejecutar.group(1) if ejecutar and ejecutar.group(1) else "@all"),
+                          "javax.faces.partial.render": (actualizar.group(1) if actualizar and actualizar.group(1)
+                                                         else "@all")})
+            for nombre in datos:   # pestaña activa de la página (PrimeFaces TabView): 0 = primera, 1 = segunda...
+                if nombre.endswith("_activeIndex"):
+                    datos[nombre] = str(panel_n)
             cab = {"Faces-Request": "partial/ajax", "X-Requested-With": "XMLHttpRequest",
                    "Accept": "application/xml, text/xml, */*; q=0.01"}
         accion = f.accion or url_pagina
@@ -372,12 +380,13 @@ class Cliente:
         if r2.error:
             return False, f"El sitio respondió: {r2.error}"
         cuerpo = decodificar(r2.datos, r2.tipo)
-        self.ultima_respuesta_login = cuerpo[:20000]
         m = re.search(r"<redirect\s+url=\"([^\"]+)\"", cuerpo)
         if m:                                   # PrimeFaces: «entró, vaya a esta página»
             self.pedir(urllib.parse.urljoin(r2.url, m.group(1).replace("&amp;", "&")), referente=url_pagina)
             return True, "Sesión iniciada."
         texto = leer_html(re.sub(r"<!\[CDATA\[|\]\]>", "", cuerpo), r2.url).texto
+        self.ultima_respuesta_login = ("Texto que mostró el sitio:\n" + texto[:1200] + "\n\nAvisos del sitio: "
+                                       + " | ".join(re.findall(r"ui-messages[^>]*>(.{0,200})", cuerpo)[:5]))
         sigue = bool(re.search(r"type=\"password\"|type='password'", cuerpo, re.I)) if "html" in r2.tipo.lower() \
             or "xml" in r2.tipo.lower() else False
         if not sigue and ajax and not m:
