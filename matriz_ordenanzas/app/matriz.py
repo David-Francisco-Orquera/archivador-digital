@@ -220,6 +220,42 @@ def escribir(ruta: str | Path, informes: list[list[dict[str, Celda]]], reemplaza
     return escritas, copia
 
 
+def cambiar_celdas(ruta: str | Path, cambios: dict[tuple[int, str], object], respaldo: bool = True) -> Path | None:
+    """Pone en la matriz lo que dice el informe (sugerencias aceptadas una por una). Respaldo antes."""
+    ruta = Path(ruta)
+    copia = None
+    if respaldo:
+        copia = carpeta_respaldos() / f"{ruta.stem} antes de {dt.datetime.now():%Y-%m-%d %H%M%S}{ruta.suffix}"
+        shutil.copy2(ruta, copia)
+    wb = openpyxl.load_workbook(str(ruta))
+    try:
+        ws = _hoja(wb)
+        try:
+            base = openpyxl.load_workbook(str(plantilla()))
+            limpio = {c: copy(_hoja(base).cell(PRIMERA, c).fill) for c in range(1, 29)}
+            base.close()
+        except Exception:  # noqa: BLE001
+            limpio = {}
+        for (r, clave), v in cambios.items():
+            col = CLAVES.index(clave) + 1
+            c = ws.cell(r, col)
+            if isinstance(v, dt.date) and not isinstance(v, dt.datetime):
+                c.value = dt.datetime(v.year, v.month, v.day)
+                c.number_format = "DD/MM/YYYY"
+            else:
+                c.value = v if v != "" else None
+            c.comment = None
+            if col in limpio:
+                c.fill = copy(limpio[col])
+        try:
+            wb.save(str(ruta))
+        except PermissionError as e:
+            raise PermissionError("No se pudo cambiar: la matriz está abierta en Excel. Ciérrela e intente otra vez.") from e
+    finally:
+        wb.close()
+    return copia
+
+
 # ------------------------------------------------------------------ qué informes tiene la matriz (hoja oculta)
 HOJA_INFORMES = "INFORMES_CARGADOS"
 EXTENSIONES = (".docx", ".pdf", ".doc")

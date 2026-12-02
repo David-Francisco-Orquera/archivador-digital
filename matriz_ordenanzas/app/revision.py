@@ -242,7 +242,8 @@ def unir(*hallazgos: Hallazgos) -> Hallazgos:
     return out
 
 
-def comparar(filas: list[tuple[int, list]], resultados, origen: dict | None = None) -> tuple[Hallazgos, list[str]]:
+def comparar(filas: list[tuple[int, list]], resultados, origen: dict | None = None,
+             sugerencias: dict | None = None) -> tuple[Hallazgos, list[str]]:
     """Compara las filas de la matriz con los informes cargados (nucleo.Resultado). Devuelve las celdas
     que no coinciden con su informe y un resumen por informe. Si se pasa `origen`, lo llena con
     fila de Excel -> (n.º de informe en `resultados`, n.º de fila dentro del informe o None)."""
@@ -250,6 +251,7 @@ def comparar(filas: list[tuple[int, list]], resultados, origen: dict | None = No
     resumen: list[str] = []
     datos = [(r, dict(zip(CLAVES, vals))) for r, vals in filas]
     origen = {} if origen is None else origen
+    sugerencias = {} if sugerencias is None else sugerencias     # (fila, columna) -> lo que dice el informe
     for ri, res in enumerate(resultados):
         if not res.filas:
             continue
@@ -300,11 +302,15 @@ def comparar(filas: list[tuple[int, list]], resultados, origen: dict | None = No
                     dice = inf_v.texto() if k != "estado" else f"{inf_v.fuente or inf_v.texto()} (= {inf_v.texto()})"
                     if k in _LISTAS and inf_v.nota:
                         dice += f"» ({inf_v.nota.splitlines()[0]}) «"
+                    sugerencias[(r, k)] = inf_v.valor
                     if not _txt(mat_v):
-                        h[r][k] = ("falta", f"Está vacío, pero el informe «{res.nombre}» dice: «{dice[:300]}»")
+                        h[r][k] = ("falta", f"Está vacío, pero el informe «{res.nombre}» dice: «{dice[:300]}»\n"
+                                            "Sugerencia: «Usar lo del informe».")
                     else:
                         h[r][k] = ("difiere", f"En la matriz pusieron: «{_txt(mat_v)[:200]}»\n"
-                                              f"Pero el informe «{res.nombre}» dice: «{dice[:300]}»")
+                                              f"Pero el informe «{res.nombre}» dice: «{dice[:300]}»\n"
+                                              "Sugerencia: «Usar lo del informe», o «Dejar como está» si lo que "
+                                              "pusieron es correcto.")
         for r, d in suyas:
             if r not in usadas and _txt(d["articulo"]):
                 h[r]["articulo"] = ("revisar", f"Este artículo no aparece en el informe «{res.nombre}».")

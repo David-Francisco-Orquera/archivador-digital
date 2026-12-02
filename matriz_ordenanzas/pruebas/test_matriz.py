@@ -500,6 +500,21 @@ def test_al_abrir_la_matriz_aparecen_sus_informes_y_lo_distinto_en_lila(tmp_path
     assert revision.contar_difieren(w.revision) == 1
     assert "lila" in w.estado.text()
     assert w.pendientes() == []                  # no se vuelven a guardar
+    # Sugerencias una por una: ir a la de la fila 11 y usar lo del informe
+    while w._actual_toda() != (11, "estado"):
+        w.ir_sugerencia(1)
+    assert w.btn_usar.isEnabled()
+    w.usar_sugerencia()
+    assert openpyxl.load_workbook(m)["MATRIZ"].cell(11, nucleo.CLAVES.index("estado") + 1).value == "Parcial"
+    assert "estado" not in w.revision.get(11, {})
+    # «Dejar como está»: no se cambia y no vuelve a aparecer al revisar otra vez
+    marcadas = w._marcadas()
+    if marcadas:
+        w.ir_sugerencia(1)
+        quieta = w._actual_toda()
+        w.dejar_sugerencia()
+        w.revisar_matriz(silencioso=True)
+        assert quieta not in w._marcadas()
     w.close()
     app.processEvents()
 

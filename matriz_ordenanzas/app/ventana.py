@@ -211,8 +211,20 @@ class Ventana(vq.VentanaBase):
             self.tabla_toda.setColumnWidth(i, 40 if c[1] == "n" else 95 if c[1] in nucleo.FECHAS or c[1] == "estado"
                                            else 170)
         self.tabla_toda.verticalHeader().setDefaultSectionSize(60)
-        self.tabla_toda.currentCellChanged.connect(lambda r, c, *_: self._nota_toda(r, c))
+        self.tabla_toda.currentCellChanged.connect(lambda r, c, *_: (self._nota_toda(r, c),
+                                                                    self._botones_sugerencia()))
         lt.addWidget(self.tabla_toda, 1)
+        sug = QHBoxLayout()
+        sug.addWidget(QLabel("<b>Sugerencias:</b>"))
+        self.boton("◀ Anterior", lambda: self.ir_sugerencia(-1), sug)
+        self.boton("Siguiente ▶", lambda: self.ir_sugerencia(1), sug, "Va a la próxima celda marcada")
+        self.btn_usar = self.boton("✓ Usar lo del informe", self.usar_sugerencia, sug,
+                                   "Cambia esa celda en su matriz por lo que dice el informe (antes guarda un respaldo)")
+        self.btn_dejar = self.boton("Dejar como está", self.dejar_sugerencia, sug,
+                                    "Lo que pusieron está bien: no se cambia y se pasa a la siguiente")
+        self.lbl_sug = QLabel("")
+        sug.addWidget(self.lbl_sug, 1)
+        lt.addLayout(sug)
         abajo_t = QHBoxLayout()
         self.lbl_nota_toda = QLabel("")
         self.lbl_nota_toda.setWordWrap(True)
@@ -222,6 +234,8 @@ class Ventana(vq.VentanaBase):
         self.btn_copia_rev.setEnabled(False)
         lt.addLayout(abajo_t)
         self.revision: dict = {}
+        self.sugerencias: dict = {}       # (fila de Excel, columna) -> lo que dice el informe
+        self.dejadas: set = set()         # sugerencias que el usuario decidió no aplicar
         self.resumen_comparacion: list[str] = []
         self.origen: dict = {}            # fila de Excel -> (informe, fila del informe)
         self.mapa_toda: list = []         # fila de la tabla -> (fila de Excel, informe, fila del informe)
@@ -284,6 +298,8 @@ class Ventana(vq.VentanaBase):
             return self.error(f"No se pudo abrir la matriz:\n{e}")
         otra = self.ruta_matriz != ruta
         self.ruta_matriz = ruta
+        if otra:
+            self.dejadas = set()
         if cargar_informes and otra and self.CARGAR_AL_ABRIR:
             # Los informes de la matriz anterior (ya guardados) se sacan; los nuevos sin guardar se quedan
             for k in sorted(self.guardados, reverse=True):
@@ -421,6 +437,7 @@ class Ventana(vq.VentanaBase):
                           if dif else "Todo coincide con los informes ✓")
             if self.lista.currentRow() < 0:
                 self.lista.setCurrentRow(0)
+            self.ir_sugerencia(1)                      # directo a la primera cosa que mirar
         if partes:
             self.estado.setText(" ".join(partes))
 
@@ -760,10 +777,16 @@ class Ventana(vq.VentanaBase):
             self.resumen_comparacion = []
             self.origen = {}
             if self.resultados:
-                h2, self.resumen_comparacion = revision.comparar(filas, self.resultados, self.origen)
+                self.sugerencias = {}
+                h2, self.resumen_comparacion = revision.comparar(filas, self.resultados, self.origen,
+                                                                 self.sugerencias)
                 self.revision = revision.unir(self.revision, h2)
         except Exception as e:  # noqa: BLE001
             return self.error(f"No se pudo leer la matriz:\n{e}")
+        for r, k in self.dejadas:
+            if k in self.revision.get(r, {}):
+                del self.revision[r][k]
+        self.revision = {r: v for r, v in self.revision.items() if v}
         self.btn_copia_rev.setEnabled(bool(self.revision))
         self.pestanas.setCurrentIndex(1)
         self.pintar_toda()
@@ -774,6 +797,74 @@ class Ventana(vq.VentanaBase):
                                 "cada fila con su informe.")
         if not self.revision:
             self.aviso("Revisé todas las filas que ya tiene la matriz y no encontré nada que cambiar. ✓")
+
+    # ------------------------------------------------------------- sugerencias una por una
+    def _marcadas(self) -> list[tuple[int, str]]:
+        orden = {k: i for i, k in enumerate(nucleo.CLAVES)}
+        return sorted(((r, k) for r, celdas in self.revision.items() for k in celdas),
+                      key=lambda x: (x[0], orden[x[1]]))
+
+    def _actual_toda(self) -> tuple[int, str] | None:
+        k, c = self.tabla_toda.currentRow(), self.tabla_toda.currentColumn()
+        if 0 <= k < len(getattr(self, "mapa_toda", [])) and c > 0:
+            return self.mapa_toda[k][0], nucleo.CLAVES[c]
+        return None
+
+    def ir_sugerencia(self, paso: int = 1):
+        marcadas = self._marcadas()
+        if not marcadas:
+            self.lbl_sug.setText("No queda nada por revisar ✓")
+            return
+        actual = self._actual_toda()
+        if actual in marcadas:
+            i = (marcadas.index(actual) + paso) % len(marcadas)
+        else:
+            despues = [j for j, m in enumerate(marcadas) if actual is None or m > actual]
+            i = despues[0] if (despues and paso > 0) else (len(marcadas) - 1 if paso < 0 else 0)
+        r, clave = marcadas[i]
+        filas_t = [k for k, m in enumerate(self.mapa_toda) if m[0] == r]
+        if filas_t:
+            self.tabla_toda.setCurrentCell(filas_t[0], nucleo.CLAVES.index(clave))
+            self.tabla_toda.scrollToItem(self.tabla_toda.currentItem())
+        self.lbl_sug.setText(f"{i + 1} de {len(marcadas)}")
+        self._botones_sugerencia()
+
+    def _botones_sugerencia(self):
+        actual = self._actual_toda()
+        self.btn_usar.setEnabled(actual in self.sugerencias and actual in self._marcadas())
+        self.btn_dejar.setEnabled(actual in self._marcadas())
+
+    def usar_sugerencia(self):
+        actual = self._actual_toda()
+        if actual not in self.sugerencias or self.ruta_matriz is None:
+            return
+        try:
+            matriz.cambiar_celdas(self.ruta_matriz, {actual: self.sugerencias[actual]})
+        except PermissionError as e:
+            return self.error(str(e))
+        r, k = actual
+        self.revision.get(r, {}).pop(k, None)
+        self.sugerencias.pop(actual, None)
+        self.revision = {x: v for x, v in self.revision.items() if v}
+        self._repintar_y_seguir(f"Cambiado en su matriz (fila {r}). La versión anterior quedó en respaldos.")
+
+    def dejar_sugerencia(self):
+        actual = self._actual_toda()
+        if actual is None:
+            return
+        r, k = actual
+        self.dejadas.add(actual)
+        self.revision.get(r, {}).pop(k, None)
+        self.revision = {x: v for x, v in self.revision.items() if v}
+        self._repintar_y_seguir(f"Fila {r}: se deja como está.")
+
+    def _repintar_y_seguir(self, texto: str):
+        k, c = self.tabla_toda.currentRow(), self.tabla_toda.currentColumn()
+        self.pintar_toda()
+        if k >= 0:
+            self.tabla_toda.setCurrentCell(k, c)
+        self.estado.setText(texto)
+        self.ir_sugerencia(1)
 
     def guardar_revision(self):
         if not self.revision or self.ruta_matriz is None:
