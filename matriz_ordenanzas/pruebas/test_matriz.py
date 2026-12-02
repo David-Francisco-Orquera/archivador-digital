@@ -506,6 +506,16 @@ def test_al_abrir_la_matriz_aparecen_sus_informes_y_lo_distinto_en_lila(tmp_path
     assert w._vista_matriz is not None and "está en su matriz" in w.lbl_modo.text()
     ce = nucleo.CLAVES.index("estado")
     assert w.tabla.item(1, ce).text() == "Cumplida" and w._celda(1, ce).estado == "difiere"
+    # Editar una fila que ya está en la matriz (pestaña 1): se guarda directo en el Excel
+    ca = nucleo.CLAVES.index("acciones")
+    w._cambiar(0, ca, "Se hicieron 2 campañas en mayo")
+    assert openpyxl.load_workbook(m)["MATRIZ"].cell(10, ca + 1).value == "Se hicieron 2 campañas en mayo"
+    assert w._celda(0, ca).estado == "corregido"
+    w._cambiar(0, nucleo.CLAVES.index("fecha_recepcion"), "05/12/2026")      # general: todas las filas
+    ws_ = openpyxl.load_workbook(m)["MATRIZ"]
+    assert all(ws_.cell(x, 3).value == dt.datetime(2026, 12, 5) for x in (10, 11, 12))
+    w.pestanas.setCurrentIndex(1)
+    w.pintar_toda()
     # Escribir un valor propio (memorando: se pone a mano y va en todas las filas del informe)
     filas_t = [k for k, x in enumerate(w.mapa_toda) if x[0] == 10]
     w.tabla_toda.setCurrentCell(filas_t[0], nucleo.CLAVES.index("memorando"))

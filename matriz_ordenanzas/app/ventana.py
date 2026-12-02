@@ -179,6 +179,8 @@ class Ventana(vq.VentanaBase):
         self.lbl_modo.setWordWrap(True)
         ld.addWidget(self.lbl_modo)
         self._vista_matriz: list | None = None    # filas tal como están en la matriz (informe ya guardado)
+        self.editadas: set = set()                # (fila, columna) cambiadas a mano en la matriz
+        self._respaldadas: set = set()            # matrices a las que ya se les hizo respaldo
         ld.addWidget(self.tabla, 3)
 
         det = QHBoxLayout()
@@ -529,7 +531,7 @@ class Ventana(vq.VentanaBase):
         if nucleo.CLAVES[ci] == "estado":
             ayuda = (ayuda + "\n\n" if ayuda else "") + "Doble clic para elegir de la lista:\n" + CRITERIOS
         it.setToolTip(ayuda)
-        if ci == 0 or self._vista_matriz is not None:
+        if ci == 0:
             it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
         else:
             it.setFlags(it.flags() | Qt.ItemFlag.ItemIsEditable)
@@ -544,8 +546,8 @@ class Ventana(vq.VentanaBase):
         if self._vista_matriz is not None:
             self.lbl_modo.setText(f"<b>Esto es lo que está en su matriz</b> (filas {r.ya_en_matriz[0]} a "
                                   f"{r.ya_en_matriz[-1]}). <span style='background:#E4DFEC'>&nbsp;Lila&nbsp;</span>: "
-                                  "distinto del informe (clic para ver qué dice). Para cambiar algo use "
-                                  "«Sugerencias» en la pestaña 2.")
+                                  "distinto del informe (clic para ver qué dice). Puede corregir aquí: "
+                                  "doble clic en la celda; se guarda directo en su matriz.")
         else:
             self.lbl_modo.setText("Filas nuevas leídas del informe (todavía no están en la matriz)."
                                   if r.filas else "")
@@ -584,6 +586,8 @@ class Ventana(vq.VentanaBase):
                 v = vals[ci] if ci else ""
                 fuente = r.filas[fi][k].fuente if fi is not None and fi < len(r.filas) and k in r.filas[fi] else ""
                 est, nota = rev.get(k, ("matriz", ""))
+                if (x, k) in self.editadas:
+                    est, nota = "corregido", "Cambiado por usted en la matriz"
                 fila[k] = nucleo.Celda("" if v is None else v, est, nota, fuente)
             out.append(fila)
         return out or None
@@ -661,6 +665,8 @@ class Ventana(vq.VentanaBase):
             valor = e or texto
         if not texto and clave in nucleo.OBLIGATORIAS:
             estado_, nota = "falta", "Obligatorio"
+        if self._vista_matriz is not None:
+            return self._cambiar_en_matriz(fi, clave, valor, estado_, nota)
         r = self.resultados[self.actual]
         destino = range(len(r.filas)) if clave in nucleo.GENERALES else [fi]
         for k in destino:
@@ -675,8 +681,34 @@ class Ventana(vq.VentanaBase):
             r.filas[k][clave] = nucleo.Celda(valor, estado_, nota_k, vieja.fuente)
         self.pintar_tabla()
 
+    def _cambiar_en_matriz(self, fi: int, clave: str, valor, estado_: str, nota: str):
+        """Fila que ya está en la matriz: el cambio se escribe directo en el Excel (respaldo la 1.a vez).
+        Si es un dato general (memorando, fecha, dirección...), va en todas las filas de ese informe."""
+        if estado_ in ("revisar", "falta") and nota and nota != "Obligatorio":
+            self.estado.setText(nota)
+            self.pintar_tabla()
+            return
+        filas = [f["_fila"] for f in self._vista_matriz]
+        x = filas[fi]
+        destino = filas if clave in nucleo.GENERALES else [x]
+        cambios = {(d, clave): valor for d in destino}
+        try:
+            matriz.cambiar_celdas(self.ruta_matriz, cambios, respaldo=self.ruta_matriz not in self._respaldadas)
+        except PermissionError as e:
+            self.error(str(e))
+            return self.pintar_tabla()
+        self._respaldadas.add(self.ruta_matriz)
+        for c in cambios:
+            self.editadas.add(c)
+            self.revision.get(c[0], {}).pop(clave, None)
+            self.sugerencias.pop(c, None)
+        self.revision = {k: v for k, v in self.revision.items() if v}
+        self.pintar_tabla()
+        self.estado.setText(f"Guardado en su matriz (fila {', '.join(map(str, destino))}). "
+                            "La versión de antes quedó en respaldos.")
+
     def celda_editada(self, it: QTableWidgetItem):
-        if self._pintando or self.actual < 0 or it.column() == 0 or self._vista_matriz is not None:
+        if self._pintando or self.actual < 0 or it.column() == 0:
             return
         c = self._celda(it.row(), it.column())
         if c is not None and it.text() != c.texto():
@@ -684,9 +716,6 @@ class Ventana(vq.VentanaBase):
             QTimer.singleShot(0, lambda: (self._cambiar(fi, ci, it.text()), self.mostrar_celda(fi, ci)))
 
     def aplicar_editor(self):
-        if self._vista_matriz is not None:
-            self.estado.setText("Esto es su matriz: para cambiar una celda use «Sugerencias» en la pestaña 2.")
-            return
         fi, ci = self.tabla.currentRow(), self.tabla.currentColumn()
         if self._celda(fi, ci) is None:
             return
@@ -697,8 +726,16 @@ class Ventana(vq.VentanaBase):
     def marcar_revisado(self):
         if self.actual < 0:
             return
-        if self._vista_matriz is not None:
-            self.estado.setText("Esto es su matriz: para cambiar una celda use «Sugerencias» en la pestaña 2.")
+        if self._vista_matriz is not None:            # filas de la matriz: «está bien» = no volver a marcarla
+            celdas = {(i.row(), i.column()) for i in self.tabla.selectedItems()} or \
+                {(self.tabla.currentRow(), self.tabla.currentColumn())}
+            for fi, ci in celdas:
+                if 0 <= fi < len(self._vista_matriz) and ci > 0:
+                    x, k = self._vista_matriz[fi]["_fila"], nucleo.CLAVES[ci]
+                    self.dejadas.add((x, k))
+                    self.revision.get(x, {}).pop(k, None)
+            self.revision = {x: v for x, v in self.revision.items() if v}
+            self.pintar_tabla()
             return
         r = self.resultados[self.actual]
         celdas = {(i.row(), i.column()) for i in self.tabla.selectedItems()}
