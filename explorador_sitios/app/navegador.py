@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
+import urllib.parse
 from pathlib import Path
 
 if os.name != "nt":   # (pruebas en Linux como administrador)
@@ -364,6 +366,7 @@ class ExploradorNavegador(nucleo.Explorador):
         if not aj.login_url:
             return True, ""
         self.logueado = False
+        self.borrar_cookies()         # siempre desde cero: así la página muestra la entrada y se ponen las credenciales
         if not self.cargar(aj.login_url):
             return False, "No se pudo abrir la página de entrada."
         if not self.hay_clave():
@@ -393,6 +396,25 @@ class ExploradorNavegador(nucleo.Explorador):
             self.logueado = True
             return True, "Sesión iniciada a mano."
         return False, motivo
+
+    def borrar_cookies(self) -> None:
+        try:
+            self.perfil.cookieStore().deleteAllCookies()
+        except Exception:  # noqa: BLE001
+            pass
+        self.dormir(0.3)
+
+    def sesion_perdida(self) -> bool:
+        """¿El sitio nos devolvió a la entrada? (casilla de clave, dirección de entrada o aviso de sesión vencida)"""
+        if self.hay_clave():
+            return True
+        actual = web.normalizar(str(self.js("location.href") or ""))
+        if self.aj.login_url and actual and urllib.parse.urlsplit(actual).path.rstrip("/") == \
+                urllib.parse.urlsplit(self.aj.login_url).path.rstrip("/"):
+            return True
+        texto = str(self.js("(document.title + ' ' + (document.body ? document.body.innerText : '')).slice(0, 700)") or "")
+        return bool(re.search(r"viewexpired|view expired|sesi[oó]n (ha )?(expir|caduc|termin|finaliz)|su sesi[oó]n|"
+                              r"session (has )?expired|tiempo de sesi[oó]n", texto, re.I))
 
     def reentrar(self) -> bool:
         if self.reentradas >= nucleo.MAX_REENTRADAS or self.fallos_seguidos >= 3:
@@ -485,12 +507,13 @@ class ExploradorNavegador(nucleo.Explorador):
         self.dormir(self.aj.espera)
 
     def cargar_con_sesion(self, url: str) -> bool:
-        ok = self.cargar(url)
-        if self.con_sesion and (self.hay_clave() or not ok and self.hay_clave()):
+        self.cargar(url)
+        if self.con_sesion and self.sesion_perdida():
+            self.anotar(f"SESIÓN PERDIDA al abrir {url}: se vuelve a la entrada y se ponen las credenciales")
             if not self.reentrar():
                 return False
-            ok = self.cargar(url)
-            if self.hay_clave():
+            self.cargar(url)
+            if self.sesion_perdida():
                 return False
         return True
 
@@ -597,7 +620,8 @@ class ExploradorNavegador(nucleo.Explorador):
             self.quietud()
             despues = web.normalizar(str(self.js("location.href") or ""))
             self.anotar(f"CLIC {it['k']}: dirección {'cambió a ' + despues if despues != antes else 'igual'}")
-            if self.hay_clave() and self.con_sesion:                 # el sitio sacó la sesión con ese clic
+            if self.con_sesion and self.sesion_perdida():            # el sitio sacó la sesión con ese clic
+                self.anotar(f"SESIÓN PERDIDA con el clic en {it['k']}")
                 if not (self.reentrar() and self.abrir_camino(base, camino)):
                     self.idx.agregar(f"{base}#menu={' / '.join(camino + [it['k']])}", prof + 1, base, it["k"])
                     self.idx.marcar(f"{base}#menu={' / '.join(camino + [it['k']])}", "error",
