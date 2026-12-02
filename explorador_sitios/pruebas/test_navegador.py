@@ -133,6 +133,53 @@ def test_inicio_es_la_pagina_de_entrada(sitio):
     assert any("lleva al entrar" in m for m in r["mensajes"])
 
 
+def _modulos(url, S, motor, monkeypatch=None):
+    from app import nucleo
+    preguntas = []
+
+    def confirmar(etiqueta, pantalla, tipo):
+        preguntas.append((etiqueta, pantalla, tipo))
+        return "si"
+    aj = nucleo.Ajustes(inicio=url + "madmin/bienvenida", espera=0.05, max_paginas=15, profundidad=3,
+                        login_url=url + "madmin/iniciarSesion", usuario="prueba", clave="clave-ficticia-123")
+    r = motor(aj, None, False, None, confirmar)
+    assert "error" not in r, r
+    # pide la clave pocas veces: una al principio, una en compras (ahí mismo) y nunca insiste con el módulo cerrado
+    assert S.logins.get("mcompras") == 1, S.logins
+    assert S.logins.get("mcerrado", 0) <= 3, S.logins
+    assert S.logins.get("madmin", 0) <= 3, S.logins
+    assert any("/mcerrado/" in m for m in r["mensajes"]), r["mensajes"]
+    assert nucleo.buscar(r["carpeta"], "catalogo electronico")
+    assert nucleo.buscar(r["carpeta"], "Proveedor ficticio")
+    # tabla: solo la página 2 además de la primera; nunca la última ni las demás
+    assert set(S.paginas_tabla) <= {"1", "2"}, S.paginas_tabla
+    # Editar: se preguntó UNA vez y, con el «sí», se abrió; Guardar/Eliminar nunca
+    assert [p[0] for p in preguntas] == ["Editar"], preguntas
+    assert S.editar_abierto
+    assert not S.peligro_tocado
+    # campos y botones anotados
+    idx = nucleo.Indice(r["carpeta"])
+    campos = idx.todos_campos()
+    idx.cerrar()
+    nombres = {c["n"] for x in campos for c in x.get("campos", [])}
+    assert "Identificación:" in nombres and "Tipo:" in nombres, nombres
+    assert any("Proveedor" in c.get("ops", []) for x in campos for c in x.get("campos", []))
+    assert any(b["clase"] == "peligro" for x in campos for b in x.get("botones", []))
+    assert any(t.get("total") == "Mostrando 1-3 de 4908" for x in campos for t in x.get("tablas", []))
+    md = (r["carpeta"] / "PARA_CLAUDE_mapa.md").read_text(encoding="utf-8")
+    assert "Campo «Identificación:»" in md
+    return r
+
+
+def test_modulos_campos_y_permiso(sitio):
+    """Sitio con módulos (como SmartGob): menos claves, campos anotados, tablas cortas, permiso para Editar."""
+    url, S = sitio
+    from PySide6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])  # noqa: F841
+    from app import navegador
+    _modulos(url, S, navegador.explorar_navegador)
+
+
 CHROME = "/opt/pw-browsers/chromium-1243/chrome-linux64/chrome"
 
 
@@ -170,3 +217,18 @@ def test_cdp_entra_y_sigue_si_cierra_sesion(sitio, monkeypatch):
     r = navegador_cdp.explorar_cdp(aj, None, continuar=False)
     assert "error" not in r, r
     assert nucleo.buscar(r["carpeta"], "Bandeja de tramites ficticia")
+
+
+@pytest.mark.skipif(not os.path.exists(CHROME), reason="sin Chromium de pruebas")
+def test_cdp_modulos_campos_y_permiso(sitio, monkeypatch):
+    url, S = sitio
+    monkeypatch.setenv("EXPLORADOR_NAVEGADOR_EXE", CHROME)
+    monkeypatch.setenv("EXPLORADOR_NAVEGADOR_ARGS", "--headless=new --no-sandbox --disable-gpu")
+    from PySide6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])  # noqa: F841
+    from app import navegador_cdp
+
+    def motor(aj, t, continuar, manual, confirmar):
+        aj.navegador_externo = "chrome"
+        return navegador_cdp.explorar_cdp(aj, t, continuar, manual, confirmar)
+    _modulos(url, S, motor)

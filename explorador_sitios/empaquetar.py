@@ -36,7 +36,12 @@ MODO NAVEGADOR (para sitios con menús de JavaScript, como SmartGob)
 - Con "Mostrar el navegador" ve por dónde va. Si no puede entrar solo (o el sitio pide entrar de nuevo
   y falla), se abre una ventana: entre usted y pulse "Ya entré"; el recorrido sigue.
 - Deja navegador_diagnostico.txt en la carpeta del sitio (qué menús vio y en cuáles hizo clic).
-- NUNCA hace clic en botones, ni en nada que diga Cerrar sesión, Eliminar, Guardar, Enviar, Aprobar...
+- Puede usar Brave, Chrome o Edge (se ve todo lo que hace).
+- Anota los cuadros para llenar, botones y tablas de cada pantalla (hoja "Campos y botones" del Excel).
+- En tablas largas solo mira la página 2 y las 2 primeras filas (no las miles de páginas).
+- Si una pantalla pide la clave, la pone ahí mismo; si una parte del sitio no deja entrar, la anota y no insiste.
+- Botones Ver/Buscar/Descargar: los usa. Editar/Iniciar/Nuevo/Siguiente: le PREGUNTA antes.
+- NUNCA pulsa Cerrar sesión, Eliminar, Guardar, Enviar, Aprobar, Firmar, Continuar, ni los Sí/No de avisos.
 
 SEGURIDAD
 - Solo LEE el sitio. Nunca abre enlaces de Cerrar sesión, Eliminar, Borrar o Editar.

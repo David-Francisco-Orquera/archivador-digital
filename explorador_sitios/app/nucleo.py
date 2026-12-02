@@ -103,6 +103,7 @@ class Indice:
         except sqlite3.OperationalError:
             self.db.execute("CREATE TABLE IF NOT EXISTS textos (url TEXT, titulo TEXT, texto TEXT)")
             self.fts = False
+        self.db.execute("CREATE TABLE IF NOT EXISTS campos (url TEXT PRIMARY KEY, titulo TEXT, datos TEXT)")
         self.db.commit()
 
     def cerrar(self):
@@ -133,9 +134,29 @@ class Indice:
     def confirmar(self):
         self.db.commit()
 
+    def guardar_campos(self, url, titulo, datos: dict):
+        """Cuadros para llenar, botones y tablas de una pantalla (modo navegador). También van al buscador."""
+        self.db.execute("INSERT OR REPLACE INTO campos (url, titulo, datos) VALUES (?, ?, ?)",
+                        (url, titulo, json.dumps(datos, ensure_ascii=False)))
+        extra = resumen_campos(datos)
+        if extra:
+            fila = self.db.execute("SELECT texto FROM textos WHERE url=?", (url,)).fetchone()
+            if fila is not None:
+                self.db.execute("DELETE FROM textos WHERE url=?", (url,))
+                self.db.execute("INSERT INTO textos (url, titulo, texto) VALUES (?, ?, ?)",
+                                (url, titulo, (fila[0] or "") + "\n\n[CAMPOS Y BOTONES]\n" + extra))
+
+    def todos_campos(self) -> list[dict]:
+        try:
+            return [{"url": u, "titulo": t, **json.loads(d)} for u, t, d in
+                    self.db.execute("SELECT url, titulo, datos FROM campos ORDER BY rowid")]
+        except (sqlite3.Error, ValueError):
+            return []
+
     def reiniciar(self):
         self.db.execute("DELETE FROM paginas")
         self.db.execute("DELETE FROM textos")
+        self.db.execute("DELETE FROM campos")
         self.db.commit()
 
     def cuentas(self) -> dict:
@@ -490,11 +511,34 @@ def _seccion(url: str) -> str:
     return "/" + partes[0] if len(partes) > 1 else "/ (inicio)"
 
 
+CLASES_BOTON = {"confirmar": "pide permiso (editar/iniciar/nuevo)", "descargar": "descargar/exportar",
+                "ver": "ver/buscar", "peligro": "nunca se toca", "otro": "otro"}
+
+
+def resumen_campos(d: dict) -> str:
+    """Texto corto de los campos/botones/tablas de una pantalla."""
+    L = []
+    for c in d.get("campos", []):
+        ops = f" (opciones: {', '.join(c['ops'][:12])})" if c.get("ops") else ""
+        L.append(f"- Campo «{c.get('n', '')}» [{c.get('tipo', '')}{', obligatorio' if c.get('obligatorio') else ''}]{ops}")
+    for b in d.get("botones", []):
+        veces = f" ×{b['veces']}" if b.get("veces", 1) > 1 else ""
+        L.append(f"- Botón «{b.get('n', '')}»{veces} [{CLASES_BOTON.get(b.get('clase'), b.get('clase'))}]")
+    for t in d.get("tablas", []):
+        L.append(f"- Tabla: columnas {', '.join(t.get('columnas', [])[:15]) or '(sin títulos)'}; "
+                 f"{t.get('filas', 0)} filas a la vista{('; ' + t['total']) if t.get('total') else ''}"
+                 f"{'; con filtros por columna' if t.get('filtros') else ''}")
+    if d.get("pestanas"):
+        L.append(f"- Pestañas: {', '.join(d['pestanas'][:20])}")
+    return "\n".join(L)
+
+
 def exportar(carpeta: Path, idx: Indice | None = None) -> dict:
     propio = idx is None
     idx = idx or Indice(carpeta)
     try:
         filas = idx.filas()
+        campos = idx.todos_campos()
     finally:
         if propio:
             idx.cerrar()
@@ -518,6 +562,21 @@ def exportar(carpeta: Path, idx: Indice | None = None) -> dict:
     if pend:
         hojas.append(excel.Hoja("Falta revisar", [("Dirección", 60), ("Texto del enlace", 40), ("Nivel", 7)],
                                 [[f["url"], f["texto_enlace"], f["profundidad"]] for f in pend]))
+    if campos:
+        datos = []
+        for c in campos:
+            for x in c.get("campos", []):
+                datos.append([c["titulo"], "Campo", x.get("n", ""), x.get("tipo", "") + (" (obligatorio)" if x.get("obligatorio") else ""),
+                              ", ".join(x.get("ops", [])[:25]), c["url"]])
+            for b in c.get("botones", []):
+                datos.append([c["titulo"], "Botón", b.get("n", ""), CLASES_BOTON.get(b.get("clase"), b.get("clase")),
+                              f"aparece {b.get('veces', 1)} vez/veces", c["url"]])
+            for t in c.get("tablas", []):
+                datos.append([c["titulo"], "Tabla", ", ".join(t.get("columnas", [])[:20]), t.get("total", ""),
+                              f"{t.get('filas', 0)} filas a la vista" + ("; filtros por columna" if t.get("filtros") else ""),
+                              c["url"]])
+        hojas.append(excel.Hoja("Campos y botones", [("Pantalla", 40), ("Qué es", 10), ("Nombre", 40), ("Tipo", 30),
+                                                      ("Opciones / detalle", 60), ("Dirección", 60)], datos))
     xlsx = carpeta / "MAPA_DEL_SITIO.xlsx"
     try:
         excel.guardar(hojas, xlsx)
@@ -525,11 +584,11 @@ def exportar(carpeta: Path, idx: Indice | None = None) -> dict:
         xlsx = carpeta / f"MAPA_DEL_SITIO {dt.datetime.now():%H%M%S}.xlsx"
         excel.guardar(hojas, xlsx)
     md = carpeta / "PARA_CLAUDE_mapa.md"
-    md.write_text(texto_para_claude(filas, aj, carpeta), encoding="utf-8")
+    md.write_text(texto_para_claude(filas, aj, carpeta, campos), encoding="utf-8")
     return {"excel": xlsx, "resumen": md}
 
 
-def texto_para_claude(filas: list[dict], aj: dict, carpeta: Path) -> str:
+def texto_para_claude(filas: list[dict], aj: dict, carpeta: Path, campos: list[dict] | None = None) -> str:
     """Mapa corto del sitio: secciones, páginas (título + dirección) y documentos. Sin el texto completo."""
     bien = [f for f in filas if f["estado"] == "bien"]
     pags = [f for f in bien if f["clase"] == "pagina"]
@@ -562,6 +621,14 @@ def texto_para_claude(filas: list[dict], aj: dict, carpeta: Path) -> str:
         for f in docs[:1500]:
             L.append(f"- {f['titulo'][:120]} — `{f['archivo']}` — {f['url']}")
         L.append("")
+    if campos:
+        L += ["## Pantallas con cuadros para llenar, botones y tablas", "",
+              "Lo que se puede llenar, buscar o descargar en cada pantalla (el programa no llenó ni guardó nada).", ""]
+        for c in campos[:300]:
+            L.append(f"### {c['titulo'][:120]}")
+            L.append(f"Dirección: {c['url']}")
+            L.append(resumen_campos(c))
+            L.append("")
     if prob:
         L += ["## Sin acceso o no descargado", ""]
         for f in prob[:500]:

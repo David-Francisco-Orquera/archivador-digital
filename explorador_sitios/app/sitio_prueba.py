@@ -139,6 +139,44 @@ JS_FRAG = {
 
 SG_USUARIO, SG_CLAVE = "sgprueba", "sg-clave-ficticia"
 
+# ---- Sitio con MÓDULOS (como SmartGob): cada /m.../ tiene su propia sesión y su propia entrada
+MOD_LOGIN = """<html><head><title>Entrada {mod}</title></head><body>
+<form method="post" action="/{mod}/login"><input type="text" name="u" placeholder="Usuario">
+<input type="password" name="c"><button type="submit">Ingresar</button></form><div>{aviso}</div></body></html>"""
+
+MOD_MENU = """<ul class="layout-menu">
+ <li><a href="/madmin/bienvenida" onclick="customfunction()">Inicio</a></li>
+ <li><a href="/madmin/proveedores" onclick="customfunction()">Proveedores</a></li>
+ <li><a href="/mcompras/bandeja" onclick="customfunction()">Bandeja de compras</a></li>
+ <li><a href="/mcerrado/reporte" onclick="customfunction()">Reporte cerrado</a></li>
+</ul><script>function customfunction(){ fetch('/mlog'); }</script>"""
+
+MOD_PROVEEDORES = """<html><head><title>Proveedores</title></head><body>""" + MOD_MENU + """
+<div class="layout-content"><h2>Registro de proveedores</h2>
+<label for="ident">Identificación:</label><input type="text" id="ident">
+<label for="tipo_input">Tipo:</label><select id="tipo_input"><option>-Seleccionar-</option><option>Proveedor</option><option>Cliente</option></select>
+<button type="button" onclick="document.getElementById('res').textContent='Resultados de la busqueda ficticia'"><i class="fa fa-search"></i> Buscar</button>
+<button type="button" onclick="fetch('/mpeligro?x=guardar')"><i class="fa fa-save"></i> Guardar</button>
+<div id="res"></div>
+<div class="ui-datatable"><table><thead><tr><th><span class="ui-column-title">Identificación</span></th>
+<th><span class="ui-column-title">Razón social</span></th><th>Acciones</th></tr></thead><tbody id="filas"></tbody></table>
+<div class="ui-paginator"><span class="ui-paginator-current">Mostrando 1-3 de 4908</span>
+<a href="#" class="ui-paginator-page" onclick="pag(1);return false;">1</a><a href="#" class="ui-paginator-page" onclick="pag(2);return false;">2</a>
+<a href="#" class="ui-paginator-page" onclick="pag(3);return false;">3</a>
+<a href="#" class="ui-paginator-next" aria-label="Página siguiente" onclick="pag(actual+1);return false;"><span>N</span></a>
+<a href="#" class="ui-paginator-last" aria-label="Última página" onclick="pag(1636);return false;"><span>E</span></a></div></div>
+<div id="dlg" style="display:none"><label for="nom">Nombre del proveedor</label><input type="text" id="nom">
+<button type="button" onclick="fetch('/mpeligro?x=guardar-dialogo')">Guardar</button></div>
+</div>
+<script>var actual = 1;
+function pag(n){ actual = n; fetch('/mpag?n=' + n); var h = '';
+  for (var i = 1; i <= 3; i++) { var k = (n - 1) * 3 + i;
+    h += '<tr><td>' + (1700000000 + k) + '</td><td>Proveedor ficticio ' + k + '</td><td>' +
+      '<a href="#" class="ui-commandlink" title="Editar" onclick="fetch(\\'/meditar\\');document.getElementById(\\'dlg\\').style.display=\\'block\\';return false;"><i class="fa fa-edit">E</i></a> ' +
+      '<a href="#" class="ui-commandlink" title="Eliminar" onclick="fetch(\\'/mpeligro?x=eliminar\\');return false;"><i class="fa fa-trash">X</i></a></td></tr>'; }
+  document.getElementById('filas').innerHTML = h; }
+pag(1);</script></body></html>"""
+
 
 class Sitio(BaseHTTPRequestHandler):
     visitas: list[str] = []
@@ -163,12 +201,49 @@ class Sitio(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(cuerpo)
 
+    logins: dict = {}
+    paginas_tabla: list = []
+    editar_abierto = False
+
+    def _mod(self, ruta: str):
+        """Sitio con módulos: cada uno pide su propia entrada (cookie por módulo)."""
+        mod = ruta.strip("/").split("/")[0]
+        if mod not in ("madmin", "mcompras", "mcerrado"):
+            return None
+        if ruta.endswith("/iniciarSesion"):
+            return self._enviar(200, MOD_LOGIN.format(mod=mod, aviso=""))
+        if f"{mod}=1" not in (self.headers.get("Cookie") or ""):
+            return self._enviar(302, "", extra={"Location": f"/{mod}/iniciarSesion"})
+        if ruta == "/madmin/bienvenida":
+            return self._enviar(200, "<html><head><title>Bienvenido</title></head><body>" + MOD_MENU +
+                                "<div class='layout-content'>Bienvenido al sistema de módulos ficticio.</div></body></html>")
+        if ruta == "/madmin/proveedores":
+            return self._enviar(200, MOD_PROVEEDORES)
+        if ruta == "/mcompras/bandeja":
+            return self._enviar(200, "<html><head><title>Bandeja de compras</title></head><body>" + MOD_MENU +
+                                "<div class='layout-content'>Compras ficticias pendientes: catálogo electrónico.</div></body></html>")
+        return self._enviar(404, "<html>No existe</html>")
+
     def _con_sesion(self) -> bool:
         return any(f"sesion={s}" in (self.headers.get("Cookie") or "") for s in self.sesiones)
 
     def do_GET(self):
         ruta = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
         Sitio.visitas.append(self.path)
+        if ruta in ("/mlog",):
+            return self._enviar(200, "ok", "text/plain")
+        if ruta == "/mpag":
+            Sitio.paginas_tabla.append(urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("n", [""])[0])
+            return self._enviar(200, "ok", "text/plain")
+        if ruta == "/meditar":
+            Sitio.editar_abierto = True
+            return self._enviar(200, "ok", "text/plain")
+        if ruta == "/mpeligro":
+            Sitio.peligro_tocado = True
+            return self._enviar(200, "ok", "text/plain")
+        r = self._mod(ruta)
+        if r is not None or ruta.strip("/").split("/")[0] in ("madmin", "mcompras", "mcerrado"):
+            return r
         if ruta == "/robots.txt":
             return self._enviar(200, "User-agent: *\nDisallow: /privado/\n", "text/plain")
         if ruta in PAGINAS:
@@ -226,6 +301,13 @@ class Sitio(BaseHTTPRequestHandler):
         datos = urllib.parse.parse_qs(self.rfile.read(largo).decode(), keep_blank_values=True)
         Sitio.visitas.append("POST " + self.path)
         Sitio.ultimo_post = {k: v for k, v in datos.items()}
+        mod = self.path.strip("/").split("/")[0]
+        if mod in ("madmin", "mcompras", "mcerrado") and self.path.endswith("/login"):
+            Sitio.logins[mod] = Sitio.logins.get(mod, 0) + 1
+            if mod != "mcerrado" and datos.get("u") == [USUARIO] and datos.get("c") == [CLAVE]:
+                destino = {"madmin": "/madmin/bienvenida", "mcompras": "/mcompras/bandeja"}[mod]
+                return self._enviar(302, "", extra={"Location": destino, "Set-Cookie": f"{mod}=1; Path=/{mod}"})
+            return self._enviar(200, MOD_LOGIN.format(mod=mod, aviso="Credenciales inválidas"))
         if self.path == "/sg/iniciarSesion":
             ajax = self.headers.get("Faces-Request") == "partial/ajax" and datos.get("javax.faces.partial.ajax") == ["true"]
             ok2 = (ajax and datos.get("formMain:j_id_i:usuario") == [SG_USUARIO]
@@ -250,6 +332,7 @@ class Sitio(BaseHTTPRequestHandler):
 def arrancar():
     """Devuelve (servidor, dirección). Cerrar con servidor.shutdown(); servidor.server_close()."""
     Sitio.visitas, Sitio.sesiones, Sitio.expiro, Sitio.peligro_tocado = [], set(), False, False
+    Sitio.logins, Sitio.paginas_tabla, Sitio.editar_abierto = {}, [], False
     Sitio.pdf, Sitio.docx = _pdf(), _docx()
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Sitio)
     threading.Thread(target=srv.serve_forever, daemon=True).start()

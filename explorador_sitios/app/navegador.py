@@ -8,12 +8,16 @@ Abre el sitio en un navegador de verdad (QtWebEngine, el motor de Chrome), sin m
     guarda lo que aparece (texto, enlaces, documentos) y vuelve a empezar por el mismo camino;
   - si el sitio saca la sesión, vuelve a entrar solo y sigue.
 
-SOLO LEE: hace clic únicamente en menús, pestañas y enlaces; NUNCA en botones, y nunca en nada cuyo texto
-sea Cerrar sesión, Eliminar, Guardar, Enviar, Aprobar, Firmar, etc. Los avisos de «¿Está seguro?» se
-contestan siempre que NO. Corre en el hilo de la ventana con esperas que no la congelan.
+SOLO LEE: hace clic en menús, pestañas, enlaces y botones de VER/BUSCAR/DESCARGAR; los de Editar, Iniciar,
+Nuevo o Siguiente solo si la persona dice que sí; NUNCA en Cerrar sesión, Eliminar, Guardar, Enviar, Aprobar,
+Firmar, Continuar, Sí/No de avisos, etc. Los avisos de «¿Está seguro?» se contestan siempre que NO.
+Anota los cuadros para llenar, botones y tablas de cada pantalla. En tablas: solo la página 2 y 2 filas.
+Sesión: si una pantalla pide la clave, la pone AHÍ MISMO; las pantallas de otros módulos se abren por el menú;
+un módulo que no deja entrar dos veces se anota y no se insiste. Corre en el hilo de la ventana.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -36,9 +40,16 @@ MAX_CLICS_PAGINA = 80   # máximo de clics de menú por página cargada
 
 # Palabras que nunca se tocan (se revisan en el texto, título, id, onclick y clase del elemento)
 PELIGRO = (r"log[-_ ]?out|log[-_ ]?off|sign[-_ ]?out|salir|cerrar[ _-]?sesi|desconect|eliminar|borrar|delete|remove|"
-           r"anular|dar[ _-]?de[ _-]?baja|guardar|grabar|enviar|aprobar|firmar|rechazar|pagar|confirmar|finalizar|"
-           r"reasignar|devolver|archivar|notificar|descartar|aceptar|cancelar|restablecer|reiniciar|modificar|"
-           r"editar|cambiar[ _-]?(clave|contrase)")
+           r"trash|anular|dar[ _-]?de[ _-]?baja|guardar|grabar|fa-save|pi-save|enviar|aprobar|firmar|rechazar|pagar|"
+           r"confirmar|finalizar|reasignar|devolver|archivar|notificar|descartar|aceptar|cancelar|restablecer|"
+           r"reiniciar|continuar|subir|upload|desbloque|bloquear|cambiar[ _-]?(clave|contrase)")
+# Botones que se hacen SOLO si la persona dice que sí (abren una pantalla para crear o cambiar algo)
+CONFIRMAR = (r"editar|modificar|fa-edit|pi-pencil|fa-pencil|iniciar|nuev[oa]|crear|agregar|a[ñn]adir|registrar|"
+             r"solicitar|siguiente|ingresar|actualizar")
+# Tipos de confirmación (la persona contesta una vez por tipo si elige «a todos»)
+TIPOS_CONF = [("editar", r"editar|modificar|fa-edit|pi-pencil|fa-pencil"), ("iniciar", r"iniciar|solicitar|ingresar"),
+              ("nuevo", r"nuev[oa]|crear|agregar|a[ñn]adir|registrar"), ("siguiente", r"siguiente"),
+              ("actualizar", r"actualizar")]
 
 JS = r"""
 (function(){
@@ -55,12 +66,28 @@ JS = r"""
  window.confirm = function(){ return false; };
  window.alert = function(){};
  var PELIGRO = new RegExp(%PELIGRO%, 'i');
+ var CONF = new RegExp(%CONF%, 'i');
+ var DESC = /descargar|download|export|excel|xlsx?\b|csv|\bzip\b|imprimir|print|\bpdf\b/i;
+ var VER = /\bver\b|eye|detalle|consultar|buscar|search|filtrar|estado|historial|row-toggler|caret|expand|info/i;
  function vis(e){ if (!e || !e.getBoundingClientRect) return false; var r = e.getBoundingClientRect();
    var s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; }
  function txt(e){ return ((e.innerText || e.textContent || '') || e.title || e.getAttribute('aria-label') || e.value || '')
    .replace(/\s+/g, ' ').trim(); }
+ function cls(c){ var k = c.className; return (k && k.baseVal !== undefined) ? k.baseVal : String(k || ''); }
+ function iconos(e){ return [].slice.call(e.querySelectorAll('i,span,svg')).map(cls).join(' '); }
  function etiqueta(e){ return [txt(e), e.title || '', e.id || '', e.getAttribute('aria-label') || '',
-   e.getAttribute('onclick') || '', e.getAttribute('href') || '', String(e.className || '')].join(' '); }
+   e.getAttribute('onclick') || '', e.getAttribute('href') || '', cls(e), iconos(e)].join(' '); }
+ function clase(e){ var t = etiqueta(e); if (PELIGRO.test(t)) return 'peligro';
+   if (/^(s[ií]|yes|ok|no)$/i.test(txt(e)) || e.closest('.ui-confirm-dialog, .ui-confirmdialog, [role=alertdialog]')) return 'peligro'; if (CONF.test(t)) return 'confirmar';
+   if (DESC.test(t)) return 'descargar'; if (VER.test(t)) return 'ver'; return 'otro'; }
+ function enPaginador(e){ return !!e.closest('.ui-paginator, .pagination, [class*=paginator], [class*=pagination], .dataTables_paginate'); }
+ function tablas(){ return [].slice.call(document.querySelectorAll('table')).filter(vis); }
+ function esDatos(tb){ var t = tb.closest('table'); return !!(tb.closest('.ui-datatable, .dataTable, .ui-treetable, [role=grid]') ||
+   (t && /table|grid|datos/i.test(cls(t))) || tb.rows.length > 5); }
+ function fila(e){ var tr = e.closest('tr'); if (!tr) return null; var tb = tr.closest('tbody'); if (!tb || !esDatos(tb)) return null;
+   var fs = [].slice.call(tb.children).filter(function(x){ return x.tagName === 'TR' && vis(x); });
+   return {f: fs.indexOf(tr), t: tablas().indexOf(tr.closest('table')) + 1}; }
+ function nombreIcono(e){ var m = /(?:pi|fa)-([a-z-]+)/.exec(iconos(e) + ' ' + cls(e)); return m ? 'botón ' + m[1] : ''; }
  function peligroso(e){ return PELIGRO.test(etiqueta(e)); }
  function sinDestino(a){ var h = (a.getAttribute('href') || '').trim(); return !h || h.charAt(0) === '#' || /^javascript:/i.test(h); }
  function norm(s){ return (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]/g, ''); }
@@ -111,22 +138,44 @@ JS = r"""
  function lista(){
    var raiz = [].slice.call(document.querySelectorAll('nav, aside, [role=navigation], .layout-menu, .layout-sidebar, ' +
      '.ui-menu, .ui-panelmenu, .ui-tabs-nav, .sidebar, [class*=menu], [id*=menu]'));
-   var enNav = function(e){ for (var i = 0; i < raiz.length; i++) if (raiz[i].contains(e)) return true; return false; };
+   var enNav = function(e){ if (enPaginador(e)) return false; for (var i = 0; i < raiz.length; i++) if (raiz[i].contains(e)) return true; return false; };
    var cuenta = {}, out = [];
-   [].slice.call(document.querySelectorAll('a, [role=menuitem], [role=tab]')).forEach(function(e){
-     if (!vis(e) || peligroso(e)) return;
-     var t = txt(e); if (!t || t.length > 80) return;
+   var sel = 'a, [role=menuitem], [role=tab], button, input[type=button], input[type=submit], [role=button], .ui-row-toggler';
+   [].slice.call(document.querySelectorAll(sel)).forEach(function(e){
+     if (!vis(e)) return;
+     if (e.tagName !== 'A' && e.parentElement && e.parentElement.closest('a, button')) return;       // (parte de otro)
+     if ((e.getAttribute('role') === 'menuitem' || e.getAttribute('role') === 'tab') && e.tagName !== 'A' &&
+         e.querySelector('a, button')) return;                                                        // (el enlace de adentro basta)
+     var pag = enPaginador(e), c = clase(e), t = txt(e);
+     if (t.length <= 2 && (e.title || e.getAttribute('aria-label'))) t = e.title || e.getAttribute('aria-label');
+     var boton = e.tagName !== 'A' && !/menuitem|tab/.test(e.getAttribute('role') || '');
+     var pre = '';
+     if (pag) {                                       // de la paginación SOLO «página siguiente» (= ver la página 2)
+       if (!/next|siguiente/i.test(etiqueta(e)) || /disabled/.test(cls(e))) return;
+       c = 'ver'; t = 'página siguiente'; pre = 'tabla ' + (tablas().indexOf((e.closest('.ui-datatable, .dataTables_wrapper') || document).querySelector('table')) + 1) + ' > ';
+     }
+     if (c === 'peligro') return;
+     if (!t) t = nombreIcono(e);
+     if (!t || t.length > 80) return;
+     if (boton && c === 'otro') return;               // botones sin función clara: solo se anotan en «campos»
+     var fr = pag ? null : fila(e);
+     if (fr && fr.f >= 0) {                            // dentro de una tabla: solo las 2 primeras filas (1 si pide permiso)
+       if (fr.f >= (c === 'confirmar' ? 1 : 2)) return;
+       pre = 'tabla ' + fr.t + ' fila ' + (fr.f + 1) + ' > ';
+     }
      var li = e.closest('li');
      if (li && e.tagName === 'A' && li.querySelector(':scope > ul, :scope > div > ul, :scope > .ui-submenu-list')) return; // desplegable
      var ruta = [], p = e.parentElement;
-     while (p) { if (p.tagName === 'LI' && p.parentElement) { var ha = p.querySelector(':scope > a, :scope > button, :scope > div > a');
+     if (!pre) while (p) { if (p.tagName === 'LI' && p.parentElement) { var ha = p.querySelector(':scope > a, :scope > button, :scope > div > a');
          if (ha && ha !== e) ruta.unshift(txt(ha)); } p = p.parentElement; }
-     var base = ruta.concat([t]).join(' > ');
+     var base = pre + ruta.concat([t]).join(' > ');
      cuenta[base] = (cuenta[base] || 0) + 1;
-     var js = e.tagName !== 'A' || sinDestino(e);
-     if (js && !e.getAttribute('onclick') && !enNav(e) && e.tagName === 'A' && !e.id) return;   // ancla suelta
-     out.push({e: e, k: base + (cuenta[base] > 1 ? ' #' + cuenta[base] : ''), t: t, js: js, nav: enNav(e),
-               href: js ? '' : e.href});
+     var nav = enNav(e);
+     var js = e.tagName !== 'A' || sinDestino(e) || (nav && !!e.getAttribute('onclick'));   // menú con onclick: se le hace clic
+     if (js && e.tagName === 'A' && !e.getAttribute('onclick') && !nav && !e.id && !pag && !fr && sinDestino(e) && c !== 'confirmar'
+         && !/commandlink|ui-tabs|tab/.test(cls(e) + ' ' + (e.parentElement ? cls(e.parentElement) : ''))) return;   // ancla suelta
+     out.push({e: e, k: base + (cuenta[base] > 1 ? ' #' + cuenta[base] : ''), t: t, js: js, nav: nav,
+               href: (e.tagName === 'A' && !sinDestino(e)) ? e.href : '', c: c});
    });
    // iconos sueltos de la barra angosta de la izquierda (sin texto): abren su propio menú
    var ic = [].slice.call(document.querySelectorAll('a,button,[onclick],[role=button],li,div,span,i,svg')).filter(function(e){
@@ -137,12 +186,62 @@ JS = r"""
      return true; });
    ic = ic.filter(function(e){ return !ic.some(function(o){ return o !== e && e.contains(o); }); });
    ic.sort(function(a, b){ return a.getBoundingClientRect().top - b.getBoundingClientRect().top; });
-   ic.forEach(function(e, n){ out.push({e: e, k: 'icono ' + (n + 1), t: 'icono ' + (n + 1), js: true, nav: true, href: ''}); });
+   ic.forEach(function(e, n){ out.push({e: e, k: 'icono ' + (n + 1), t: 'icono ' + (n + 1), js: true, nav: true, href: '', c: 'ver'}); });
    return out; }
  function pulsar(e){ try { ['mouseover', 'mousedown', 'mouseup', 'click'].forEach(function(t){
      e.dispatchEvent(new MouseEvent(t, {bubbles: true, cancelable: true, view: window})); }); } catch (x) { try { e.click(); } catch (y) {} } }
  ex.nvis = function(){ return [].slice.call(document.querySelectorAll('a')).filter(function(a){ return vis(a) && txt(a); }).length; };
- ex.items = function(){ return JSON.stringify(lista().map(function(x){ return {k: x.k, t: x.t, js: x.js, nav: x.nav, href: x.href}; })); };
+ // ir a una dirección haciendo clic en su entrada del menú (como lo haría la persona)
+ ex.irMenu = function(ruta){ var a = [].slice.call(document.querySelectorAll('a[href]')).filter(function(x){
+     try { return new URL(x.href, location.href).pathname === ruta && !peligroso(x); } catch (e) { return false; } })[0];
+   if (!a) return false; var p = a.parentElement;
+   while (p && p !== document.body) { if (p.tagName === 'UL' || p.tagName === 'DIV') { if (getComputedStyle(p).display === 'none') p.style.display = 'block'; } p = p.parentElement; }
+   if (a.target === '_blank') a.target = '_self'; a.click(); return true; };
+ // campos, botones y tablas de la pantalla (para saber qué se puede llenar, buscar o descargar)
+ function nombreCampo(i){ var id = i.id || '', base = id.replace(/_(input|focus)$/, ''), l = null;
+   [id, base, base + '_focus', base + '_input'].some(function(x){ if (!x) return false;
+     try { l = document.querySelector('label[for="' + x.replace(/"/g, '') + '"]'); } catch (e) { l = null; } return !!l; });
+   var t = l ? txt(l) : (i.getAttribute('placeholder') || i.getAttribute('aria-label') || i.title || '');
+   if (!t) { var c = i.closest('.p-col-12, .p-field, .field, .form-group, td, .ui-g-12'); if (c) { var ll = c.querySelector('label'); if (ll) t = txt(ll); } }
+   return (t || i.name || id).replace(/\s+/g, ' ').trim().slice(0, 80); }
+ ex.campos = function(){
+   var campos = [], vistos = {}, botones = {}, tabs = [];
+   [].slice.call(document.querySelectorAll('input, select, textarea')).forEach(function(i){
+     var tipo = (i.tagName === 'INPUT' ? (i.type || 'text') : i.tagName).toLowerCase();
+     if (/hidden|submit|button|image|reset/.test(tipo) || /_focus$|_filter$/.test(i.id || '')) return;
+     var visible = vis(i) || (i.tagName === 'SELECT' && i.closest('.ui-selectonemenu') && vis(i.closest('.ui-selectonemenu')));
+     if (!visible || i.closest('thead, .ui-column-filter, .ui-paginator, .layout-menu-wrapper, .layout-menu-container, .topbar, nav, .mobile-search') ||
+         /:filter$/.test(i.id || '')) return;
+     if (tipo === 'checkbox' || tipo === 'radio') { var g = i.closest('table, .ui-selectmanycheckbox, .ui-selectoneradio, fieldset');
+       if (g && g.querySelectorAll('input[type=' + tipo + ']').length > 3) { if (g.__ex) return; g.__ex = 1;
+         var ops = [].slice.call(g.querySelectorAll('label')).map(txt).filter(Boolean);
+         campos.push({n: nombreCampo(g.querySelector('input')) || 'opciones', tipo: 'lista de ' + ops.length + ' casillas', ops: ops.slice(0, 15)}); return; } }
+     var n = nombreCampo(i), k = n + '|' + tipo; if (vistos[k]) return; vistos[k] = 1;
+     var d = {n: n, tipo: tipo};
+     if (i.tagName === 'SELECT') d.ops = [].slice.call(i.options).map(function(o){ return (o.text || '').trim(); }).filter(Boolean).slice(0, 25);
+     if (i.required || /\*/.test(n)) d.obligatorio = true;
+     campos.push(d); });
+   [].slice.call(document.querySelectorAll('button, input[type=button], input[type=submit], a.ui-commandlink, a[onclick], [role=button]')).forEach(function(b){
+     if (!vis(b) || b.closest('.layout-menu, nav, .ui-paginator, #topbar-menu')) return;
+     var t = (txt(b) || b.title || b.getAttribute('aria-label') || nombreIcono(b) || '').slice(0, 60); if (!t) return;
+     var c = clase(b), k = t + '|' + c; botones[k] = botones[k] || {n: t, clase: c, veces: 0}; botones[k].veces++; });
+   var tbs = [];
+   [].slice.call(document.querySelectorAll('.ui-datatable, .dataTables_wrapper, table')).forEach(function(w){
+     if (w.tagName === 'TABLE' && w.closest('.ui-datatable, .dataTables_wrapper')) return;
+     var t = w.tagName === 'TABLE' ? w : [].slice.call(w.querySelectorAll('table')).sort(function(a, b){
+       return (b.tBodies[0] ? b.tBodies[0].rows.length : 0) - (a.tBodies[0] ? a.tBodies[0].rows.length : 0); })[0];
+     if (!t || !vis(t)) return;
+     var tb = t.tBodies[0]; if (!tb || !esDatos(tb)) return;
+     var cols = [].slice.call((w.tagName === 'TABLE' ? w : w).querySelectorAll('thead th')).map(function(th){
+       var x = th.querySelector('.ui-column-title'); return txt(x || th).slice(0, 50); })
+       .filter(function(c, i, l){ return c && l.indexOf(c) === i; });
+     var pg = w.querySelector('.ui-paginator-current, .dataTables_info');
+     tbs.push({columnas: cols, filas: [].slice.call(tb.rows).filter(vis).length, total: pg ? txt(pg) : '',
+               filtros: [].slice.call(t.querySelectorAll('thead input, thead select')).length}); });
+   [].slice.call(document.querySelectorAll('[role=tab]')).forEach(function(x){ if (vis(x)) tabs.push(txt(x).slice(0, 60)); });
+   return JSON.stringify({campos: campos.slice(0, 120), botones: Object.keys(botones).map(function(k){ return botones[k]; }).slice(0, 80),
+                          tablas: tbs.slice(0, 15), pestanas: tabs.slice(0, 30)}); };
+ ex.items = function(){ return JSON.stringify(lista().map(function(x){ return {k: x.k, t: x.t, js: x.js, nav: x.nav, href: x.href, c: x.c}; })); };
  ex.click = function(k){ var l = lista(); for (var i = 0; i < l.length; i++) if (l[i].k === k) {
      try { l[i].e.scrollIntoView({block: 'center'}); } catch (x) {} if (l[i].e.tagName === 'A' && l[i].e.target === '_blank') l[i].e.target = '_self'; if (/^icono /.test(k)) pulsar(l[i].e); else l[i].e.click(); return true; } return false; };
 
@@ -153,10 +252,12 @@ JS = r"""
  ex.estado = function(){
    var enl = [].slice.call(document.querySelectorAll('a[href], area[href], iframe[src], frame[src]')).map(function(a){
      var h = a.href || a.src; return {h: h, t: (a.tagName === 'A' ? txt(a) : (a.title || '')).slice(0, 200), p: a.tagName === 'A' && peligroso(a)}; });
+   var pr = document.querySelector('.layout-content, .layout-main-content, main, [role=main], #content, .content') || document.body;
    return JSON.stringify({url: location.href, titulo: document.title, texto: (document.body ? document.body.innerText : ''),
+     principal: pr ? pr.innerText : '',
      enlaces: enl, abiertos: ex.abiertos.splice(0, ex.abiertos.length)}); };
 })();
-""".replace("%PELIGRO%", json.dumps(PELIGRO))
+""".replace("%PELIGRO%", json.dumps(PELIGRO)).replace("%CONF%", json.dumps(CONFIRMAR))
 
 
 class _Pagina(QWebEnginePage):
@@ -233,6 +334,17 @@ class ExploradorNavegador(nucleo.Explorador):
         self.bitacora: list[str] = []
         self.estados = 0
         self._capturas: list = []
+        self._memoria()
+
+    def _memoria(self) -> None:
+        self.huellas: set = set()                 # (dirección, huella del contenido) ya guardadas
+        self.fallos_mod: dict[str, int] = {}      # módulos (primera carpeta de la dirección) que no dejan entrar
+        self.mod_bloqueados: set[str] = set()
+        self.respuestas: dict[str, bool] = {}     # «¿hago clic en Editar...?» contestadas
+        self.no_preguntar: dict[str, bool] = {}   # por tipo: True = sí a todos, False = no a todos
+        self.entradas_aqui = 0
+        self.ya_en = ""
+        self.pedir_confirmacion = getattr(self, "pedir_confirmacion", None)
 
     def poner_vista(self) -> None:
         """Ventana para MIRAR el navegador mientras trabaja (no hace falta tocar nada)."""
@@ -399,12 +511,13 @@ class ExploradorNavegador(nucleo.Explorador):
     def hay_clave(self) -> bool:
         return bool(self.js("window.__ex ? window.__ex.hayClave() : false", 5))
 
-    def entrar(self) -> tuple[bool, str]:
+    def entrar(self, limpiar: bool = False) -> tuple[bool, str]:
         aj = self.aj
         if not aj.login_url:
             return True, ""
         self.logueado = False
-        self.borrar_cookies()         # siempre desde cero: así la página muestra la entrada y se ponen las credenciales
+        if limpiar:                   # solo la primera vez: después se conservan las sesiones de cada módulo
+            self.borrar_cookies()
         if not self.cargar(aj.login_url):
             return False, "No se pudo abrir la página de entrada."
         if not self.hay_clave():
@@ -509,7 +622,7 @@ class ExploradorNavegador(nucleo.Explorador):
         self.avisar(0, aj.max_paginas, "Abriendo el navegador...")
         if aj.ver_navegador:
             self.poner_vista()
-        bien, msg = self.entrar()
+        bien, msg = self.entrar(limpiar=True)
         if not bien:
             self.anotar(f"NO ENTRÓ: {msg}")
             self.guardar_bitacora()
@@ -538,6 +651,12 @@ class ExploradorNavegador(nucleo.Explorador):
                 self.idx.confirmar()
         finally:
             self.idx.confirmar()
+        if self.entradas_aqui:
+            self.mensajes.append(f"En {self.entradas_aqui} pantalla(s) el sitio pidió la clave y el programa la puso "
+                                 "ahí mismo.")
+        if self.mod_bloqueados:
+            self.mensajes.append("Estas partes del sitio piden entrar aparte y no dejaron (quedan anotadas, sin "
+                                 "insistir): " + ", ".join(f"/{m}/" for m in sorted(self.mod_bloqueados)))
         if self.reentradas:
             self.mensajes.append(f"El sitio cerró la sesión {self.reentradas} "
                                  f"vez{'es' if self.reentradas != 1 else ''}; el programa volvió a entrar solo.")
@@ -572,24 +691,115 @@ class ExploradorNavegador(nucleo.Explorador):
             return
         self.pausa()
         self.explorar_estado(url, [], prof, texto_enlace)
+        self.idx.db.execute("UPDATE paginas SET estado='repetido', nota='Lleva a una pantalla ya guardada' "
+                            "WHERE url=? AND estado='pendiente'", (url,))
 
     def pausa(self):
         self.dormir(self.aj.espera)
 
+    # ---------------------------------------------- sesión más inteligente
+    @staticmethod
+    def modulo(url: str) -> str:
+        """Primera carpeta de la dirección (en SmartGob cada una es un módulo con su propia sesión)."""
+        partes = [x for x in urllib.parse.urlsplit(url).path.split("/") if x]
+        return partes[0] if len(partes) > 1 else ""
+
+    def se_sigue(self, url: str, texto: str = "") -> bool:
+        if self.modulo(url) in getattr(self, "mod_bloqueados", ()):
+            return False
+        return super().se_sigue(url, texto)
+
+    def esperar_nav(self, antes: str, maximo: float = 30) -> None:
+        """Después de un clic que lleva a otra dirección: espera a que cargue."""
+        fin = time.monotonic() + maximo
+        while time.monotonic() < fin and not self.parar():
+            self.dormir(0.3)
+            h = self.js("location.href + '|' + document.readyState", 3)
+            if isinstance(h, str) and not h.startswith(antes + "|") and h.endswith("|complete"):
+                break
+        self.quietud(8)
+
+    def ir_por_menu(self, url: str) -> bool:
+        """Si la dirección es de OTRO módulo, se llega haciendo clic en su entrada del menú (como la persona),
+        porque abrirla escrita hace que el sitio pida la clave otra vez."""
+        actual = str(self.js("location.href") or "")
+        if not actual or self.modulo(actual) == self.modulo(url):
+            return False
+        if not self.js(f"window.__ex ? window.__ex.irMenu({json.dumps(urllib.parse.urlsplit(url).path)}) : false"):
+            return False
+        self.anotar(f"POR EL MENÚ a {url}")
+        self.esperar_nav(actual)
+        return True
+
+    def entrar_aqui(self) -> bool:
+        """El sitio mostró la entrada en esta misma pantalla: se ponen las credenciales AQUÍ (sin ir a la
+        primera página ni borrar nada), así ese módulo queda con sesión."""
+        aj = self.aj
+        if not (aj.usuario and aj.clave) or not self.hay_clave():
+            return False
+        if aj.panel:
+            if self.js(f"window.__ex.panel({json.dumps(aj.panel)})") != "sin-panel":
+                self.dormir(0.8)
+        r = self.js(f"window.__ex.rellenar({json.dumps(aj.usuario)}, {json.dumps(aj.clave)})")
+        if r not in ("click", "submit"):
+            return False
+        self.dormir(1.0)
+        self.quietud(15)
+        if self.sesion_perdida():
+            return False
+        self.entradas_aqui += 1
+        self.logueado = True
+        self.anotar(f"ENTRÓ AHÍ MISMO: {self.js('location.href')}")
+        return True
+
+    def recuperar(self, url: str) -> bool:
+        """El sitio pidió la clave al abrir `url`. Primero se entra ahí mismo; si no, por la entrada principal."""
+        if self.entrar_aqui():
+            actual = web.normalizar(str(self.js("location.href") or ""))
+            if urllib.parse.urlsplit(actual).path == urllib.parse.urlsplit(url).path:
+                return True
+            if not self.ir_por_menu(url):
+                self.cargar(url)
+            if not self.sesion_perdida():
+                return True
+        if self.fallos_mod.get(self.modulo(url), 0) >= 1 and self.modulo(url) != self.modulo(self.aj.login_url or ""):
+            return False        # ese módulo ya no dejó entrar una vez: no se vuelve a la entrada principal por él
+        if not self.reentrar():
+            return False
+        if not self.ir_por_menu(url):
+            self.cargar(url)
+        return not self.sesion_perdida()
+
+    def fallo_modulo(self, url: str) -> None:
+        mod = self.modulo(url)
+        if not mod:
+            return
+        self.fallos_mod[mod] = self.fallos_mod.get(mod, 0) + 1
+        if self.fallos_mod[mod] >= 2 and mod not in self.mod_bloqueados:
+            self.mod_bloqueados.add(mod)
+            self.anotar(f"MÓDULO /{mod}/ no deja entrar: no se insiste con sus páginas")
+            p = urllib.parse.urlsplit(url)
+            self.idx.db.execute("UPDATE paginas SET estado='error', nota=? WHERE estado='pendiente' AND url LIKE ?",
+                                (f"Esta parte del sitio (/{mod}/) pide entrar aparte y no dejó; ábrala a mano si la "
+                                 "necesita.", f"{p.scheme}://{p.netloc}/{mod}/%"))
+            self.idx.confirmar()
+
     def cargar_con_sesion(self, url: str) -> bool:
-        if getattr(self, "ya_en", "") == url and not self.sesion_perdida():
+        if self.modulo(url) in self.mod_bloqueados:
+            return False
+        if self.ya_en == url and not self.sesion_perdida():
             self.ya_en = ""              # ya estamos en esa pantalla, recién entrada: no se recarga
             return True
         self.ya_en = ""
-        self.cargar(url)
-        if self.con_sesion and self.sesion_perdida():
-            self.anotar(f"SESIÓN PERDIDA al abrir {url}: se vuelve a la entrada y se ponen las credenciales")
-            if not self.reentrar():
-                return False
+        if not self.ir_por_menu(url):
             self.cargar(url)
-            if self.sesion_perdida():
-                return False
-        return True
+        if not (self.con_sesion and self.sesion_perdida()):
+            return True
+        self.anotar(f"SESIÓN PEDIDA al abrir {url}: se ponen las credenciales")
+        if self.recuperar(url):
+            return True
+        self.fallo_modulo(url)
+        return False
 
     def clic_k(self, k: str) -> bool:
         """Clic en un elemento por su nombre. Si es un icono que abre/cierra el menú y lo cerró, se pulsa otra vez."""
@@ -597,6 +807,7 @@ class ExploradorNavegador(nucleo.Explorador):
         antes = self.js("window.__ex.nvis()") if icono else 0
         if not self.js(f"window.__ex.click({json.dumps(k)})"):
             return False
+        self.dormir(0.3)
         if icono:
             self.quietud(3)
             if (self.js("window.__ex.nvis()") or 0) < (antes or 0):
@@ -612,7 +823,7 @@ class ExploradorNavegador(nucleo.Explorador):
             self.js("window.__ex.toggles()")
             if not self.clic_k(k):
                 return False
-            self.quietud()
+            self.quietud(6)
         return True
 
     def capturar(self, base: str, camino: list[str], prof: int, padre: str, texto_enlace: str) -> None:
@@ -623,7 +834,13 @@ class ExploradorNavegador(nucleo.Explorador):
         cambio = real != web.normalizar(base)
         clave = real if (cambio or not camino) else f"{real}#menu={' / '.join(camino)}"
         if clave in self.visitados:
-            return
+            return "ya"
+        principal = re.sub(r"\s+", " ", d.get("principal") or d.get("texto") or "")[:40000]
+        huella = (urllib.parse.urlsplit(real).path, hashlib.sha1(principal.encode("utf-8", "replace")).hexdigest())
+        if principal.strip() and huella in self.huellas:     # misma pantalla con el mismo contenido: no se repite
+            self.visitados.add(clave)
+            return "dup"
+        self.huellas.add(huella)
         self.visitados.add(clave)
         titulo = (d.get("titulo") or "").strip() or (camino[-1] if camino else texto_enlace) or real
         if camino:
@@ -638,6 +855,7 @@ class ExploradorNavegador(nucleo.Explorador):
                         nota="Pantalla que aparece al hacer clic: " + " > ".join(camino) if camino and not cambio else "",
                         bytes_=len(html), clase="pagina")
         self.estados += 1
+        self.guardar_campos(clave, titulo)
         limite = self.aj.profundidad
         enlaces = [(e["h"], e["t"]) for e in d.get("enlaces", []) if not e.get("p")]
         enlaces += [(u, "") for u in d.get("abiertos", []) + self.pendientes_extra]
@@ -648,6 +866,17 @@ class ExploradorNavegador(nucleo.Explorador):
                 continue
             self.idx.agregar(u, prof + 1, clave, txt[:200], "documento" if web.extension(u) in web.DOCUMENTOS else "pagina")
         self.idx.confirmar()
+        return "nuevo"
+
+    def guardar_campos(self, clave: str, titulo: str) -> None:
+        """Anota los cuadros para llenar, botones y tablas de la pantalla (no toca nada)."""
+        c = self.js_json("window.__ex ? window.__ex.campos() : null")
+        if not c or not (c.get("campos") or c.get("botones") or c.get("tablas")):
+            return
+        try:
+            self.idx.guardar_campos(clave, titulo, c)
+        except Exception:  # noqa: BLE001
+            pass
 
     def _html(self) -> str:
         res, loop, t = [], QEventLoop(), QTimer()
@@ -666,7 +895,9 @@ class ExploradorNavegador(nucleo.Explorador):
     def explorar_estado(self, base: str, camino: list[str], prof: int, texto_enlace: str, clics: list | None = None) -> None:
         """Guarda la pantalla actual y hace clic en sus menús/pestañas (hasta MAX_CAMINO seguidos)."""
         clics = clics if clics is not None else [0]
-        self.capturar(base, camino, prof, base, texto_enlace)
+        if self.capturar(base, camino, prof, base, texto_enlace) == "dup":
+            self.anotar(f"REPETIDA (mismo contenido) {base} camino={camino}: no se vuelve a recorrer")
+            return
         self.registrar_descargas(base)
         if len(camino) >= MAX_CAMINO or self.parar():
             return
@@ -696,6 +927,11 @@ class ExploradorNavegador(nucleo.Explorador):
             if vez in self.visitados:
                 continue
             self.visitados.add(vez)
+            if it.get("href") and self.modulo(it["href"]) in self.mod_bloqueados:
+                continue
+            if it.get("c") == "confirmar" and not self.confirmar_clic(it["k"], base):
+                self.anotar(f"SIN PERMISO (no se hizo clic): {it['k']}")
+                continue
             clics[0] += 1
             self.avisar(self.estados, self.aj.max_paginas, "clic en: " + it["k"])
             self.pausa()
@@ -703,7 +939,8 @@ class ExploradorNavegador(nucleo.Explorador):
             if not self.clic_k(it["k"]):
                 self.anotar(f"CLIC no encontró: {it['k']}")
                 continue
-            self.quietud()
+            self.dormir(0.3)
+            self.quietud(6)
             despues = web.normalizar(str(self.js("location.href") or ""))
             self.anotar(f"CLIC {it['k']}: dirección {'cambió a ' + despues if despues != antes else 'igual'}")
             if despues and not web.mismo_sitio(despues, self.aj.inicio, self.aj.subdominios):
@@ -711,12 +948,18 @@ class ExploradorNavegador(nucleo.Explorador):
                 if not self.abrir_camino(base, camino):
                     return
                 continue
-            if self.con_sesion and self.sesion_perdida():            # el sitio sacó la sesión con ese clic
-                self.anotar(f"SESIÓN PERDIDA con el clic en {it['k']}")
-                if not (self.reentrar() and self.abrir_camino(base, camino)):
-                    self.idx.agregar(f"{base}#menu={' / '.join(camino + [it['k']])}", prof + 1, base, it["k"])
-                    self.idx.marcar(f"{base}#menu={' / '.join(camino + [it['k']])}", "error",
-                                    nota="El sitio pidió iniciar sesión otra vez y no se pudo entrar de nuevo.")
+            if self.con_sesion and self.sesion_perdida():            # el sitio pidió la clave con ese clic
+                self.anotar(f"SESIÓN PEDIDA con el clic en {it['k']}")
+                if self.entrar_aqui():                                # se entra ahí mismo; esa pantalla va a la lista
+                    self.a_la_lista(str(self.js("location.href") or ""), prof, base, it["t"])
+                elif despues:
+                    self.fallo_modulo(despues)       # (al volver, si la pantalla de antes también pide clave, se entra)
+                if not self.abrir_camino(base, camino):
+                    return
+                continue
+            if despues and despues != antes:          # llevó a OTRA pantalla: va a la lista y se recorre aparte
+                self.a_la_lista(despues, prof, base, it["t"])
+                if not self.abrir_camino(base, camino):
                     return
                 continue
             self.explorar_estado(base, camino + [it["k"]], prof, it["k"], clics)
@@ -724,6 +967,36 @@ class ExploradorNavegador(nucleo.Explorador):
                 return
             if not self.abrir_camino(base, camino):              # volver a la pantalla de antes
                 return
+
+    def a_la_lista(self, url: str, prof: int, padre: str, texto: str) -> None:
+        url = web.normalizar(url)
+        limite = self.aj.profundidad
+        if not url or (limite and prof + 1 > limite) or not self.se_sigue(url, texto):
+            return
+        if self.idx.agregar(url, prof + 1, padre, texto[:200], "pagina"):
+            self.anotar(f"LLEVA A {url}: queda en la lista para recorrerla")
+        self.idx.confirmar()
+
+    def confirmar_clic(self, k: str, base: str) -> bool:
+        """Botones como Editar / Iniciar / Nuevo / Siguiente: solo con permiso de la persona.
+        (Aunque diga que sí, el programa NUNCA pulsa Guardar, Enviar, Eliminar, Firmar...)."""
+        etiqueta = k.split(" > ")[-1]
+        tipo = next((n for n, rx in TIPOS_CONF if re.search(rx, etiqueta, re.I)), "otro")
+        if tipo in self.no_preguntar:
+            return self.no_preguntar[tipo]
+        clave = f"{urllib.parse.urlsplit(base).path}|{re.sub(r' #[0-9]+$', '', etiqueta)}"
+        if clave in self.respuestas:
+            return self.respuestas[clave]
+        if self.pedir_confirmacion is None:
+            return False
+        titulo = str(self.js("document.title") or base)
+        r = self.pedir_confirmacion(etiqueta, titulo, tipo)      # 'si', 'no', 'si_todos', 'no_todos'
+        si = r in ("si", "si_todos")
+        if r in ("si_todos", "no_todos"):
+            self.no_preguntar[tipo] = si
+        self.respuestas[clave] = si
+        self.anotar(f"PREGUNTA «{etiqueta}» en {titulo}: {r}")
+        return si
 
     def cerrar(self) -> None:
         """Suelta el navegador (sus procesos hijos terminan con él)."""
@@ -741,6 +1014,9 @@ class ExploradorNavegador(nucleo.Explorador):
         self.dormir(0.2)
 
 
-def explorar_navegador(aj: nucleo.Ajustes, t=None, continuar: bool = True, pedir_manual=None) -> dict:
+def explorar_navegador(aj: nucleo.Ajustes, t=None, continuar: bool = True, pedir_manual=None,
+                       pedir_confirmacion=None) -> dict:
     """Se llama desde la ventana (hilo principal)."""
-    return ExploradorNavegador(aj, t, pedir_manual).correr(continuar)
+    ex = ExploradorNavegador(aj, t, pedir_manual)
+    ex.pedir_confirmacion = pedir_confirmacion
+    return ex.correr(continuar)

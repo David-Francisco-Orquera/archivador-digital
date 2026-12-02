@@ -252,7 +252,7 @@ class Ventana(vq.VentanaBase):
         ctl = self.control = _Control(self)
         self.escribir("Modo navegador: abriendo el sitio (puede tardar un poco; la ventana sigue activa)...")
         try:
-            r = explorar_nav(aj, ctl, continuar, self.pedir_manual)
+            r = explorar_nav(aj, ctl, continuar, self.pedir_manual, self.pedir_confirmacion)
         except Exception as e:  # noqa: BLE001
             import traceback
             self.control = None
@@ -260,6 +260,25 @@ class Ventana(vq.VentanaBase):
         self.control = None
         if not ctl.parar:        # (si cerraron el programa, no hay a quién avisarle)
             self.terminado(r)
+
+    def pedir_confirmacion(self, etiqueta: str, pantalla: str, tipo: str) -> str:
+        """Antes de un botón como Editar / Iniciar / Nuevo: la persona decide. Devuelve si/no/si_todos/no_todos."""
+        from PySide6.QtWidgets import QMessageBox
+        caja = QMessageBox(self)
+        caja.setWindowTitle("¿Hago clic en este botón?")
+        caja.setIcon(QMessageBox.Icon.Question)
+        caja.setText(f"En la pantalla «{pantalla}» hay un botón «{etiqueta}».\n\n"
+                     "Si dice que sí, el programa solo hace clic para VER lo que se abre (cuadros, pasos). "
+                     "Nunca pulsa Guardar, Enviar, Eliminar, Firmar ni nada que cambie datos.")
+        b_si = caja.addButton("Sí", QMessageBox.ButtonRole.YesRole)
+        b_no = caja.addButton("No", QMessageBox.ButtonRole.NoRole)
+        b_st = caja.addButton(f"Sí a todos los «{tipo}»", QMessageBox.ButtonRole.AcceptRole)
+        b_nt = caja.addButton(f"No a ningún «{tipo}»", QMessageBox.ButtonRole.RejectRole)
+        caja.setDefaultButton(b_no)
+        caja.exec()
+        r = caja.clickedButton()
+        caja.deleteLater()
+        return {b_si: "si", b_st: "si_todos", b_nt: "no_todos"}.get(r, "no")
 
     def pedir_manual(self, pagina, texto: str) -> bool:
         """El programa no pudo entrar solo: se muestra el navegador para que la persona entre y pulse «Ya entré»."""

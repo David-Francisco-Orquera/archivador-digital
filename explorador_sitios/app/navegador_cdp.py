@@ -50,6 +50,7 @@ class ExploradorCDP(ExploradorNavegador):
         self.tab: cdp.Pestana | None = None
         self.nav_browser: cdp.Pestana | None = None
         self.conocidos: set[str] = set()
+        self._memoria()
         exe = cdp.buscar_navegador(aj.navegador_externo)
         if not exe:
             raise RuntimeError(f"No encontré {cdp.NOMBRES.get(aj.navegador_externo, aj.navegador_externo)} instalado "
@@ -251,5 +252,8 @@ class ExploradorCDP(ExploradorNavegador):
         return
 
 
-def explorar_cdp(aj: nucleo.Ajustes, t=None, continuar: bool = True, pedir_manual=None) -> dict:
-    return ExploradorCDP(aj, t, pedir_manual).correr(continuar)
+def explorar_cdp(aj: nucleo.Ajustes, t=None, continuar: bool = True, pedir_manual=None,
+                pedir_confirmacion=None) -> dict:
+    ex = ExploradorCDP(aj, t, pedir_manual)
+    ex.pedir_confirmacion = pedir_confirmacion
+    return ex.correr(continuar)
