@@ -445,6 +445,30 @@ class ExploradorNavegador(nucleo.Explorador):
         return bool(re.search(r"viewexpired|view expired|sesi[oó]n (ha )?(expir|caduc|termin|finaliz)|su sesi[oó]n|"
                               r"session (has )?expired|tiempo de sesi[oó]n", texto, re.I))
 
+    def elegir_inicio(self) -> None:
+        """Después de entrar: si la dirección inicial lleva otra vez a la entrada (ej. se escribió la página de
+        entrada, o el sitio no deja abrir esa dirección sola), se usa como inicio la pantalla a la que el sitio
+        lleva al entrar. Así el recorrido nunca vuelve al punto de partida."""
+        if not self.aj.login_url:
+            return
+        aterrizaje = web.normalizar(str(self.js("location.href") or ""))
+        ruta_entrada = urllib.parse.urlsplit(self.aj.login_url).path.rstrip("/")
+        if not aterrizaje or urllib.parse.urlsplit(aterrizaje).path.rstrip("/") == ruta_entrada:
+            return
+        self.cargar(self.aj.inicio)
+        if not self.sesion_perdida():
+            return
+        self.anotar(f"INICIO: la dirección {self.aj.inicio} lleva a la entrada; se usa {aterrizaje}")
+        self.mensajes.append(f"La dirección inicial lleva a la entrada del sitio; se empezó por la pantalla a la que "
+                             f"lleva al entrar: {aterrizaje}")
+        self.idx.agregar(aterrizaje, 0, "", "Pantalla de inicio al entrar")
+        self.idx.marcar(self.aj.inicio, "omitido", nota="Lleva a la entrada del sitio: se usó la pantalla a la que "
+                                                          "lleva al entrar")
+        self.aj.inicio = aterrizaje
+        self.cargar(aterrizaje)
+        if self.sesion_perdida():          # ni siquiera esa se puede abrir sola: se vuelve a entrar a mano o se anota
+            self.reentrar()
+
     def reentrar(self) -> bool:
         if self.reentradas >= nucleo.MAX_REENTRADAS or self.fallos_seguidos >= 3:
             return False
@@ -482,6 +506,7 @@ class ExploradorNavegador(nucleo.Explorador):
             self.mensajes.append(msg)
         self.anotar(f"ENTRADA: {msg}; dirección actual: {self.js('location.href')}; título: {self.js('document.title')}")
         self.con_sesion = bool(aj.login_url)
+        self.elegir_inicio()
         self._cargar_robots()
         hechas = 0
         try:

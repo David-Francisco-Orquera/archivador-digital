@@ -117,3 +117,17 @@ def test_ver_navegador_abre_y_cierra_ventana(sitio):
     assert "error" not in r, r
     assert ex.vista is None                 # la ventana se cierra al terminar
     assert nucleo.buscar(r["carpeta"], "Bienvenido")
+
+
+def test_inicio_es_la_pagina_de_entrada(sitio):
+    """Si la dirección inicial es la página de entrada, se empieza por la pantalla a la que lleva al entrar."""
+    url, S = sitio
+    from PySide6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])  # noqa: F841
+    from app import navegador, nucleo
+    aj = nucleo.Ajustes(inicio=url + "sistema/iniciarSesion", espera=0.1, max_paginas=12,
+                        login_url=url + "sistema/iniciarSesion", usuario="prueba", clave="clave-ficticia-123")
+    r = navegador.explorar_navegador(aj, None, continuar=False)
+    assert "error" not in r, r
+    assert nucleo.buscar(r["carpeta"], "licencia ambiental")      # llegó a la bandeja y siguió sin volver a la entrada
+    assert any("lleva a la entrada" in m for m in r["mensajes"])
