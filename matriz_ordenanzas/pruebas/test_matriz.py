@@ -60,7 +60,7 @@ def test_pdf(tmp_path):
     from app import ejemplo, lector, nucleo
     r = nucleo.extraer(lector.armar(ejemplo.crear_pdf(tmp_path / "IMI-DGA-2026-0123-M informe.pdf")))
     _revisar_ejemplo(r)
-    assert r.filas[0]["memorando"].valor == "IMI-DGA-2026-0123-M"
+    assert r.filas[0]["memorando"].valor == "" and r.filas[0]["memorando"].estado == "falta"   # se escribe a mano
 
 
 def test_periodo_y_estado():
@@ -142,7 +142,7 @@ def test_ventana_llena_y_guarda(tmp_path, monkeypatch):
     app.processEvents()
 
 
-def test_memorando_dentro_del_informe_y_pistas():
+def test_memorando_y_fecha_a_mano_y_pistas():
     from app import lector, nucleo
     inf = lector.Informe(ruta=Path("informe.pdf"))
     inf.secciones = {
@@ -153,8 +153,7 @@ def test_memorando_dentro_del_informe_y_pistas():
         "anexos": [lector.Elemento("p", "Fecha: 24 de noviembre de 2026")]}
     r = nucleo.extraer(inf)
     m = r.filas[0]["memorando"]
-    assert m.valor == "IMI-PCIS-2026-02223-M" and m.estado == "revisar"
-    assert "Dependencias corresponsables" in m.nota and "IMI-DGA-2026-0001-OF" in m.nota
+    assert m.valor == "" and m.estado == "falta" and "a mano" in m.nota      # nunca se busca en el informe
     f = r.filas[0]["fecha_recepcion"]
     assert f.estado == "falta" and "24/11/2026" in f.nota
     assert "sección 3" in r.filas[0]["articulo"].nota
@@ -500,6 +499,20 @@ def test_al_abrir_la_matriz_aparecen_sus_informes_y_lo_distinto_en_lila(tmp_path
     assert revision.contar_difieren(w.revision) == 1
     assert "lila" in w.estado.text()
     assert w.pendientes() == []                  # no se vuelven a guardar
+    # Pestaña 1: muestra lo que está en la matriz (no lo leído del informe), con lila lo distinto
+    w.lista.setCurrentRow(0)
+    w.actual = -1
+    w.mostrar_informe(0)
+    assert w._vista_matriz is not None and "está en su matriz" in w.lbl_modo.text()
+    ce = nucleo.CLAVES.index("estado")
+    assert w.tabla.item(1, ce).text() == "Cumplida" and w._celda(1, ce).estado == "difiere"
+    # Escribir un valor propio (memorando: se pone a mano y va en todas las filas del informe)
+    filas_t = [k for k, x in enumerate(w.mapa_toda) if x[0] == 10]
+    w.tabla_toda.setCurrentCell(filas_t[0], nucleo.CLAVES.index("memorando"))
+    w.txt_propio.setText("IMI-GA-2026-02855-M")
+    w.poner_propio()
+    ws_ = openpyxl.load_workbook(m)["MATRIZ"]
+    assert [ws_.cell(x, 2).value for x in (10, 11, 12)] == ["IMI-GA-2026-02855-M"] * 3
     # Sugerencias una por una: ir a la de la fila 11 y usar lo del informe
     while w._actual_toda() != (11, "estado"):
         w.ir_sugerencia(1)

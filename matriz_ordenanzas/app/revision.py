@@ -158,27 +158,10 @@ def contar_difieren(h: Hallazgos) -> int:
     return sum(1 for f in h.values() for n, _ in f.values() if n == "difiere")
 
 
-def _carpetas_comunes() -> list[Path]:
-    casa = Path.home()
-    out = []
-    for c in [casa / "Downloads", casa / "Descargas", casa / "Desktop", casa / "Escritorio",
-              casa / "OneDrive" / "Desktop", casa / "OneDrive" / "Escritorio", casa / "OneDrive" / "Documentos"]:
-        if c.is_dir() and c not in out:
-            out.append(c)
-    try:
-        from piezas import rutas
-        d = rutas.documentos()
-        if d.is_dir() and d not in out:
-            out.append(d)
-    except Exception:  # noqa: BLE001
-        pass
-    return out
-
-
 def cargar_de_matriz(t, ruta_matriz, tecnico: str = "", carpeta: str | Path | None = None):
     """Corre en segundo plano al abrir una matriz: vuelve a leer los informes con los que se trabajó.
     1) los anotados en la matriz; 2) si no tiene anotados, los Word/PDF de la carpeta de la matriz;
-    3) si ahí no están, los que se llaman «informe…» u «ordenanza…» en Descargas, Escritorio y Documentos.
+    Solo se busca en la carpeta del Excel y sus subcarpetas (nada más de la computadora: es lento).
     Con `carpeta`, se busca solo ahí (la eligió el usuario).
     Devuelve (resultados que están en la matriz, anotados que ya no se encuentran,
     cuántos informes leídos no están en la matriz, cuántos archivos se revisaron)."""
@@ -196,13 +179,6 @@ def cargar_de_matriz(t, ruta_matriz, tecnico: str = "", carpeta: str | Path | No
         return res
     res = leer(encontrados)
     revisados = len(encontrados)
-    if not carpeta and not anotados and not any(r.ya_en_matriz for r in res):
-        vistos = set(encontrados)
-        extra = [p for c in _carpetas_comunes() for p in matriz._archivos_en(c, 3, 300)
-                 if p not in vistos and re.search(r"INFORME|ORDENANZA|CUMPLIMIENTO", sin_tildes(p.name))]
-        extra = list(dict.fromkeys(extra))[:150]
-        res += leer(extra)
-        revisados += len(extra)
     suyos = [r for r in res if r.ya_en_matriz]
     otros = sum(1 for r in res if r.filas and not r.ya_en_matriz)
     return suyos, faltan, otros, revisados

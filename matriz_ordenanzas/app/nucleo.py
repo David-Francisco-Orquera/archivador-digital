@@ -276,7 +276,7 @@ def _articulo_clave(t: str) -> str:
 
 # Dónde buscar lo que falta (se muestra en las celdas rojas)
 PISTAS = {
-    "memorando": "No aparece en el informe ni en el nombre del archivo. Búsquelo en el memorando o correo de "
+    "memorando": "Se escribe a mano: no está en el informe. Búsquelo en el memorando o correo de "
                  "Quipux con el que llegó el informe (campo «Nro.»).",
     "fecha_recepcion": "Es la fecha del memorando de Quipux con el que llegó el informe.",
     "direccion": "Debería estar en la sección 1 (Información general), fila «Dirección responsable», o en el "
@@ -510,20 +510,9 @@ def extraer(inf: lector.Informe, tecnico: str = "") -> Resultado:
         else:
             d[clave] = Celda(valor, estado_, nota, valor if fuente is None else fuente)
 
-    # Control
-    memo = memorando_de(inf.nombre)
-    if memo:
-        poner(gen, "memorando", memo, "revisar", "Tomado del nombre del archivo: confirme", fuente="")
-    else:
-        hallados = memorandos_en(inf)
-        if hallados:
-            numero, donde, frase = hallados[0]
-            otros = [h[0] for h in hallados[1:]]
-            nota_m = (f"Encontrado en «{donde}» del informe: confirme que es el memorando con el que llegó"
-                      + (f". Otros números en el informe: {', '.join(otros)}" if otros else ""))
-            poner(gen, "memorando", numero, "revisar", nota_m, fuente=numero)
-        else:
-            poner(gen, "memorando", "", nota=PISTAS["memorando"])
+    # Control: el memorando y la fecha de recepción están SIEMPRE en documentos externos (Quipux):
+    # se escriben a mano, no se buscan en el informe (pedido de David, 2026-12-02).
+    poner(gen, "memorando", "", nota=PISTAS["memorando"])
     fecha_doc = _firmas(inf).get("fecha")
     fd = fecha_larga(fecha_doc[0]) if fecha_doc else None
     poner(gen, "fecha_recepcion", "", nota=PISTAS["fecha_recepcion"] + (

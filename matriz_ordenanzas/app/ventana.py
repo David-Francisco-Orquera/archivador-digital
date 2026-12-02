@@ -23,10 +23,11 @@ from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, lector, matriz, nucleo, revision
 
 rutas.NOMBRE = NOMBRE
 COLORES = {"ok": vq.VERDE, "revisar": vq.AMARILLO, "falta": vq.ROJO, "corregido": vq.AZUL,
-           "difiere": QColor("#" + matriz.LILA), "vacio": QColor("#FFFFFF")}
+           "difiere": QColor("#" + matriz.LILA), "matriz": QColor("#F2F2F2"), "vacio": QColor("#FFFFFF")}
 EXPLICA = {"ok": "Tal cual del informe", "revisar": "Revisar", "falta": "Falta: el informe no lo trae",
            "corregido": "Corregido por usted", "vacio": "Vacío",
-           "difiere": "Lo que pusieron en la matriz no coincide con el informe"}
+           "difiere": "Lo que pusieron en la matriz no coincide con el informe",
+           "matriz": "Así está en su matriz (coincide o no se pudo comparar)"}
 FILTRO = "Informes y anexos (*.docx *.pdf *.doc *.xlsx *.jpg *.jpeg *.png)"
 
 
@@ -174,6 +175,10 @@ class Ventana(vq.VentanaBase):
         self.tabla.verticalHeader().setDefaultSectionSize(80)
         self.tabla.currentCellChanged.connect(lambda r, c, *_: self.mostrar_celda(r, c))
         self.tabla.itemChanged.connect(self.celda_editada)
+        self.lbl_modo = QLabel("")
+        self.lbl_modo.setWordWrap(True)
+        ld.addWidget(self.lbl_modo)
+        self._vista_matriz: list | None = None    # filas tal como están en la matriz (informe ya guardado)
         ld.addWidget(self.tabla, 3)
 
         det = QHBoxLayout()
@@ -203,9 +208,19 @@ class Ventana(vq.VentanaBase):
         toda = QWidget()
         lt = QVBoxLayout(toda)
         lt.setContentsMargins(0, 0, 0, 0)
+        cab = QHBoxLayout()
         self.lbl_toda = QLabel("")
         self.lbl_toda.setWordWrap(True)
-        lt.addWidget(self.lbl_toda)
+        cab.addWidget(self.lbl_toda, 1)
+        self.btn_detalle = self.boton("Ver detalle por informe ▾", self._ver_detalle, cab,
+                                      "Lo que se encontró al comparar cada informe con la matriz")
+        self.btn_detalle.setVisible(False)
+        lt.addLayout(cab)
+        self.detalle_toda = QTextEdit()
+        self.detalle_toda.setReadOnly(True)
+        self.detalle_toda.setMaximumHeight(150)
+        self.detalle_toda.setVisible(False)
+        lt.addWidget(self.detalle_toda)
         self.tabla_toda = QTableWidget(0, len(nucleo.COLUMNAS))
         self.tabla_toda.setHorizontalHeaderLabels([f"{c[0]}\n{c[2]}" for c in nucleo.COLUMNAS])
         self.tabla_toda.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -225,8 +240,15 @@ class Ventana(vq.VentanaBase):
                                    "Cambia esa celda en su matriz por lo que dice el informe (antes guarda un respaldo)")
         self.btn_dejar = self.boton("Dejar como está", self.dejar_sugerencia, sug,
                                     "Lo que pusieron está bien: no se cambia y se pasa a la siguiente")
+        self.txt_propio = QLineEdit()
+        self.txt_propio.setPlaceholderText("o escriba el valor correcto (ej. memorando o fecha)")
+        self.txt_propio.setMinimumWidth(220)
+        self.txt_propio.returnPressed.connect(self.poner_propio)
+        sug.addWidget(self.txt_propio, 1)
+        self.btn_propio = self.boton("Poner esto", self.poner_propio, sug,
+                                     "Escribe en esa celda de su matriz lo que puso aquí (antes guarda un respaldo)")
         self.lbl_sug = QLabel("")
-        sug.addWidget(self.lbl_sug, 1)
+        sug.addWidget(self.lbl_sug)
         lt.addLayout(sug)
         abajo_t = QHBoxLayout()
         self.lbl_nota_toda = QLabel("")
@@ -444,7 +466,7 @@ class Ventana(vq.VentanaBase):
                           "(¿se movieron? agréguelos con «Agregar informes»).")
         if otros:
             partes.append(f"Hay {otros} informes más que todavía no están en la matriz.")
-        if not suyos:
+        if not suyos and not self.guardados:
             partes.append(f"No encontré los informes de esta matriz (revisé {revisados} archivos"
                           + (", pero ninguno coincide con sus filas" if revisados else "") + "). "
                           "Use «Buscar los informes de la matriz...» y elija la carpeta donde los tiene.")
@@ -455,6 +477,8 @@ class Ventana(vq.VentanaBase):
                           if dif else "Todo coincide con los informes ✓")
             if self.lista.currentRow() < 0:
                 self.lista.setCurrentRow(0)
+            self.actual = -1
+            self.mostrar_informe(self.lista.currentRow())    # pestaña 1: lo que está en la matriz, con colores
             self.ir_sugerencia(1)                      # directo a la primera cosa que mirar
         if partes:
             self.estado.setText(" ".join(partes))
@@ -505,27 +529,70 @@ class Ventana(vq.VentanaBase):
         if nucleo.CLAVES[ci] == "estado":
             ayuda = (ayuda + "\n\n" if ayuda else "") + "Doble clic para elegir de la lista:\n" + CRITERIOS
         it.setToolTip(ayuda)
-        if ci == 0:
+        if ci == 0 or self._vista_matriz is not None:
             it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
+        else:
+            it.setFlags(it.flags() | Qt.ItemFlag.ItemIsEditable)
         self._pintando = False
 
     def pintar_tabla(self):
         if self.actual < 0 or self.actual >= len(self.resultados):
             return
         r = self.resultados[self.actual]
+        self._vista_matriz = self._filas_matriz(self.actual)
+        filas = self._vista_matriz if self._vista_matriz is not None else r.filas
+        if self._vista_matriz is not None:
+            self.lbl_modo.setText(f"<b>Esto es lo que está en su matriz</b> (filas {r.ya_en_matriz[0]} a "
+                                  f"{r.ya_en_matriz[-1]}). <span style='background:#E4DFEC'>&nbsp;Lila&nbsp;</span>: "
+                                  "distinto del informe (clic para ver qué dice). Para cambiar algo use "
+                                  "«Sugerencias» en la pestaña 2.")
+        else:
+            self.lbl_modo.setText("Filas nuevas leídas del informe (todavía no están en la matriz)."
+                                  if r.filas else "")
         self._pintando = True
-        self.tabla.setRowCount(len(r.filas))
+        self.tabla.setRowCount(len(filas))
         self._pintando = False
-        for fi, fila in enumerate(r.filas):
+        for fi, fila in enumerate(filas):
             for ci, clave in enumerate(nucleo.CLAVES):
-                self._poner_item(fi, ci, fila[clave] if clave != "n" else nucleo.Celda(str(fi + 1)))
+                n = str(fila["_fila"] - 9) if "_fila" in fila else str(fi + 1)
+                self._poner_item(fi, ci, fila[clave] if clave != "n" else nucleo.Celda(n))
         self._rotular_lista()
+
+    def _filas_matriz(self, i: int) -> list | None:
+        """Si el informe ya está en la matriz: sus filas tal como están en el Excel, con los colores de la
+        revisión (lila = distinto del informe). Si no, None (se muestran las filas leídas del informe)."""
+        if i not in self.guardados or self.ruta_matriz is None or not self.resultados[i].ya_en_matriz:
+            return None
+        r = self.resultados[i]
+        try:
+            clave = (str(self.ruta_matriz), self.ruta_matriz.stat().st_mtime)
+            if getattr(self, "_cache_filas", (None,))[0] != clave:
+                self._cache_filas = (clave, dict(matriz.leer_filas(self.ruta_matriz)))
+            todas = self._cache_filas[1]
+        except Exception:  # noqa: BLE001
+            return None
+        de_fila = {x: fi for x, (ri, fi) in self.origen.items() if ri == i}
+        out = []
+        for x in r.ya_en_matriz:
+            vals = todas.get(x)
+            if vals is None:
+                continue
+            rev = self.revision.get(x, {})
+            fi = de_fila.get(x)
+            fila: dict = {"_fila": x}
+            for ci, k in enumerate(nucleo.CLAVES):
+                v = vals[ci] if ci else ""
+                fuente = r.filas[fi][k].fuente if fi is not None and fi < len(r.filas) and k in r.filas[fi] else ""
+                est, nota = rev.get(k, ("matriz", ""))
+                fila[k] = nucleo.Celda("" if v is None else v, est, nota, fuente)
+            out.append(fila)
+        return out or None
 
     # ------------------------------------------------------------- revisar y corregir
     def _celda(self, fi: int, ci: int) -> nucleo.Celda | None:
         if self.actual < 0 or fi < 0 or ci <= 0:
             return None
-        filas = self.resultados[self.actual].filas
+        filas = self._vista_matriz if self._vista_matriz is not None else self.resultados[self.actual].filas
         return filas[fi][nucleo.CLAVES[ci]] if fi < len(filas) else None
 
     def mostrar_celda(self, fi: int, ci: int):
@@ -543,7 +610,7 @@ class Ventana(vq.VentanaBase):
             self.combo_estado.setCurrentText(c.texto())
         else:
             self.editor.setPlainText(c.texto())
-        self.resaltar(c.fuente or (c.texto() if c.estado in ("ok", "revisar") else ""))
+        self.resaltar(c.fuente or (c.texto() if c.estado in ("ok", "revisar", "matriz", "difiere") else ""))
 
     def resaltar(self, fuente: str):
         self.vista.setExtraSelections([])
@@ -609,7 +676,7 @@ class Ventana(vq.VentanaBase):
         self.pintar_tabla()
 
     def celda_editada(self, it: QTableWidgetItem):
-        if self._pintando or self.actual < 0 or it.column() == 0:
+        if self._pintando or self.actual < 0 or it.column() == 0 or self._vista_matriz is not None:
             return
         c = self._celda(it.row(), it.column())
         if c is not None and it.text() != c.texto():
@@ -617,6 +684,9 @@ class Ventana(vq.VentanaBase):
             QTimer.singleShot(0, lambda: (self._cambiar(fi, ci, it.text()), self.mostrar_celda(fi, ci)))
 
     def aplicar_editor(self):
+        if self._vista_matriz is not None:
+            self.estado.setText("Esto es su matriz: para cambiar una celda use «Sugerencias» en la pestaña 2.")
+            return
         fi, ci = self.tabla.currentRow(), self.tabla.currentColumn()
         if self._celda(fi, ci) is None:
             return
@@ -626,6 +696,9 @@ class Ventana(vq.VentanaBase):
 
     def marcar_revisado(self):
         if self.actual < 0:
+            return
+        if self._vista_matriz is not None:
+            self.estado.setText("Esto es su matriz: para cambiar una celda use «Sugerencias» en la pestaña 2.")
             return
         r = self.resultados[self.actual]
         celdas = {(i.row(), i.column()) for i in self.tabla.selectedItems()}
@@ -732,23 +805,28 @@ class Ventana(vq.VentanaBase):
         n_nuevas = len(nuevas)
         donde = f" (filas {min(destino)} a {max(destino)})" if destino else ""
         self.lbl_toda.setText(
-            f"<b>Así quedará su matriz «{self.ruta_matriz.name}» al guardar.</b> No se crea otra matriz: las filas "
-            f"nuevas se agregan a la misma.<br>{'En blanco' if self.revision else 'En gris'}: {len(viejas)} filas que ya tenía. En color: {n_nuevas} "
-            f"filas nuevas{donde}, todavía sin guardar.<br><i>{matriz.resumen(estados)}</i>"
-            + self._texto_revision())
+            f"<b>Su matriz «{html.escape(self.ruta_matriz.name)}»</b> (no se crea otra): {len(viejas)} filas que ya "
+            f"tenía" + (f", {n_nuevas} nuevas{donde} sin guardar" if n_nuevas else "") + "."
+            f" <i>{matriz.resumen(estados)}</i>" + self._texto_revision())
+        self.detalle_toda.setPlainText("\n".join(self.resumen_comparacion))
+        self.btn_detalle.setVisible(bool(self.resumen_comparacion))
+        if not self.resumen_comparacion:
+            self.detalle_toda.setVisible(False)
 
     def _texto_revision(self) -> str:
         if not self.revision:
             return ""
         rojas, amarillas, filas = revision.contar(self.revision)
         lilas = revision.contar_difieren(self.revision)
-        return (f"<br><b>Revisión de lo que ya tenía:</b> {filas} filas con algo que mirar · "
-                f"<span style='background:#F8CBAD'>&nbsp;{rojas} rojas (falta o está mal)&nbsp;</span> "
-                f"<span style='background:#FFF2CC'>&nbsp;{amarillas} amarillas (conviene revisar)&nbsp;</span> "
-                f"<span style='background:#E4DFEC'>&nbsp;{lilas} lila (no coincide con su informe)&nbsp;</span>"
-                " — haga clic en una celda para ver qué cambiar."
-                + ("<br><b>Comparación con los informes:</b><br>" + "<br>".join(
-                    html.escape(x) for x in self.resumen_comparacion) if self.resumen_comparacion else ""))
+        return (f"<br>Revisión: <span style='background:#F8CBAD'>&nbsp;{rojas} rojas&nbsp;</span> "
+                f"<span style='background:#FFF2CC'>&nbsp;{amarillas} amarillas&nbsp;</span> "
+                f"<span style='background:#E4DFEC'>&nbsp;{lilas} lila (distinto del informe)&nbsp;</span>"
+                " — clic en una celda para ver qué cambiar.")
+
+    def _ver_detalle(self):
+        ver = not self.detalle_toda.isVisible()
+        self.detalle_toda.setVisible(ver)
+        self.btn_detalle.setText("Ocultar detalle ▴" if ver else "Ver detalle por informe ▾")
 
     def _nota_toda(self, r: int, c: int):
         it = self.tabla_toda.item(r, c) if r >= 0 and c >= 0 else None
@@ -851,6 +929,7 @@ class Ventana(vq.VentanaBase):
         actual = self._actual_toda()
         self.btn_usar.setEnabled(actual in self.sugerencias and actual in self._marcadas())
         self.btn_dejar.setEnabled(actual in self._marcadas())
+        self.btn_propio.setEnabled(actual is not None)
 
     def usar_sugerencia(self):
         actual = self._actual_toda()
@@ -865,6 +944,41 @@ class Ventana(vq.VentanaBase):
         self.sugerencias.pop(actual, None)
         self.revision = {x: v for x, v in self.revision.items() if v}
         self._repintar_y_seguir(f"Cambiado en su matriz (fila {r}). La versión anterior quedó en respaldos.")
+
+    def poner_propio(self):
+        actual = self._actual_toda()
+        texto = self.txt_propio.text().strip()
+        if actual is None or self.ruta_matriz is None:
+            return self.estado.setText("Primero haga clic en la celda de la matriz que quiere cambiar.")
+        if not texto:
+            return self.estado.setText("Escriba primero el valor en la casilla.")
+        r, k = actual
+        valor: object = texto
+        if k in nucleo.FECHAS:
+            valor = nucleo.fecha_larga(texto)
+            if valor is None:
+                return self.estado.setText("No entiendo la fecha: escríbala dd/mm/aaaa.")
+        elif k == "estado":
+            e, _ = nucleo.estado(texto)
+            if not e:
+                return self.estado.setText("Estado: escriba Cumplida, Parcial, Pendiente o No aplica.")
+            valor = e
+        cambios = {actual: valor}
+        if k in nucleo.GENERALES:          # memorando, fecha...: igual en todas las filas del mismo informe
+            o = self.origen.get(r)
+            if o is not None:
+                cambios.update({(x, k): valor for x, (ri, _fi) in self.origen.items() if ri == o[0]})
+        try:
+            matriz.cambiar_celdas(self.ruta_matriz, cambios)
+        except PermissionError as e:
+            return self.error(str(e))
+        for x, kk in cambios:
+            self.revision.get(x, {}).pop(kk, None)
+            self.sugerencias.pop((x, kk), None)
+        self.revision = {x: v for x, v in self.revision.items() if v}
+        self.txt_propio.clear()
+        filas_txt = ", ".join(str(x) for x, _ in sorted(cambios))
+        self._repintar_y_seguir(f"Escrito en su matriz (fila {filas_txt}). La versión anterior quedó en respaldos.")
 
     def dejar_sugerencia(self):
         actual = self._actual_toda()
@@ -882,6 +996,7 @@ class Ventana(vq.VentanaBase):
         if k >= 0:
             self.tabla_toda.setCurrentCell(k, c)
         self.estado.setText(texto)
+        self.pintar_tabla()
         self.ir_sugerencia(1)
 
     def guardar_revision(self):

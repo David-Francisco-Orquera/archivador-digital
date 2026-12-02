@@ -329,17 +329,13 @@ def _archivos_en(carpeta: Path, profundidad: int = 3, maximo: int = 400) -> list
 def buscar_informes(ruta_matriz: str | Path) -> tuple[list[Path], list[str], bool]:
     """Los informes con los que se trabajó esta matriz: (encontrados, nombres que no aparecen, anotados).
     Primero los anotados en la hoja oculta (si se movieron, se buscan por nombre en la carpeta de la
-    matriz y en Documentos). Si la matriz no tiene esa hoja (llenada antes o a mano), se devuelven los
+    matriz y sus subcarpetas). Si la matriz no tiene esa hoja (llenada antes o a mano), se devuelven los
     Word/PDF de la carpeta de la matriz para ver cuáles están en ella."""
     ruta_matriz = Path(ruta_matriz)
     anotados = informes_anotados(ruta_matriz)
-    carpetas = [ruta_matriz.parent]
-    try:
-        carpetas.append(rutas.carpeta_trabajo())
-    except Exception:  # noqa: BLE001
-        pass
+    carpetas = [ruta_matriz.parent]          # solo la carpeta del Excel y sus subcarpetas
     if not anotados:
-        return _archivos_en(ruta_matriz.parent, 2, 150), [], False
+        return _archivos_en(ruta_matriz.parent, 3, 300), [], False
     encontrados, faltan = [], []
     cerca: list[Path] | None = None
     for e in anotados:
