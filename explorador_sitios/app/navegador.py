@@ -130,6 +130,9 @@ JS = r"""
  ex.click = function(k){ var l = lista(); for (var i = 0; i < l.length; i++) if (l[i].k === k) {
      try { l[i].e.scrollIntoView({block: 'center'}); } catch (x) {} l[i].e.click(); return true; } return false; };
 
+ ex.menu = function(){ var c = document.querySelector('nav, aside, .layout-menu, .layout-sidebar, [role=navigation], .ui-panelmenu, .ui-menu, [class*=menu]');
+   return c ? c.outerHTML.replace(/\s+/g, ' ').slice(0, 9000) : '(no encontré ningún menú en la pantalla)'; };
+
  // ---- lo que hay en pantalla
  ex.estado = function(){
    var enl = [].slice.call(document.querySelectorAll('a[href], area[href], iframe[src], frame[src]')).map(function(a){
@@ -209,8 +212,19 @@ class ExploradorNavegador(nucleo.Explorador):
         self.descargas: list = []
         self.pendientes_extra: list[str] = []
         self.visitados: set[str] = set()
+        self.menu_volcado = False
+        self.bitacora: list[str] = []
         self.estados = 0
         self._capturas: list = []
+
+    def anotar(self, texto: str) -> None:
+        self.bitacora.append(f"{time.strftime('%H:%M:%S')} {texto}")
+
+    def guardar_bitacora(self) -> None:
+        try:
+            (self.carpeta / "navegador_diagnostico.txt").write_text("\n".join(self.bitacora[-1500:]), encoding="utf-8")
+        except OSError:
+            pass
 
     # ---------------------------------------------- esperas que no congelan la ventana
     def dormir(self, segundos: float) -> None:
@@ -406,11 +420,14 @@ class ExploradorNavegador(nucleo.Explorador):
         self.avisar(0, aj.max_paginas, "Abriendo el navegador...")
         bien, msg = self.entrar()
         if not bien:
+            self.anotar(f"NO ENTRÓ: {msg}")
+            self.guardar_bitacora()
             self.cerrar()
             self.idx.cerrar()
             return {"error": "No se pudo iniciar sesión: " + msg, "carpeta": self.carpeta}
         if msg:
             self.mensajes.append(msg)
+        self.anotar(f"ENTRADA: {msg}; dirección actual: {self.js('location.href')}; título: {self.js('document.title')}")
         self.con_sesion = bool(aj.login_url)
         self._cargar_robots()
         hechas = 0
@@ -439,6 +456,7 @@ class ExploradorNavegador(nucleo.Explorador):
                              "en menús y pestañas).")
         resumen = {"carpeta": self.carpeta, "hechas": hechas, "detenido": self.parar(), **self.idx.cuentas(),
                    "mensajes": self.mensajes}
+        self.guardar_bitacora()
         try:
             resumen.update(nucleo.exportar(self.carpeta, self.idx))
         finally:
@@ -543,13 +561,23 @@ class ExploradorNavegador(nucleo.Explorador):
         self.registrar_descargas(base)
         if len(camino) >= MAX_CAMINO or self.parar():
             return
-        for _ in range(3):                                   # abrir todas las flechitas de los menús
-            if not self.js("window.__ex.toggles()"):
+        for vuelta in range(3):                              # abrir todas las flechitas de los menús
+            abiertos = self.js("window.__ex.toggles()")
+            self.anotar(f"DESPLEGAR vuelta {vuelta + 1}: {abiertos} flechitas abiertas")
+            if not abiertos:
                 break
             self.dormir(0.4)
         self.quietud(5)
         self.capturar(base, camino, prof, base, texto_enlace)   # ya con los submenús a la vista (más enlaces)
         items = self.js_json("window.__ex.items()") or []
+        self.anotar(f"PANTALLA {base} camino={camino}: {len(items)} elementos "
+                    f"({sum(1 for i in items if i['js'])} con clic de JavaScript, "
+                    f"{sum(1 for i in items if not i['js'])} con dirección)")
+        if not camino and not self.menu_volcado:
+            self.menu_volcado = True
+            self.anotar("TEXTO VISIBLE: " + str(self.js("(document.body ? document.body.innerText : '').slice(0, 1200)")).replace("\n", " | "))
+            self.anotar("ELEMENTOS: " + "; ".join(f"[{'JS' if i['js'] else 'URL'}{'/nav' if i['nav'] else ''}] {i['k']}" for i in items[:80]))
+            self.anotar("MENU HTML: " + str(self.js("window.__ex.menu()")))
         for it in items:
             if self.parar() or clics[0] >= MAX_CLICS_PAGINA:
                 break
@@ -562,9 +590,13 @@ class ExploradorNavegador(nucleo.Explorador):
             clics[0] += 1
             self.avisar(self.estados, self.aj.max_paginas, "clic en: " + it["k"])
             self.pausa()
+            antes = web.normalizar(str(self.js("location.href") or ""))
             if not self.js(f"window.__ex.click({json.dumps(it['k'])})"):
+                self.anotar(f"CLIC no encontró: {it['k']}")
                 continue
             self.quietud()
+            despues = web.normalizar(str(self.js("location.href") or ""))
+            self.anotar(f"CLIC {it['k']}: dirección {'cambió a ' + despues if despues != antes else 'igual'}")
             if self.hay_clave() and self.con_sesion:                 # el sitio sacó la sesión con ese clic
                 if not (self.reentrar() and self.abrir_camino(base, camino)):
                     self.idx.agregar(f"{base}#menu={' / '.join(camino + [it['k']])}", prof + 1, base, it["k"])
