@@ -456,3 +456,73 @@ def test_tabla_que_sigue_en_otra_hoja_sin_la_primera_columna(tmp_path):
     assert r.filas[1]["obligacion"].valor == "Medir el ruido"
     assert r.filas[0]["objeto"].estado == "falta" and r.filas[0]["objeto"].valor == ""
     assert r.filas[0]["estado"].valor == "Parcial" and "Vigente" in r.filas[0]["observaciones"].valor
+
+
+def test_al_abrir_la_matriz_aparecen_sus_informes_y_lo_distinto_en_lila(tmp_path, monkeypatch):
+    import time
+    import openpyxl
+    from app import ejemplo, lector, matriz, nucleo, revision
+    carpeta = tmp_path / "trabajo de la compañera"
+    carpeta.mkdir()
+    inf = ejemplo.crear_docx(carpeta / "informe residuos.docx")
+    r = nucleo.extraer(lector.armar(inf))
+    m = matriz.crear(carpeta / "matriz.xlsx")
+    matriz.escribir(m, [r.filas], archivos=[inf])
+    assert matriz.informes_anotados(m)[0]["filas"] == [10, 11, 12]
+    # Alguien corrige a mano el estado de la fila 11 en Excel
+    wb = openpyxl.load_workbook(m)
+    wb["MATRIZ"].cell(11, nucleo.CLAVES.index("estado") + 1).value = "Cumplida"
+    assert wb["INFORMES_CARGADOS"].sheet_state == "hidden"
+    wb.save(m)
+    # El informe se movió de carpeta: se encuentra igual por su nombre
+    (carpeta / "informes").mkdir()
+    inf.rename(carpeta / "informes" / inf.name)
+    encontrados, faltan, anotados = matriz.buscar_informes(m)
+    assert anotados and not faltan and encontrados[0].name == inf.name
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from app import ventana
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(ventana.Ventana, "CARGAR_AL_ABRIR", True)
+    w = ventana.Ventana()
+    w.ver_llenado.setChecked(False)
+    w.usar_matriz(m)
+    fin = time.time() + 30
+    while (w.ocupado() or not w.resultados) and time.time() < fin:
+        app.processEvents()
+        time.sleep(0.02)
+    app.processEvents()
+    assert len(w.resultados) == 1 and 0 in w.guardados
+    assert "en la matriz, filas 10 a 12" in w.lista.item(0).text()
+    nivel, texto = w.revision[11]["estado"]
+    assert nivel == "difiere" and "pusieron: «Cumplida»" in texto and "(= Parcial)" in texto
+    assert revision.contar_difieren(w.revision) == 1
+    assert "lila" in w.estado.text()
+    assert w.pendientes() == []                  # no se vuelven a guardar
+    w.close()
+    app.processEvents()
+
+
+def test_corregido_a_mano_dice_lo_que_decia_el_informe(tmp_path, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    import openpyxl
+    from app import ejemplo, matriz, nucleo, ventana
+    app = QApplication.instance() or QApplication([])
+    w = ventana.Ventana()
+    m = matriz.crear(tmp_path / "m.xlsx")
+    w.usar_matriz(m)
+    w.ver_llenado.setChecked(False)
+    w._cargados(nucleo.procesar(None, [str(ejemplo.crear_docx(tmp_path / "a.docx"))]))
+    ci = nucleo.CLAVES.index("acciones")
+    w._cambiar(0, ci, "Se hicieron 2 campañas")
+    c = w.resultados[0].filas[0]["acciones"]
+    assert c.estado == "corregido" and "El informe decía: «Se hizo 1 campaña en mayo.»" in c.nota
+    monkeypatch.setattr(w, "pregunta", lambda texto, *a, **k: "Guardar igual" in texto)
+    w.guardar()
+    celda = openpyxl.load_workbook(m)["MATRIZ"].cell(10, ci + 1)
+    assert celda.fill.fgColor.rgb.endswith(matriz.LILA) and "decía" in celda.comment.text
+    w.guardados.clear()
+    w.close()
+    app.processEvents()

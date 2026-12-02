@@ -23,9 +23,10 @@ from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, lector, matriz, nucleo, revision
 
 rutas.NOMBRE = NOMBRE
 COLORES = {"ok": vq.VERDE, "revisar": vq.AMARILLO, "falta": vq.ROJO, "corregido": vq.AZUL,
-           "vacio": QColor("#FFFFFF")}
+           "difiere": QColor("#" + matriz.LILA), "vacio": QColor("#FFFFFF")}
 EXPLICA = {"ok": "Tal cual del informe", "revisar": "Revisar", "falta": "Falta: el informe no lo trae",
-           "corregido": "Corregido por usted", "vacio": "Vacío"}
+           "corregido": "Corregido por usted", "vacio": "Vacío",
+           "difiere": "Lo que pusieron en la matriz no coincide con el informe"}
 FILTRO = "Informes y anexos (*.docx *.pdf *.doc *.xlsx *.jpg *.jpeg *.png)"
 
 
@@ -85,6 +86,8 @@ class ListaEstado(QStyledItemDelegate):
 
 
 class Ventana(vq.VentanaBase):
+    CARGAR_AL_ABRIR = True          # al abrir una matriz, cargar solos sus informes (las pruebas lo apagan)
+
     def __init__(self):
         super().__init__(NOMBRE, VERSION, 1400, 860)
         self.ajustes = leer_ajustes()
@@ -133,7 +136,8 @@ class Ventana(vq.VentanaBase):
         leyenda = QLabel("<span style='background:#E2EFDA'>&nbsp;verde: tal cual del informe&nbsp;</span> "
                          "<span style='background:#FFF2CC'>&nbsp;amarillo: revisar&nbsp;</span> "
                          "<span style='background:#F8CBAD'>&nbsp;rojo: falta&nbsp;</span> "
-                         "<span style='background:#DDEBF7'>&nbsp;azul: corregido por usted&nbsp;</span>"
+                         "<span style='background:#DDEBF7'>&nbsp;azul: corregido por usted&nbsp;</span> "
+                         "<span style='background:#E4DFEC'>&nbsp;lila: en la matriz dice otra cosa que el informe&nbsp;</span>"
                          " &nbsp; Haga clic en una celda para ver de dónde salió; doble clic para corregirla.")
         self.cuerpo.addWidget(leyenda)
 
@@ -273,12 +277,21 @@ class Ventana(vq.VentanaBase):
         if ruta:
             self.usar_matriz(Path(ruta))
 
-    def usar_matriz(self, ruta: Path):
+    def usar_matriz(self, ruta: Path, cargar_informes: bool = True):
         try:
             i = matriz.info(ruta)
         except Exception as e:  # noqa: BLE001
             return self.error(f"No se pudo abrir la matriz:\n{e}")
+        otra = self.ruta_matriz != ruta
         self.ruta_matriz = ruta
+        if cargar_informes and otra and self.CARGAR_AL_ABRIR:
+            # Los informes de la matriz anterior (ya guardados) se sacan; los nuevos sin guardar se quedan
+            for k in sorted(self.guardados, reverse=True):
+                self._sacar(k)
+            if i.usadas:
+                self.estado.setText("Buscando los informes con los que se trabajó esta matriz...")
+                self.en_segundo_plano(revision.cargar_de_matriz, ruta, self.tecnico.text().strip(),
+                                      al_terminar=self._informes_de_la_matriz)
         self.revision = {}
         if hasattr(self, "btn_copia_rev"):
             self.btn_copia_rev.setEnabled(False)
@@ -349,7 +362,9 @@ class Ventana(vq.VentanaBase):
             it = self.lista.item(i)
             c = r.contar()
             if i in self.guardados:
-                txt, color = f"✓ guardado — {r.nombre}", vq.GRIS
+                donde = (f"en la matriz, filas {r.ya_en_matriz[0]} a {r.ya_en_matriz[-1]}" if r.ya_en_matriz
+                         else "guardado")
+                txt, color = f"✓ {donde} — {r.nombre}", vq.GRIS
             elif r.repetido_de:
                 txt, color = f"↺ {r.nombre}: repetido, ya está cargado como «{r.repetido_de}» (no se agrega)", vq.GRIS
             elif r.ya_en_matriz:
@@ -366,16 +381,48 @@ class Ventana(vq.VentanaBase):
             it.setText(txt)
             it.setBackground(QBrush(color))
 
-    def quitar_informe(self):
-        i = self.lista.currentRow()
-        if i < 0:
-            return
+    def _sacar(self, i: int):
         self.timer.stop()
         self.resultados.pop(i)
         self.guardados = {g - (g > i) for g in self.guardados if g != i}
         self.lista.takeItem(i)
         self.actual = -1
+
+    def quitar_informe(self):
+        i = self.lista.currentRow()
+        if i < 0:
+            return
+        self._sacar(i)
         self.mostrar_informe(self.lista.currentRow())
+
+    def _informes_de_la_matriz(self, datos):
+        """Al abrir la matriz: aparecen solos los informes con los que se trabajó y se compara cada fila."""
+        suyos, faltan, otros = datos
+        ya = {str(r.informe.ruta) for r in self.resultados}
+        for r in suyos:
+            if str(r.informe.ruta) in ya:
+                continue
+            self.resultados.append(r)
+            self.guardados.add(len(self.resultados) - 1)
+            self.lista.addItem(QListWidgetItem())
+        self._rotular_lista()
+        partes = []
+        if suyos:
+            partes.append(f"Abrí su matriz con sus {len(suyos)} informes (a la izquierda).")
+        if faltan:
+            partes.append(f"No encuentro {len(faltan)}: {', '.join(faltan[:3])}{'…' if len(faltan) > 3 else ''} "
+                          "(¿se movieron? agréguelos con «Agregar informes»).")
+        if otros:
+            partes.append(f"En la carpeta hay {otros} informes más que todavía no están en la matriz.")
+        if suyos:
+            self.revisar_matriz(silencioso=True)
+            dif = revision.contar_difieren(self.revision)
+            partes.append(f"{dif} celdas en lila: lo que pusieron no coincide con el informe (clic para ver qué dice)."
+                          if dif else "Todo coincide con los informes ✓")
+            if self.lista.currentRow() < 0:
+                self.lista.setCurrentRow(0)
+        if partes:
+            self.estado.setText(" ".join(partes))
 
     def mostrar_informe(self, i: int, animar: bool = False):
         if i == self.actual and not animar:
@@ -516,7 +563,14 @@ class Ventana(vq.VentanaBase):
         destino = range(len(r.filas)) if clave in nucleo.GENERALES else [fi]
         for k in destino:
             vieja = r.filas[k][clave]
-            r.filas[k][clave] = nucleo.Celda(valor, estado_, nota, vieja.fuente)
+            nota_k = nota
+            if estado_ == "corregido":
+                antes = vieja.nota if "decía" in vieja.nota else (
+                    f"Corregido por usted. El informe decía: «{vieja.texto()[:250]}»"
+                    if vieja.texto() and vieja.estado != "corregido" else "")
+                nota_k = antes if antes and vieja.texto() != (valor if isinstance(valor, str) else
+                                                               nucleo.Celda(valor).texto()) else ""
+            r.filas[k][clave] = nucleo.Celda(valor, estado_, nota_k, vieja.fuente)
         self.pintar_tabla()
 
     def celda_editada(self, it: QTableWidgetItem):
@@ -652,9 +706,11 @@ class Ventana(vq.VentanaBase):
         if not self.revision:
             return ""
         rojas, amarillas, filas = revision.contar(self.revision)
+        lilas = revision.contar_difieren(self.revision)
         return (f"<br><b>Revisión de lo que ya tenía:</b> {filas} filas con algo que mirar · "
                 f"<span style='background:#F8CBAD'>&nbsp;{rojas} rojas (falta o está mal)&nbsp;</span> "
-                f"<span style='background:#FFF2CC'>&nbsp;{amarillas} amarillas (conviene revisar)&nbsp;</span>"
+                f"<span style='background:#FFF2CC'>&nbsp;{amarillas} amarillas (conviene revisar)&nbsp;</span> "
+                f"<span style='background:#E4DFEC'>&nbsp;{lilas} lila (no coincide con su informe)&nbsp;</span>"
                 " — haga clic en una celda para ver qué cambiar."
                 + ("<br><b>Comparación con los informes:</b><br>" + "<br>".join(
                     html.escape(x) for x in self.resumen_comparacion) if self.resumen_comparacion else ""))
@@ -695,7 +751,7 @@ class Ventana(vq.VentanaBase):
             fuente = celda.fuente or celda.texto()
         self.resaltar(fuente or texto_celda)
 
-    def revisar_matriz(self):
+    def revisar_matriz(self, silencioso: bool = False):
         if self.ruta_matriz is None:
             return self.aviso("Primero abra la matriz que quiere revisar (arriba, «Abrir matriz...»).")
         try:
@@ -711,6 +767,8 @@ class Ventana(vq.VentanaBase):
         self.btn_copia_rev.setEnabled(bool(self.revision))
         self.pestanas.setCurrentIndex(1)
         self.pintar_toda()
+        if silencioso:
+            return
         if not self.resultados:
             self.estado.setText("Consejo: si agrega los informes en los que se basó la matriz, también se compara "
                                 "cada fila con su informe.")
@@ -759,12 +817,17 @@ class Ventana(vq.VentanaBase):
             return
         try:
             escritas, copia = matriz.escribir(self.ruta_matriz, [self.resultados[i].filas for i in a_guardar],
-                                              reemplazar)
+                                              reemplazar, archivos=[self.resultados[i].informe.ruta for i in a_guardar])
         except PermissionError as e:
             return self.error(str(e))
         self.guardados.update(a_guardar)
         if self.pestanas.currentIndex() == 1:
             self.pintar_toda()
+        k = 0
+        for i in a_guardar:
+            n = len(self.resultados[i].filas)
+            self.resultados[i].ya_en_matriz = escritas[k:k + n]
+            k += n
         self.usar_matriz(self.ruta_matriz)
         self._rotular_lista()
         if self.pregunta(f"Listo: {len(escritas)} filas guardadas (filas {min(escritas)} a {max(escritas)}).\n"

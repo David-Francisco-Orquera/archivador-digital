@@ -10,6 +10,7 @@ from pathlib import Path
 
 import openpyxl
 from openpyxl.comments import Comment
+from openpyxl.styles import PatternFill
 
 from . import matriz
 from .lector import sin_tildes
@@ -152,6 +153,26 @@ def revisar(filas: list[tuple[int, list]], hoy: dt.date | None = None) -> Hallaz
     return {r: dict(v) for r, v in h.items()}
 
 
+def contar_difieren(h: Hallazgos) -> int:
+    """Celdas donde lo que pusieron en la matriz no coincide con su informe (lila)."""
+    return sum(1 for f in h.values() for n, _ in f.values() if n == "difiere")
+
+
+def cargar_de_matriz(t, ruta_matriz, tecnico: str = ""):
+    """Corre en segundo plano al abrir una matriz: vuelve a leer los informes con los que se trabajó.
+    Devuelve (resultados que están en la matriz, archivos anotados que ya no se encuentran,
+    cuántos Word/PDF de la carpeta no están en la matriz)."""
+    from . import nucleo
+    encontrados, faltan, anotados = matriz.buscar_informes(ruta_matriz)
+    res = nucleo.procesar(t, [str(p) for p in encontrados], tecnico)
+    filas = matriz.leer_filas(ruta_matriz)
+    for r in res:
+        r.ya_en_matriz = ya_estan(filas, r) if r.filas else []
+    suyos = [r for r in res if r.ya_en_matriz]
+    otros = sum(1 for r in res if r.filas and not r.ya_en_matriz)
+    return suyos, faltan, otros
+
+
 def contar(h: Hallazgos) -> tuple[int, int, int]:
     """(celdas rojas, celdas amarillas, filas con algo)."""
     rojas = sum(1 for f in h.values() for n, _ in f.values() if n == "falta")
@@ -169,7 +190,8 @@ def guardar_copia(ruta: str | Path, h: Hallazgos, destino: str | Path | None = N
         for r, celdas in h.items():
             for clave, (nivel, texto) in celdas.items():
                 c = ws.cell(r, CLAVES.index(clave) + 1)
-                c.fill = copy(matriz.ROJO if nivel == "falta" else matriz.AMARILLO)
+                c.fill = copy(matriz.ROJO if nivel == "falta" else
+                              PatternFill("solid", fgColor=matriz.LILA) if nivel == "difiere" else matriz.AMARILLO)
                 c.comment = Comment(texto, "Revisión", width=320, height=120)
         wb.save(str(destino))
     finally:
@@ -278,8 +300,11 @@ def comparar(filas: list[tuple[int, list]], resultados, origen: dict | None = No
                     dice = inf_v.texto() if k != "estado" else f"{inf_v.fuente or inf_v.texto()} (= {inf_v.texto()})"
                     if k in _LISTAS and inf_v.nota:
                         dice += f"» ({inf_v.nota.splitlines()[0]}) «"
-                    nivel = "falta" if not _txt(mat_v) else "revisar"
-                    h[r][k] = (nivel, f"El informe «{res.nombre}» dice: «{dice[:300]}»")
+                    if not _txt(mat_v):
+                        h[r][k] = ("falta", f"Está vacío, pero el informe «{res.nombre}» dice: «{dice[:300]}»")
+                    else:
+                        h[r][k] = ("difiere", f"En la matriz pusieron: «{_txt(mat_v)[:200]}»\n"
+                                              f"Pero el informe «{res.nombre}» dice: «{dice[:300]}»")
         for r, d in suyas:
             if r not in usadas and _txt(d["articulo"]):
                 h[r]["articulo"] = ("revisar", f"Este artículo no aparece en el informe «{res.nombre}».")

@@ -15,3 +15,13 @@ def _sin_cuadros(monkeypatch):
         monkeypatch.setattr(QMessageBox, nombre, staticmethod(falla))
     for nombre in ("getOpenFileName", "getOpenFileNames", "getSaveFileName"):
         monkeypatch.setattr(QFileDialog, nombre, staticmethod(falla))
+
+
+@pytest.fixture(autouse=True)
+def _sin_carga_automatica(monkeypatch):
+    """Las pruebas cargan los informes a mano; la que prueba la carga automática la vuelve a encender."""
+    try:
+        from app import ventana
+    except Exception:  # noqa: BLE001
+        return
+    monkeypatch.setattr(ventana.Ventana, "CARGAR_AL_ABRIR", False)

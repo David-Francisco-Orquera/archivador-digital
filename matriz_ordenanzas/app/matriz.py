@@ -23,6 +23,7 @@ NOMBRE_PLANTILLA = "MATRIZ_MONITOREO_CUMPLIMIENTO_ORDENANZAS.xlsx"
 PRIMERA = 10            # primera fila de datos (la 9 es el ejemplo gris)
 AMARILLO = PatternFill("solid", fgColor="FFF2CC")
 ROJO = PatternFill("solid", fgColor="F8CBAD")
+LILA = "E4DFEC"          # corregido / no coincide con el informe
 
 
 def plantilla() -> Path:
@@ -156,9 +157,10 @@ def carpeta_respaldos() -> Path:
 
 
 def escribir(ruta: str | Path, informes: list[list[dict[str, Celda]]], reemplazar: list[int] | None = None,
-             respaldo: bool = True) -> tuple[list[int], Path | None]:
+             respaldo: bool = True, archivos: list[str | Path] | None = None) -> tuple[list[int], Path | None]:
     """Escribe las filas en los primeros espacios libres. `reemplazar` = filas viejas del mismo informe
-    que se borran antes. Devuelve (filas escritas, respaldo)."""
+    que se borran antes. `archivos` = de qué archivo salió cada informe (se anota en una hoja oculta para
+    volver a cargarlos solos al abrir la matriz). Devuelve (filas escritas, respaldo)."""
     ruta = Path(ruta)
     copia = None
     if respaldo:
@@ -183,6 +185,7 @@ def escribir(ruta: str | Path, informes: list[list[dict[str, Celda]]], reemplaza
         nuevo = _agrandar(ws, fin, faltan)
         libres += list(range(fin + 1, nuevo + 1))
     escritas = []
+    corregida = PatternFill("solid", fgColor=LILA)
     for fila, r in zip(filas, libres):
         for i, clave in enumerate(CLAVES):
             if clave == "n":
@@ -200,9 +203,14 @@ def escribir(ruta: str | Path, informes: list[list[dict[str, Celda]]], reemplaza
                 c.fill = copy(AMARILLO if celda.estado == "revisar" else ROJO)
                 if celda.nota:
                     c.comment = Comment(celda.nota, "Matriz de ordenanzas", width=300, height=110)
+            elif celda.estado == "corregido" and "decía" in celda.nota:
+                c.fill = copy(corregida)              # corregido a mano: distinto de lo que dice el informe
+                c.comment = Comment(celda.nota, "Matriz de ordenanzas", width=300, height=110)
             elif i + 1 in estilo_limpio:
                 c.fill = copy(estilo_limpio[i + 1])
         escritas.append(r)
+    if archivos:
+        _anotar(wb, reemplazar or [], informes, archivos, escritas)
     try:
         wb.save(str(ruta))
     except PermissionError as e:
@@ -210,6 +218,105 @@ def escribir(ruta: str | Path, informes: list[list[dict[str, Celda]]], reemplaza
     finally:
         wb.close()
     return escritas, copia
+
+
+# ------------------------------------------------------------------ qué informes tiene la matriz (hoja oculta)
+HOJA_INFORMES = "INFORMES_CARGADOS"
+EXTENSIONES = (".docx", ".pdf", ".doc")
+
+
+def _anotar(wb, reemplazadas: list[int], informes, archivos, escritas: list[int]) -> None:
+    if HOJA_INFORMES in wb.sheetnames:
+        ws = wb[HOJA_INFORMES]
+    else:
+        ws = wb.create_sheet(HOJA_INFORMES)
+        ws.sheet_state = "hidden"
+        ws.append(["Archivo", "Ruta", "Filas", "Guardado"])
+    viejas = [[c.value for c in fila] for fila in ws.iter_rows(min_row=2, max_col=4)]
+    nombres = {Path(str(a)).name for a in archivos}
+    quitar = set(reemplazadas)
+    quedan = []
+    for v in viejas:
+        if not v or not v[0] or v[0] in nombres:
+            continue
+        filas_v = [int(x) for x in str(v[2] or "").split(",") if x.strip().isdigit()]
+        if filas_v and set(filas_v) <= quitar:
+            continue
+        quedan.append(v)
+    k = 0
+    for inf, arch in zip(informes, archivos):
+        mias = escritas[k:k + len(inf)]
+        k += len(inf)
+        quedan.append([Path(str(arch)).name, str(arch), ",".join(map(str, mias)),
+                       dt.datetime.now().strftime("%d/%m/%Y %H:%M")])
+    ws.delete_rows(2, ws.max_row)
+    for v in quedan:
+        ws.append(v)
+
+
+def informes_anotados(ruta: str | Path) -> list[dict]:
+    """Los informes que se guardaron en esta matriz con el programa (archivo, ruta, filas)."""
+    wb = openpyxl.load_workbook(str(ruta))
+    try:
+        if HOJA_INFORMES not in wb.sheetnames:
+            return []
+        out = []
+        for v in wb[HOJA_INFORMES].iter_rows(min_row=2, max_col=4, values_only=True):
+            if v and v[0]:
+                out.append({"archivo": str(v[0]), "ruta": str(v[1] or ""),
+                            "filas": [int(x) for x in str(v[2] or "").split(",") if x.strip().isdigit()]})
+        return out
+    finally:
+        wb.close()
+
+
+def _archivos_en(carpeta: Path, profundidad: int = 3, maximo: int = 400) -> list[Path]:
+    out: list[Path] = []
+    pendientes = [(carpeta, 0)]
+    while pendientes and len(out) < maximo:
+        d, n = pendientes.pop(0)
+        try:
+            hijos = sorted(d.iterdir())
+        except OSError:
+            continue
+        for h in hijos:
+            if h.name.startswith(("~$", ".")):
+                continue
+            if h.is_dir():
+                if n < profundidad and h.name.lower() != "respaldos":
+                    pendientes.append((h, n + 1))
+            elif h.suffix.lower() in EXTENSIONES:
+                out.append(h)
+    return out
+
+
+def buscar_informes(ruta_matriz: str | Path) -> tuple[list[Path], list[str], bool]:
+    """Los informes con los que se trabajó esta matriz: (encontrados, nombres que no aparecen, anotados).
+    Primero los anotados en la hoja oculta (si se movieron, se buscan por nombre en la carpeta de la
+    matriz y en Documentos). Si la matriz no tiene esa hoja (llenada antes o a mano), se devuelven los
+    Word/PDF de la carpeta de la matriz para ver cuáles están en ella."""
+    ruta_matriz = Path(ruta_matriz)
+    anotados = informes_anotados(ruta_matriz)
+    carpetas = [ruta_matriz.parent]
+    try:
+        carpetas.append(rutas.carpeta_trabajo())
+    except Exception:  # noqa: BLE001
+        pass
+    if not anotados:
+        return _archivos_en(ruta_matriz.parent, 2, 150), [], False
+    encontrados, faltan = [], []
+    cerca: list[Path] | None = None
+    for e in anotados:
+        p = Path(e["ruta"])
+        if not p.is_file():
+            if cerca is None:
+                cerca = [x for c in carpetas for x in _archivos_en(c)]
+            p = next((x for x in cerca if x.name == e["archivo"]), None)
+        if p is None:
+            faltan.append(e["archivo"])
+        elif p not in encontrados:
+            encontrados.append(p)
+    return encontrados, faltan, True
 
 
 def letra(i: int) -> str:
