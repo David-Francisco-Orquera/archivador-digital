@@ -98,6 +98,41 @@ function Esperar-Libre([string]$ruta) {
     Reintentar { $f = [IO.File]::Open($ruta, "Open", "ReadWrite", "None"); $f.Close() } 45 2
 }
 
+# Bajar sin congelar la ventanita: la descarga va por detrás y se muestra cuántos MB van.
+# (Antes Windows ponía "No responde" mientras bajaban los ~100 MB, aunque la descarga seguía.)
+function Bajar-Con-Avance([string]$link, [string]$destino, [long]$total) {
+    $wc = New-Object System.Net.WebClient
+    $wc.Headers.Add("User-Agent", "actualizador")
+    try {
+        $wc.DownloadFileAsync([Uri]$link, $destino)
+        while ($wc.IsBusy) {
+            Start-Sleep -Milliseconds 250
+            $mb = 0
+            try { if (Test-Path $destino) { $mb = [math]::Round((New-Object IO.FileInfo $destino).Length / 1MB) } } catch {}
+            $cuanto = if ($total -gt 0) { "$mb de $([math]::Round($total / 1MB)) MB" } else { "$mb MB" }
+            $etiqueta.Text = "Bajando la versión nueva...`n$cuanto (puede tardar unos minutos)"
+            [System.Windows.Forms.Application]::DoEvents()
+        }
+        Start-Sleep -Milliseconds 300
+    } finally { $wc.Dispose() }
+    if (-not (Test-Path $destino)) { throw "La descarga no llegó." }
+    $largo = (New-Object IO.FileInfo $destino).Length
+    if ($largo -eq 0 -or ($total -gt 0 -and $largo -ne $total)) { throw "La descarga se cortó ($largo de $total bytes)." }
+}
+
+# Trabajo largo (descomprimir) por detrás, para que la ventanita siga respondiendo
+function Por-Detras([scriptblock]$trabajo, [object[]]$argumentos) {
+    $ps = [powershell]::Create()
+    [void]$ps.AddScript($trabajo)
+    foreach ($a in $argumentos) { [void]$ps.AddArgument($a) }
+    $h = $ps.BeginInvoke()
+    try {
+        while (-not $h.IsCompleted) { Start-Sleep -Milliseconds 200; [System.Windows.Forms.Application]::DoEvents() }
+        $ps.EndInvoke($h) | Out-Null
+        if ($ps.HadErrors -and $ps.Streams.Error.Count) { throw $ps.Streams.Error[0].Exception }
+    } finally { $ps.Dispose() }
+}
+
 # Descarga: del repositorio PRIVADO de descargas con la llave de solo lectura (cfg.repo, cfg.etiqueta,
 # cfg.archivo, cfg.token), o de un link directo (cfg.zip). La llave nunca se escribe en el log.
 function Bajar-Zip([string]$destino) {
@@ -116,9 +151,9 @@ function Bajar-Zip([string]$destino) {
         $link = $resp.Headers["Location"]
         $resp.Close()
         if (-not $link) { throw "GitHub no dio el link de descarga." }
-        (New-Object System.Net.WebClient).DownloadFile($link, $destino)
+        Bajar-Con-Avance $link $destino ([long]$asset.size)
     } elseif ($cfg.zip) {
-        (New-Object System.Net.WebClient).DownloadFile($cfg.zip, $destino)
+        Bajar-Con-Avance $cfg.zip $destino 0
     } else { throw "actualizacion.json no dice de dónde bajar." }
 }
 
@@ -137,13 +172,16 @@ try {
 
     Paso "Bajando la versión nueva...`n(puede tardar unos minutos)"
     $zip = Join-Path $tmp "nuevo.zip"
-    Reintentar { Bajar-Zip $zip } 3 5
+    Reintentar { if (Test-Path $zip) { Remove-Item $zip -Force }; Bajar-Zip $zip } 3 5
 
     Paso "Descomprimiendo..."
     $nuevo = Join-Path $tmp "nuevo"
     # .NET directo: Expand-Archive falla en algunos Windows ("Cannot find an overload for ExtractToDirectory")
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $nuevo)
+    Por-Detras {
+        param($z, $d)
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [System.IO.Compression.ZipFile]::ExtractToDirectory($z, $d)
+    } @($zip, $nuevo)
     $exeNuevo = Get-ChildItem -Path $nuevo -Recurse -Filter $exe | Select-Object -First 1
     if (-not $exeNuevo) { throw "El zip bajado no trae $exe (¿link equivocado?)." }
     $origen = $exeNuevo.DirectoryName
