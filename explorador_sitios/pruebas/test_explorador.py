@@ -202,3 +202,57 @@ def test_sesion_que_no_vuelve_no_detiene_todo(sitio, monkeypatch):
     assert filas["/sistema/tramite2"]["estado"] == "error"
     assert filas["/sistema/tramite?id=7"]["estado"] in ("bien", "error")
     assert r["pendiente"] == 0
+
+
+def test_revisar_lo_guardado(tmp_path, monkeypatch):
+    """El auditor encuentra lo malo sin volver a recorrer el sitio y deja SOLO eso para repetir."""
+    import json
+    from app import auditoria, nucleo
+    c = tmp_path / "sitio"
+    (c / "paginas").mkdir(parents=True)
+    (c / "ajustes.json").write_text(json.dumps({"inicio": "https://s.example/adm/inicio", "navegador": True}))
+    menu = ('<ul class="layout-menu"><li><a href="/adm/inicio">Inicio</a></li><li><a href="/adm/reportes">Reportes</a>'
+            '</li><li><a href="/adm/cerrarSesion">Cerrar sesión</a></li></ul>')
+    bueno = "Bandeja de tareas con trámites ficticios de prueba " * 5
+    paginas = {
+        "https://s.example/adm/inicio": (menu + f"<p>{bueno}</p>", bueno),
+        "https://s.example/adm/copia": (f"<p>{bueno}</p>", bueno),
+        "https://s.example/adm/inicio#menu=Datos": ('<form><input type="password"></form>Iniciar sesión',
+                                                     "Iniciar sesión Usuario Contraseña"),
+        "https://s.example/adm/vacia": ("<p>hola</p>", "hola"),
+    }
+    idx = nucleo.Indice(c)
+    for i, (u, (html, texto)) in enumerate(paginas.items()):
+        (c / "paginas" / f"p{i}.html").write_text(html, encoding="utf-8")
+        idx.agregar(u, 0)
+        idx.guardar_texto(u, f"Pantalla {i}", texto)
+        idx.marcar(u, "bien", titulo=f"Pantalla {i}", archivo=f"paginas/p{i}.html", clase="pagina")
+    idx.guardar_campos("https://s.example/adm/inicio", "Pantalla 0", {"campos": [{"n": "Buscar", "tipo": "text"}]})
+    idx.agregar("https://s.example/adm/falla", 1)
+    idx.marcar("https://s.example/adm/falla", "error", nota="El sitio pidió iniciar sesión otra vez")
+    idx.confirmar()
+    idx.cerrar()
+
+    r = auditoria.revisar(c)
+    motivos = {}
+    for h in r["hallazgos"]:
+        motivos[h["url"]] = motivos.get(h["url"], "") + " | " + h["motivo"]
+    assert "ENTRADA" in motivos["https://s.example/adm/inicio#menu=Datos"]
+    assert "Casi vacía" in motivos["https://s.example/adm/vacia"]
+    assert "Mismo contenido" in motivos["https://s.example/adm/copia"]
+    assert [x["url"] for x in r["faltan_menu"]] == ["https://s.example/adm/reportes"]   # (nunca Cerrar sesión)
+    assert r["resumen"]["semaforo"] in ("amarillo", "rojo")
+    xlsx = auditoria.guardar_informe(c, r)
+    assert xlsx.exists() and (c / "REVISION_LO_GUARDADO.md").exists()
+
+    n = auditoria.preparar_repeticion(c, r)
+    idx = nucleo.Indice(c)
+    estados = {f["url"]: f["estado"] for f in idx.filas()}
+    idx.cerrar()
+    assert estados["https://s.example/adm/inicio"] == "pendiente"        # su pantalla de menú mala se repite
+    assert "https://s.example/adm/inicio#menu=Datos" not in estados
+    assert estados["https://s.example/adm/vacia"] == "pendiente"
+    assert estados["https://s.example/adm/falla"] == "pendiente"
+    assert estados["https://s.example/adm/reportes"] == "pendiente"
+    assert estados["https://s.example/adm/copia"] == "bien"              # lo bueno/repetido no se toca
+    assert n >= 4

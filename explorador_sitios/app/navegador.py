@@ -871,7 +871,7 @@ class ExploradorNavegador(nucleo.Explorador):
     def guardar_campos(self, clave: str, titulo: str) -> None:
         """Anota los cuadros para llenar, botones y tablas de la pantalla (no toca nada)."""
         c = self.js_json("window.__ex ? window.__ex.campos() : null")
-        if not c or not (c.get("campos") or c.get("botones") or c.get("tablas")):
+        if not isinstance(c, dict):                # (se guarda aunque esté vacío: así se sabe que se revisó)
             return
         try:
             self.idx.guardar_campos(clave, titulo, c)

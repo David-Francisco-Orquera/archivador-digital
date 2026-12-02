@@ -624,7 +624,7 @@ def texto_para_claude(filas: list[dict], aj: dict, carpeta: Path, campos: list[d
     if campos:
         L += ["## Pantallas con cuadros para llenar, botones y tablas", "",
               "Lo que se puede llenar, buscar o descargar en cada pantalla (el programa no llenó ni guardó nada).", ""]
-        for c in campos[:300]:
+        for c in [c for c in campos if resumen_campos(c)][:300]:
             L.append(f"### {c['titulo'][:120]}")
             L.append(f"Dirección: {c['url']}")
             L.append(resumen_campos(c))

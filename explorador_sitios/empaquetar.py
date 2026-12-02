@@ -29,6 +29,10 @@ USO
    - MAPA_DEL_SITIO.xlsx (todo lo encontrado; en amarillo lo que no se pudo bajar)
    - PARA_CLAUDE_mapa.md (resumen corto del sitio para pasarle a Claude)
 5. Pestaña 2: busque palabras en todo lo guardado (sin importar tildes).
+6. Pestaña 2, botón "Revisar lo guardado": revisa lo ya bajado SIN volver a recorrer el sitio
+   (pantallas de entrada guardadas por error, vacías, repetidas, sin lista de campos, lo que falta del
+   menú). Deja REVISION_LO_GUARDADO.xlsx y, si quiere, deja en la lista SOLO lo malo para
+   "Continuar donde quedó".
 
 MODO NAVEGADOR (para sitios con menús de JavaScript, como SmartGob)
 - Marque "Modo navegador". El programa abre el sitio con un navegador interno (sin mostrarlo), despliega

@@ -393,6 +393,9 @@ class Ventana(vq.VentanaBase):
         self.boton("Abrir en internet", lambda: self.abrir_resultado(True), fila)
         self.boton("Copiar resultados (para pegar a Claude)", self.copiar_resultados, fila)
         fila.addStretch(1)
+        self.boton("Revisar lo guardado", self.revisar_guardado, fila,
+                   "Revisa lo ya bajado SIN volver a recorrer el sitio: qué está bien, qué conviene repetir y "
+                   "qué falta. Puede dejar en la lista solo lo malo.")
         v.addLayout(fila)
         self.resultados: list[dict] = []
         return w
@@ -426,6 +429,40 @@ class Ventana(vq.VentanaBase):
         self.tabla.resizeRowsToContents()
         self.res_info.setText(f"{len(self.resultados)} resultados" + (" (se muestran los 300 mejores)"
                                                                       if len(self.resultados) >= 300 else ""))
+
+    def revisar_guardado(self):
+        """Auditor: revisa lo guardado del sitio elegido y ofrece repetir SOLO lo malo."""
+        from PySide6.QtWidgets import QMessageBox
+        from . import auditoria
+        sitio = self.sitios.currentText()
+        if not sitio:
+            return self.aviso("Primero explore un sitio en la pestaña 1.")
+        if getattr(self, "control", None) is not None or self.ocupado():
+            return self.aviso("Espere a que termine la exploración.")
+        carpeta = rutas.carpeta_trabajo() / sitio
+        r = auditoria.revisar(carpeta)
+        xlsx = auditoria.guardar_informe(carpeta, r)
+        s = r["resumen"]
+        caja = QMessageBox(self)
+        caja.setWindowTitle(f"Revisión de lo guardado: {sitio}")
+        caja.setText(auditoria.texto_resumen(r) + f"\n\nDetalle en {xlsx.name} (carpeta del sitio).")
+        b_inf = caja.addButton("Abrir el informe", QMessageBox.ButtonRole.ActionRole)
+        n = s["para_repetir"] + s["faltan_menu"]
+        b_rep = caja.addButton(f"Dejar {n} para repetir", QMessageBox.ButtonRole.AcceptRole) if n else None
+        caja.addButton("Cerrar", QMessageBox.ButtonRole.RejectRole)
+        caja.exec()
+        boton = caja.clickedButton()
+        caja.deleteLater()
+        if boton is b_inf:
+            self.abrir(xlsx)
+        elif b_rep is not None and boton is b_rep:
+            hechas = auditoria.preparar_repeticion(carpeta, r)
+            aj = nucleo.leer_ajustes(carpeta)
+            if aj.get("inicio"):
+                self.direccion.setText(aj["inicio"])
+                self.cargar_ajustes_sitio()
+            self.aviso(f"Listo: {hechas} pantallas quedaron en la lista (lo bueno no se tocó).\n\n"
+                       "Vaya a la pestaña 1 y pulse «Continuar donde quedó».")
 
     def _seleccion(self) -> dict | None:
         i = self.tabla.currentRow()
