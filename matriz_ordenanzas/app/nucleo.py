@@ -157,6 +157,12 @@ def periodo(t: str) -> tuple[dt.date | None, dt.date | None, bool]:
     return dt.date(a0, 1, 1), dt.date(a1, 12, 31), False
 
 
+_NO_APLICA = re.compile(r"NO\s+APLICA|INAPLICABLE|\bN/?A\b|NO\s+TIENE\s+(LA\s+|ESA\s+)?COMPETENCIA|SIN\s+COMPETENCIA"
+                        r"|NO\s+ES\s+(DE\s+)?(SU\s+)?COMPETENCIA|DEROGAD|NO\s+VIGENTE")
+# Texto de guía del formato que quedó sin llenar ("Describir brevemente las competencias...")
+_GUIA = re.compile(r"^\s*(DESCRIBIR|INDICAR|DETALLAR|SENALAR|PRECISAR|REGISTRAR|ENUMERAR|LISTAR|CONSIGNAR)\b")
+
+
 def estado(t: str) -> tuple[str, bool]:
     """Estado del informe -> (una de las 4 opciones o "", seguro)."""
     s = sin_tildes(t).strip(" .*:")
@@ -165,9 +171,10 @@ def estado(t: str) -> tuple[str, bool]:
     for e in ESTADOS:
         if s == sin_tildes(e) or s == sin_tildes(e)[:-1] + "O":      # Cumplida / Cumplido
             return e, True
-    if re.search(r"NO\s+APLICA|INAPLICABLE|N/?A\b", s):
+    if _NO_APLICA.search(s):
         return "No aplica", False
-    if re.search(r"PARCIAL|EN\s+PROCESO|EN\s+EJECUCION|EN\s+CURSO|AVANCE|CONTINU|PERMANENTE|EN\s+TRAMITE", s):
+    if re.search(r"PARCIAL|EN\s+PROCESO|EN\s+EJECUCION|EN\s+CURSO|AVANCE|CONTINU|PERMANENTE|EN\s+TRAMITE|VIGENTE",
+                 s):
         return "Parcial", False
     if re.search(r"PENDIENTE|NO\s+CUMPL|INCUMPL|SIN\s+EJECU|NO\s+EJECUT|NO\s+INICIAD|POR\s+EJECUTAR", s):
         return "Pendiente", False
@@ -358,6 +365,136 @@ def _es_firma(p: str) -> bool:
     return bool(re.match(r"\s*(FECHA|ELABORADO|REVISADO|APROBADO)\b", sin_tildes(p)))
 
 
+# ------------------------------------------------------------------ ¿de qué fila es cada indicador / dificultad?
+_ART = re.compile(r"\bART(?:ICULO)?S?\s*\.?\s*-?\s*(?:N[O°º]\.?\s*)?(\d+(?:\s*(?:,|Y|E|AL|A)\s*\d+)*)")
+_VACIAS = {"PARA", "COMO", "ESTA", "ESTE", "ESTAS", "ESTOS", "SOBRE", "ENTRE", "DESDE", "HASTA", "SEGUN", "TODOS",
+           "TODAS", "CADA", "DICHA", "DICHO", "MEDIANTE", "TRAVES", "ORDENANZA", "ORDENANZAS", "MUNICIPAL",
+           "MUNICIPALES", "INFORME", "INFORMES", "CANTON", "IBARRA", "DIRECCION", "OTRAS", "OTROS", "DEBE",
+           "PERIODO", "CORRESPONDIENTE", "RESPECTIVO", "RESPECTIVA", "MISMO", "MISMA", "TIENE", "TIENEN"}
+
+
+def articulos_en(t: str) -> set[str]:
+    """'Arts. 31, 34 y 38; art. 60, literal b)' -> {'31', '34', '38', '60'}."""
+    out: set[str] = set()
+    for m in _ART.finditer(sin_tildes(t)):
+        out |= set(re.findall(r"\d+", m.group(1)))
+    return out
+
+
+def _raices(t: str) -> set[str]:
+    s = sin_tildes(t)
+    out = {w[:6] for w in re.findall(r"[A-Z]{4,}", s) if w not in _VACIAS}
+    out |= {n.replace(".", "").replace(",", "") for n in re.findall(r"\d[\d.,]{2,}\d", s)}
+    return out
+
+
+def _texto_fila(f: dict[str, Celda]) -> str:
+    return " ".join(f[k].texto() for k in ("articulo", "obligacion", "acciones", "evidencia") if k in f)
+
+
+def _parecidos(texto: str, filas: list[dict[str, Celda]]) -> list[float]:
+    """Cuánto habla `texto` de lo mismo que cada fila (las palabras que están en todas las filas no cuentan)."""
+    raices = [_raices(_texto_fila(f)) for f in filas]
+    mias = _raices(texto)
+    n = len(filas)
+    puntos = []
+    for rs in raices:
+        p = 0.0
+        for w in mias & rs:
+            df = sum(1 for x in raices if w in x)
+            if df < n:
+                p += 1.0 / df
+        puntos.append(p)
+    return puntos
+
+
+_NADA = re.compile(r"^\W*(NINGUN[OA]?|NADA|SIN\s+(DIFICULTAD|NOVEDAD)|NO\s+EXISTE|NO\s+HAY|N/?A\b)")
+GENERAL = "Es general del informe (no es de un solo artículo): va en todas sus filas."
+
+
+def destino(d: dict[str, str], filas: list[dict[str, Celda]], principal: str = "") -> tuple[list[int], str, str]:
+    """A qué filas va un indicador o una dificultad: (filas, cómo, explicación).
+    cómo = 'articulo' (cita el artículo de esa fila), 'texto' (habla de lo mismo que esa obligación),
+    'general' (es de todo el informe: va en todas las filas) o 'unica' (el informe tiene una sola fila)."""
+    n = len(filas)
+    if n == 1:
+        return [0], "unica", ""
+    texto = " ".join(v for v in d.values() if v)
+    lo_principal = sin_tildes(d.get(principal, ""))
+    if _NADA.search(lo_principal) or _NO_APLICA.search(lo_principal):
+        return list(range(n)), "general", GENERAL          # "Ninguno", "no tiene competencia"...: vale para todo
+    arts = articulos_en(texto)
+    if arts:
+        comunes = [arts & articulos_en(f["articulo"].texto()) for f in filas]
+        mejor = max(len(c) for c in comunes)
+        if mejor:
+            cands = [i for i, c in enumerate(comunes) if len(c) == mejor]
+            if len(cands) > 1:
+                p = _parecidos(texto, filas)
+                top = max(p[i] for i in cands)
+                if top > 0 and sum(1 for i in cands if p[i] == top) == 1:
+                    cands = [i for i in cands if p[i] == top]
+            citados = sorted(set().union(*(comunes[i] for i in cands)), key=int)
+            return cands, "articulo", ("El informe lo relaciona con el art. " + ", ".join(citados)
+                                       + ": va en la fila de ese artículo.")
+    p = _parecidos(texto, filas)
+    orden = sorted(range(n), key=lambda i: -p[i])
+    mejor, segundo = p[orden[0]], p[orden[1]]
+    if mejor >= 3 and mejor >= 2 * segundo:
+        return [orden[0]], "texto", ("No cita artículo, pero habla de lo mismo que esta obligación: "
+                                     "se puso solo en esta fila. Confirme.")
+    return list(range(n)), "general", GENERAL
+
+
+def repartir(r: Resultado, tablas, reglas, claves, fila_base, poner) -> list[dict[str, str]]:
+    """Indicadores (sección 4) o dificultades (sección 5): lo de un artículo a su fila, lo general a todas."""
+    mapa_, filas_ = _tabla_con_encabezado(tablas, reglas, 2)
+    items = []
+    for fila in filas_:
+        d = {k: _celda(fila, mapa_.get(k)) for k, _ in reglas}
+        if any(d[k] for k in claves):
+            items.append(d)
+    if not items:
+        return items
+    if not r.filas:
+        nueva = fila_base()
+        for k in CLAVES:
+            nueva.setdefault(k, Celda("", "vacio"))
+        r.filas.append(nueva)
+    por_fila: dict[int, list[tuple[dict, str, str]]] = {i: [] for i in range(len(r.filas))}
+    for d in items:
+        filas_d, como, nota = destino(d, r.filas, claves[0])
+        for i in filas_d:
+            por_fila[i].append((d, como, nota))
+    for i, lista in por_fila.items():
+        if not lista:
+            for k in claves:
+                poner(r.filas[i], k, "")
+            continue
+        lista.sort(key=lambda x: x[1] == "general")          # primero lo propio de la fila
+        notas = list(dict.fromkeys(n for _, _, n in lista if n))
+        dudoso = any(como == "texto" for _, como, _ in lista)
+        for k in claves:
+            vals = [d[k] for d, _, _ in lista]
+            if not any(vals):
+                poner(r.filas[i], k, "")
+                continue
+            valor = vals[0] if len(vals) == 1 else "\n".join(f"{j}) {v or '—'}" for j, v in enumerate(vals, 1))
+            poner(r.filas[i], k, valor, "revisar" if dudoso else "ok", "\n".join(notas),
+                  fuente="\n".join(v for v in vals if v))
+    return items
+
+
+def _no_aplica_sin_datos(r: Resultado) -> None:
+    """Fila 'No aplica' (derogada, sin competencia): lo vacío no es un error del técnico, solo se avisa."""
+    for f in r.filas:
+        if f.get("estado") and f["estado"].valor == "No aplica":
+            for k in ("articulo", "obligacion"):
+                if f[k].estado == "falta":
+                    f[k] = Celda("", "revisar", "El informe lo deja vacío porque la obligación no aplica "
+                                                "(derogada o sin competencia).")
+
+
 # ------------------------------------------------------------------ armar filas
 def extraer(inf: lector.Informe, tecnico: str = "") -> Resultado:
     r = Resultado(informe=inf)
@@ -407,7 +544,12 @@ def extraer(inf: lector.Informe, tecnico: str = "") -> Resultado:
           nota if hasta else "No se entendió el período", fuente=txt_periodo)
 
     # 2, 6
-    poner(gen, "objeto", "\n".join(inf.parrafos("objeto")))
+    objeto = "\n".join(inf.parrafos("objeto"))
+    if _GUIA.search(sin_tildes(objeto)):
+        poner(gen, "objeto", "", nota=f"El informe dejó sin llenar el texto de guía del formato («{objeto[:70]}…»). "
+                                      "Pida el objeto y alcance a la dirección o escríbalo usted.")
+    else:
+        poner(gen, "objeto", objeto)
     poner(gen, "conclusiones", "\n".join(inf.parrafos("conclusiones")))
 
     # 7. Anexos y firmas
@@ -451,58 +593,38 @@ def extraer(inf: lector.Informe, tecnico: str = "") -> Resultado:
         for clave in ("articulo", "obligacion", "acciones", "evidencia"):
             poner(fila, clave, d[clave])
         est, seguro = estado(d["estado"])
+        texto_fila = " ".join(d[k] for k in ("articulo", "obligacion", "acciones", "evidencia"))
+        obs: list[str] = []
         if est:
             nota_e = "" if seguro else f"El informe dice «{d['estado']}»: confirme"
+            if est == "Parcial" and re.search(r"VIGENTE", sin_tildes(d["estado"])):
+                nota_e = (f"El informe dice «{d['estado']}»: es una obligación que sigue corriendo y, según los "
+                          "criterios del formato, va Parcial (no se declara cumplida para siempre). Confirme.")
+            elif est == "No aplica" and not seguro:
+                nota_e = f"El informe dice «{d['estado']}»: no le corresponde o ya no rige. Confirme."
             poner(fila, "estado", est, "ok" if seguro else "revisar", nota_e, fuente=d["estado"])
+            if not seguro:
+                obs.append(f"Estado según el informe: «{d['estado']}».")
+        elif not d["estado"] and _NO_APLICA.search(sin_tildes(texto_fila)):
+            frase = _NO_APLICA.search(sin_tildes(texto_fila)).group(0).lower()
+            poner(fila, "estado", "No aplica", "revisar",
+                  f"El informe no pone estado, pero dice «{frase}»: no aplica. Confirme.", fuente="")
         else:
             poner(fila, "estado", "", nota=f"El informe dice «{d['estado']}»" if d["estado"] else "")
         if "*" in d["estado"] and nota_seg:
-            poner(fila, "observaciones", "Nota del informe: " + nota_seg, "revisar",
-                  "Nota del asterisco del informe", fuente=nota_seg)
+            obs.append("Nota del informe: " + nota_seg)
+        if obs:
+            poner(fila, "observaciones", "\n".join(obs), "revisar",
+                  "Lo que el informe dice del estado de esta obligación", fuente=nota_seg or d["estado"])
         else:
             poner(fila, "observaciones", "")
         r.filas.append(fila)
 
-    # 4 y 5: a la fila de su artículo, o en orden
-    def repartir(tablas, reglas, claves, que):
-        mapa_, filas_ = _tabla_con_encabezado(tablas, reglas, 2)
-        items = []
-        for fila in filas_:
-            d = {k: _celda(fila, mapa_.get(k)) for k, _ in reglas}
-            if any(d[k] for k in claves):
-                items.append(d)
-        libres = list(range(len(r.filas)))
-        for n, d in enumerate(items):
-            destino, nota_ = None, ""
-            if d.get("articulo"):
-                buscado = _articulo_clave(d["articulo"])
-                for i, f_ in enumerate(r.filas):
-                    if _articulo_clave(f_["articulo"].texto()) == buscado and i in libres:
-                        destino, nota_ = i, f"Puesto en la fila de {d['articulo']}"
-                        break
-            if destino is None:
-                vacias = [i for i in libres if not any(r.filas[i].get(k, Celda()).valor for k in claves)]
-                if vacias:
-                    destino = vacias[0]
-                    nota_ = f"El informe no dice a qué artículo pertenece {que}: se puso en orden"
-            if destino is None:
-                nueva = fila_base()
-                for k in ("articulo", "obligacion", "acciones", "estado", "evidencia", "observaciones"):
-                    nueva[k] = Celda("", "vacio")
-                for k in CLAVES:
-                    nueva.setdefault(k, Celda("", "vacio"))
-                r.filas.append(nueva)
-                destino = len(r.filas) - 1
-                nota_ = f"Fila extra: hay más filas de la sección 4 o 5 que obligaciones"
-            if destino in libres:
-                libres.remove(destino)
-            for k in claves:
-                poner(r.filas[destino], k, d[k], "revisar" if nota_ and not nota_.startswith("Puesto") else "ok",
-                      nota_ if not nota_.startswith("Puesto") else "")
-        return items
-
-    repartir(inf.tablas("indicadores"), _REG_IND, ["resultado", "fuente"], "este indicador")
-    repartir(inf.tablas("dificultades"), _REG_DIF, ["dificultad", "causa", "accion", "responsable"], "esta dificultad")
+    # 4 y 5: lo que es de un artículo va a su fila; lo general del informe va en TODAS sus filas
+    repartir(r, inf.tablas("indicadores"), _REG_IND, ["resultado", "fuente"], fila_base, poner)
+    repartir(r, inf.tablas("dificultades"), _REG_DIF, ["dificultad", "causa", "accion", "responsable"],
+             fila_base, poner)
+    _no_aplica_sin_datos(r)
 
     if not r.filas:          # sin obligaciones: una fila con los datos generales para no perderlos
         r.filas.append(fila_base())

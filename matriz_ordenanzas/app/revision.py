@@ -13,7 +13,7 @@ from openpyxl.comments import Comment
 
 from . import matriz
 from .lector import sin_tildes
-from .nucleo import CLAVES, ESTADOS, FECHAS, GENERALES, OBLIGATORIAS, PISTAS, _MEMO
+from .nucleo import _GUIA, _MEMO, _NO_APLICA, CLAVES, ESTADOS, FECHAS, GENERALES, OBLIGATORIAS, PISTAS
 
 # hallazgos[fila_excel][clave] = (nivel, sugerencia)   nivel: "falta" (rojo) | "revisar" (amarillo)
 Hallazgos = dict[int, dict[str, tuple[str, str]]]
@@ -70,6 +70,15 @@ def revisar(filas: list[tuple[int, list]], hoy: dt.date | None = None) -> Hallaz
         if est and est not in ESTADOS:
             marca(r, "estado", "falta", f"«{est}» no es una opción de la lista: elija Cumplida, Parcial, "
                                         "Pendiente o No aplica.")
+        texto_fila = sin_tildes(" ".join(t[k] for k in ("articulo", "obligacion", "acciones", "evidencia")))
+        hallado = _NO_APLICA.search(texto_fila)
+        if est in ("Pendiente", "Parcial", "Cumplida") and hallado:
+            marca(r, "estado", "revisar", f"La fila dice «{hallado.group(0).lower()}»: si a la dirección no le "
+                                          "corresponde o la ordenanza ya no rige, el estado es «No aplica».")
+        for k in ("objeto", "conclusiones", "anexos"):
+            if _GUIA.search(sin_tildes(t[k])):
+                marca(r, k, "falta", "Es el texto de guía del formato, no lo que informa la dirección: el informe "
+                                     "lo dejó sin llenar. Pídalo o déjelo vacío.")
         ev = t["evidencia"]
         if est == "Cumplida" and (not ev or _VACIO.match(sin_tildes(ev))):
             marca(r, "evidencia", "revisar", "Está «Cumplida» pero sin evidencia. Según los criterios, "
@@ -115,7 +124,9 @@ def revisar(filas: list[tuple[int, list]], hoy: dt.date | None = None) -> Hallaz
         if t["articulo"] and not re.search(r"\d|DISPOSICI|TRANSITORI|GENERAL|UNIC", sin_tildes(t["articulo"])):
             marca(r, "articulo", "revisar", "No dice el número de artículo o disposición (ej. «Art. 12»).")
         # Para comparar filas del mismo informe y repetidos
-        clave_inf = sin_tildes(memo) or "|".join(sin_tildes(t[k]) for k in ("direccion", "ordenanza"))
+        # Un memorando puede traer varios informes (uno por ordenanza): el informe es memorando + ordenanza
+        clave_inf = (sin_tildes(memo) + "|" + re.sub(r"\W+", "", sin_tildes(t["ordenanza"]))[:60]) if memo else \
+            "|".join(sin_tildes(t[k]) for k in ("direccion", "ordenanza"))
         if clave_inf.strip("|"):
             por_informe[clave_inf].append((r, t))
             if t["articulo"]:
@@ -168,7 +179,12 @@ def guardar_copia(ruta: str | Path, h: Hallazgos, destino: str | Path | None = N
 
 # ------------------------------------------------------------------ comparar con los informes
 _CAMPOS_COMPARAR = ["direccion", "servidor", "desde", "hasta", "ordenanza", "articulo", "obligacion", "acciones",
-                    "estado", "evidencia"]
+                    "estado", "evidencia", "resultado", "dificultad"]
+_LISTAS = {"resultado", "dificultad"}     # pueden traer varios: lo de su artículo + lo general del informe
+
+
+def _partes(t: str) -> list[str]:
+    return [x.strip() for x in re.split(r"(?:^|\n)\d+\)\s", t) if x.strip()]
 
 
 def _norm(v) -> str:
@@ -219,7 +235,9 @@ def comparar(filas: list[tuple[int, list]], resultados, origen: dict | None = No
         memo = _norm(g["memorando"].valor)
         dire, orde = _norm(g["direccion"].valor), _norm(g["ordenanza"].valor)
         suyas = [(r, d) for r, d in datos
-                 if (memo and _norm(d["memorando"]) == memo)
+                 # un mismo memorando puede traer varios informes (uno por ordenanza): se mira también la ordenanza
+                 if (memo and _norm(d["memorando"]) == memo
+                     and (not orde or not _norm(d["ordenanza"]) or _parecido(_norm(d["ordenanza"]), orde) > 0.6))
                  or (_parecido(_norm(d["ordenanza"]), orde) > 0.85 and _parecido(_norm(d["direccion"]), dire) > 0.8
                      and (not g["desde"].valor or _txt(d["desde"]) in ("", g["desde"].texto())))]
         if not suyas:
@@ -250,11 +268,16 @@ def comparar(filas: list[tuple[int, list]], resultados, origen: dict | None = No
                     igual = _fecha(mat_v) == inf_v.valor
                 elif k == "estado":
                     igual = _txt(mat_v) == inf_v.texto()
+                elif k in _LISTAS:
+                    m = _norm(mat_v)
+                    igual = all(_norm(x)[:60] in m for x in _partes(inf_v.texto()))
                 else:
                     igual = _parecido(_norm(mat_v), _norm(inf_v.valor)) >= 0.85
                 if not igual:
                     diferencias += 1
                     dice = inf_v.texto() if k != "estado" else f"{inf_v.fuente or inf_v.texto()} (= {inf_v.texto()})"
+                    if k in _LISTAS and inf_v.nota:
+                        dice += f"» ({inf_v.nota.splitlines()[0]}) «"
                     nivel = "falta" if not _txt(mat_v) else "revisar"
                     h[r][k] = (nivel, f"El informe «{res.nombre}» dice: «{dice[:300]}»")
         for r, d in suyas:

@@ -151,7 +151,8 @@ def _elementos_pdf(ruta: Path) -> list[Elemento]:
         paginas = []
         for n, pag in enumerate(pdf.pages):
             tablas = pag.find_tables()
-            cajas = [t.bbox for t in tablas]
+            extraidas = [_columna_izquierda(pag, t) for t in tablas]
+            cajas = [caja for _, caja in extraidas]
 
             def fuera(obj, cajas=cajas):
                 cx = (obj["x0"] + obj["x1"]) / 2
@@ -159,7 +160,7 @@ def _elementos_pdf(ruta: Path) -> list[Elemento]:
                 return not any(x0 - 1 <= cx <= x1 + 1 and y0 - 1 <= cy <= y1 + 1 for x0, y0, x1, y1 in cajas)
             lineas = [(ln["top"], ln["text"]) for ln in pag.filter(fuera).extract_text_lines()
                       if ln["text"].strip()]
-            items = [(t.bbox[1], "t", t.extract()) for t in tablas] + [(y, "p", tx) for y, tx in lineas]
+            items = [(caja[1], "t", filas) for filas, caja in extraidas] + [(y, "p", tx) for y, tx in lineas]
             items.sort(key=lambda x: x[0])
             paginas.append((n, pag.height, items))
     # Encabezados y pies que se repiten en todas las hojas: fuera
@@ -197,6 +198,36 @@ def _elementos_pdf(ruta: Path) -> list[Elemento]:
                 primero = False
         soltar()
     return out
+
+
+def _columna_izquierda(pag, tabla) -> tuple[list[list[str]], tuple]:
+    """Cuando una tabla sigue en la hoja siguiente y su primera columna quedó sin bordes, pdfplumber
+    no la ve y ese texto (p. ej. el artículo) sale suelto a la izquierda. Se lo devuelve a su fila."""
+    filas = tabla.extract()
+    x0, y0, x1, y1 = tabla.bbox
+    if x0 < 110:
+        return filas, tabla.bbox
+    palabras = [w for w in pag.extract_words()
+                if w["x1"] <= x0 + 1 and w["x0"] > 40 and y0 - 2 <= (w["top"] + w["bottom"]) / 2 <= y1 + 2]
+    if not palabras:
+        return filas, tabla.bbox
+    renglones = [r.bbox for r in tabla.rows] or [tabla.bbox]
+    nuevas = []
+    for i, fila in enumerate(filas):
+        caja_r = renglones[i] if i < len(renglones) else tabla.bbox
+        ry0, ry1 = caja_r[1], caja_r[3]
+        dentro = sorted((w for w in palabras if ry0 - 2 <= (w["top"] + w["bottom"]) / 2 <= ry1 + 2),
+                        key=lambda w: (round(w["top"]), w["x0"]))
+        lineas: list[list[str]] = []
+        ultimo = None
+        for w in dentro:
+            if ultimo is None or abs(w["top"] - ultimo) > 3:
+                lineas.append([])
+                ultimo = w["top"]
+            lineas[-1].append(w["text"])
+        nuevas.append(["\n".join(" ".join(ln) for ln in lineas)] + list(fila))
+    caja = (min(w["x0"] for w in palabras) - 1, y0, x1, y1)
+    return nuevas, caja
 
 
 # ------------------------------------------------------------------ armar secciones

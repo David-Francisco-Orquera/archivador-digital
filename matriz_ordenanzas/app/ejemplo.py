@@ -20,6 +20,7 @@ SEGUIMIENTO = [("ARTÍCULO / DISPOSICIÓN", "OBLIGACIÓN CONCRETA", "ACCIONES Y 
                ("Art. 20", "Publicar el catastro de gestores.", "Sin avance en el período.",
                 "Pendiente", "Ninguna")]
 INDICADORES = [("RESULTADO", "FUENTE DE VERIFICACIÓN"),
+               ("1 campaña de separación realizada", "Informe técnico 045-2026 (Art. 12)"),
                ("420 personas capacitadas", "Listas de asistencia"),
                ("5 visitas de control", "Actas de visita")]
 DIFICULTADES = [("DIFICULTAD O INCUMPLIMIENTO", "CAUSA IDENTIFICADA", "ACCIÓN PROPUESTA", "RESPONSABLE Y PLAZO"),

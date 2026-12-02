@@ -30,9 +30,16 @@ def _revisar_ejemplo(r):
     assert f0["desde"].estado == "ok"
     assert [f["estado"].valor for f in r.filas] == ["Cumplida", "Parcial", "Pendiente"]
     assert r.filas[1]["estado"].estado == "revisar"           # "En proceso" -> Parcial, a confirmar
-    assert f0["resultado"].valor == "420 personas capacitadas" and f0["resultado"].estado == "revisar"
-    assert r.filas[1]["resultado"].valor == "5 visitas de control"
-    assert f0["dificultad"].valor == "Poco personal para control"
+    # Indicadores: el que cita el Art. 12 va a su fila, el que habla de las visitas va a la del Art. 18
+    # (amarillo, sin artículo) y el general (420 personas) va en TODAS las filas.
+    assert f0["resultado"].valor == "1) 1 campaña de separación realizada\n2) 420 personas capacitadas"
+    assert f0["resultado"].estado == "ok"
+    assert r.filas[1]["resultado"].valor == "1) 5 visitas de control\n2) 420 personas capacitadas"
+    assert r.filas[1]["resultado"].estado == "revisar"
+    assert r.filas[2]["resultado"].valor == "420 personas capacitadas"
+    assert r.filas[2]["fuente"].valor == "Listas de asistencia"
+    # La dificultad es general: en todas las filas
+    assert all(f["dificultad"].valor == "Poco personal para control" for f in r.filas)
     assert f0["revisado"].valor.endswith("/ 08-07-2026")
     assert f0["elaborado"].valor.startswith("Ing. Ana Ficticia Prueba")
     assert f0["anexos"].valor == "Informe técnico 045-2026"
@@ -368,3 +375,84 @@ def test_repetidos_al_cargar(tmp_path, monkeypatch):
     assert matriz.info(m).usadas == 3                        # reemplazó, no duplicó
     w.close()
     app.processEvents()
+
+
+def test_general_y_de_cada_articulo():
+    """Lo que cita un artículo va a su fila; 'Ninguno', 'no tiene competencia' y lo que no es de un solo
+    artículo va en todas las filas del informe."""
+    from app import nucleo
+    filas = []
+    for art, obl, acc in [("Arts. 25 y 29", "Control operativo mensual", "Informes operativos de la empresa"),
+                          ("Arts. 37 y 39", "Verificar expedientes de pago", "Revisiones documentales de agosto, "
+                                                                            "septiembre y octubre"),
+                          ("Arts. 31, 34 y 38", "Aplicar la compensación", "Techo de USD 912.738,75")]:
+        f = {k: nucleo.Celda() for k in nucleo.CLAVES}
+        f["articulo"], f["obligacion"], f["acciones"] = nucleo.Celda(art), nucleo.Celda(obl), nucleo.Celda(acc)
+        filas.append(f)
+    assert nucleo.articulos_en("Arts. 31, 34 y 38; art. 60, literal b)") == {"31", "34", "38", "60"}
+    assert nucleo.articulos_en("Art.-552. Para actividades") == {"552"}
+    assert nucleo.destino({"resultado": "327 unidades", "fuente": "Art. 38 de la ordenanza"}, filas,
+                          "resultado")[:2] == ([2], "articulo")
+    assert nucleo.destino({"resultado": "Revisiones administrativas de agosto, septiembre y octubre reportadas",
+                           "fuente": "Expedientes de pago"}, filas, "resultado")[:2] == ([1], "texto")
+    assert nucleo.destino({"dificultad": "Ninguno", "causa": "Art. 38"}, filas, "dificultad")[:2] == \
+        ([0, 1, 2], "general")
+    assert nucleo.destino({"dificultad": "Escaso personal técnico"}, filas, "dificultad")[:2] == \
+        ([0, 1, 2], "general")
+
+
+def test_estados_que_no_son_las_cuatro_opciones():
+    from app import nucleo
+    assert nucleo.estado("Vigente") == ("Parcial", False)
+    assert nucleo.estado("Vigente desactualizada") == ("Parcial", False)
+    assert nucleo.estado("El GAD Ibarra no tiene competencia") == ("No aplica", False)
+    assert nucleo.estado("Ordenanza derogada") == ("No aplica", False)
+    assert nucleo.estado("Parcial/Pendiente mes de noviembre y diciembre.") == ("Parcial", False)
+
+
+def test_tabla_que_sigue_en_otra_hoja_sin_la_primera_columna(tmp_path):
+    """En PDF, si la tabla sigue en la hoja siguiente y su 1.a columna quedó sin bordes, el artículo sale
+    suelto a la izquierda: se devuelve a su fila. Y el texto de guía del formato no se copia."""
+    import pymupdf
+    from app import lector, nucleo
+    doc = pymupdf.open()
+    p1 = doc.new_page(width=595, height=842)
+    y = 60
+    for t in ("INFORME DE CUMPLIMIENTO DE ORDENANZAS MUNICIPALES", "1. INFORMACIÓN GENERAL"):
+        p1.insert_text((60, y), t, fontsize=10); y += 20
+    for a, b in (("CAMPO", "INFORMACIÓN"), ("DIRECCIÓN RESPONSABLE", "GESTION DE PRUEBA"),
+                 ("ORDENANZA (TÍTULO OFICIAL)", "Ordenanza ficticia")):
+        for i, v in enumerate((a, b)):
+            r = pymupdf.Rect(60 + i * 230, y, 60 + (i + 1) * 230, y + 30)
+            p1.draw_rect(r, color=(0, 0, 0), width=0.7)
+            p1.insert_textbox(r + (3, 3, -3, -3), v, fontsize=8)
+        y += 30
+    y += 15
+    for t in ("2. OBJETO Y ALCANCE", "Describir brevemente las competencias de la Dirección.",
+              "3. SEGUIMIENTO DE OBLIGACIONES"):
+        p1.insert_text((60, y), t, fontsize=10); y += 20
+    ancho = 95
+    for fila in (("ARTÍCULO", "OBLIGACIÓN", "ACCIONES", "ESTADO", "EVIDENCIA"),
+                 ("Art. 7", "Controlar", "Inspecciones", "Vigente", "Memorandos")):
+        for i, v in enumerate(fila):
+            r = pymupdf.Rect(60 + i * ancho, y, 60 + (i + 1) * ancho, y + 40)
+            p1.draw_rect(r, color=(0, 0, 0), width=0.7)
+            p1.insert_textbox(r + (3, 3, -3, -3), v, fontsize=8)
+        y += 40
+    p2 = doc.new_page(width=595, height=842)
+    y = 80
+    p2.insert_text((63, y + 12), "Art. 9. Ruido", fontsize=8)          # primera columna sin bordes
+    for i, v in enumerate(("Medir el ruido", "Informes técnicos", "Vigente", "Memorandos"), start=1):
+        r = pymupdf.Rect(60 + i * ancho, y, 60 + (i + 1) * ancho, y + 40)
+        p2.draw_rect(r, color=(0, 0, 0), width=0.7)
+        p2.insert_textbox(r + (3, 3, -3, -3), v, fontsize=8)
+    y += 60
+    for t in ("4. INDICADORES Y RESULTADOS", "6. CONCLUSIONES Y RECOMENDACIONES", "Sin novedad."):
+        p2.insert_text((60, y), t, fontsize=10); y += 20
+    ruta = tmp_path / "cortado.pdf"
+    doc.save(str(ruta)); doc.close()
+    r = nucleo.extraer(lector.armar(ruta))
+    assert [f["articulo"].valor for f in r.filas] == ["Art. 7", "Art. 9. Ruido"]
+    assert r.filas[1]["obligacion"].valor == "Medir el ruido"
+    assert r.filas[0]["objeto"].estado == "falta" and r.filas[0]["objeto"].valor == ""
+    assert r.filas[0]["estado"].valor == "Parcial" and "Vigente" in r.filas[0]["observaciones"].valor
