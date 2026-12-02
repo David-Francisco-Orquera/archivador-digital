@@ -130,7 +130,7 @@ def test_inicio_es_la_pagina_de_entrada(sitio):
     r = navegador.explorar_navegador(aj, None, continuar=False)
     assert "error" not in r, r
     assert nucleo.buscar(r["carpeta"], "licencia ambiental")      # llegó a la bandeja y siguió sin volver a la entrada
-    assert any("lleva a la entrada" in m for m in r["mensajes"])
+    assert any("lleva al entrar" in m for m in r["mensajes"])
 
 
 CHROME = "/opt/pw-browsers/chromium-1243/chrome-linux64/chrome"

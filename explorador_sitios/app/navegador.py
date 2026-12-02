@@ -460,28 +460,28 @@ class ExploradorNavegador(nucleo.Explorador):
                               r"session (has )?expired|tiempo de sesi[oó]n", texto, re.I))
 
     def elegir_inicio(self) -> None:
-        """Después de entrar: si la dirección inicial lleva otra vez a la entrada (ej. se escribió la página de
-        entrada, o el sitio no deja abrir esa dirección sola), se usa como inicio la pantalla a la que el sitio
-        lleva al entrar. Así el recorrido nunca vuelve al punto de partida."""
+        """Después de entrar, el recorrido EMPIEZA por la pantalla a la que el sitio lleva al entrar (ahí está el menú
+        de la sesión). La dirección inicial que escribió la persona queda para después (puede ser una portada
+        pública que, al tocarla, saca la sesión)."""
         if not self.aj.login_url:
             return
         aterrizaje = web.normalizar(str(self.js("location.href") or ""))
         ruta_entrada = urllib.parse.urlsplit(self.aj.login_url).path.rstrip("/")
-        if not aterrizaje or urllib.parse.urlsplit(aterrizaje).path.rstrip("/") == ruta_entrada:
+        if not aterrizaje or urllib.parse.urlsplit(aterrizaje).path.rstrip("/") == ruta_entrada \
+                or self.sesion_perdida():
             return
-        self.cargar(self.aj.inicio)
-        if not self.sesion_perdida():
+        if urllib.parse.urlsplit(aterrizaje).path.rstrip("/") == urllib.parse.urlsplit(
+                web.normalizar(self.aj.inicio)).path.rstrip("/"):
             return
-        self.anotar(f"INICIO: la dirección {self.aj.inicio} lleva a la entrada; se usa {aterrizaje}")
-        self.mensajes.append(f"La dirección inicial lleva a la entrada del sitio; se empezó por la pantalla a la que "
-                             f"lleva al entrar: {aterrizaje}")
+        self.anotar(f"INICIO: se empieza por la pantalla a la que lleva al entrar: {aterrizaje}")
+        self.mensajes.append(f"Se empezó por la pantalla a la que el sitio lleva al entrar: {aterrizaje}")
         self.idx.agregar(aterrizaje, 0, "", "Pantalla de inicio al entrar")
-        self.idx.marcar(self.aj.inicio, "omitido", nota="Lleva a la entrada del sitio: se usó la pantalla a la que "
-                                                          "lleva al entrar")
-        self.aj.inicio = aterrizaje
-        self.cargar(aterrizaje)
-        if self.sesion_perdida():          # ni siquiera esa se puede abrir sola: se vuelve a entrar a mano o se anota
-            self.reentrar()
+        if urllib.parse.urlsplit(web.normalizar(self.aj.inicio)).path.rstrip("/") == ruta_entrada:
+            self.idx.marcar(self.aj.inicio, "omitido", nota="Es la entrada del sitio: se usó la pantalla a la que lleva al entrar")
+        else:
+            self.idx.db.execute("UPDATE paginas SET profundidad=1 WHERE url=? AND estado='pendiente'", (self.aj.inicio,))
+        self.idx.confirmar()
+        self.ya_en = aterrizaje
 
     def reentrar(self) -> bool:
         if self.reentradas >= nucleo.MAX_REENTRADAS or self.fallos_seguidos >= 3:
@@ -577,6 +577,10 @@ class ExploradorNavegador(nucleo.Explorador):
         self.dormir(self.aj.espera)
 
     def cargar_con_sesion(self, url: str) -> bool:
+        if getattr(self, "ya_en", "") == url and not self.sesion_perdida():
+            self.ya_en = ""              # ya estamos en esa pantalla, recién entrada: no se recarga
+            return True
+        self.ya_en = ""
         self.cargar(url)
         if self.con_sesion and self.sesion_perdida():
             self.anotar(f"SESIÓN PERDIDA al abrir {url}: se vuelve a la entrada y se ponen las credenciales")
