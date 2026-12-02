@@ -123,6 +123,9 @@ class Ventana(vq.VentanaBase):
         self.boton("Agregar informes (Word o PDF)...", self.elegir_informes, f2,
                    "También puede arrastrarlos a esta ventana")
         self.boton("Quitar el informe", self.quitar_informe, f2)
+        self.boton("Buscar los informes de la matriz...", self.buscar_informes_matriz, f2,
+                   "Elija la carpeta donde están los informes con los que se llenó la matriz: "
+                   "se cargan los que coinciden con sus filas y se compara cada una")
         self.ver_llenado = QCheckBox("Ver cómo se llena")
         self.ver_llenado.setChecked(self.ajustes.get("ver_llenado", True))
         f2.addWidget(self.ver_llenado)
@@ -300,7 +303,7 @@ class Ventana(vq.VentanaBase):
         self.ruta_matriz = ruta
         if otra:
             self.dejadas = set()
-        if cargar_informes and otra and self.CARGAR_AL_ABRIR:
+        if cargar_informes and (otra or not self.guardados) and self.CARGAR_AL_ABRIR:
             # Los informes de la matriz anterior (ya guardados) se sacan; los nuevos sin guardar se quedan
             for k in sorted(self.guardados, reverse=True):
                 self._sacar(k)
@@ -411,9 +414,20 @@ class Ventana(vq.VentanaBase):
         self._sacar(i)
         self.mostrar_informe(self.lista.currentRow())
 
+    def buscar_informes_matriz(self):
+        if self.ruta_matriz is None:
+            return self.aviso("Primero abra la matriz (arriba, «Abrir matriz...»).")
+        carpeta = QFileDialog.getExistingDirectory(self, "¿Dónde están los informes de esta matriz?",
+                                                   str(self.ruta_matriz.parent))
+        if not carpeta:
+            return
+        self.estado.setText("Buscando en esa carpeta los informes que están en la matriz...")
+        self.en_segundo_plano(revision.cargar_de_matriz, self.ruta_matriz, self.tecnico.text().strip(), carpeta,
+                              al_terminar=self._informes_de_la_matriz)
+
     def _informes_de_la_matriz(self, datos):
         """Al abrir la matriz: aparecen solos los informes con los que se trabajó y se compara cada fila."""
-        suyos, faltan, otros = datos
+        suyos, faltan, otros, revisados = datos
         ya = {str(r.informe.ruta) for r in self.resultados}
         for r in suyos:
             if str(r.informe.ruta) in ya:
@@ -429,7 +443,11 @@ class Ventana(vq.VentanaBase):
             partes.append(f"No encuentro {len(faltan)}: {', '.join(faltan[:3])}{'…' if len(faltan) > 3 else ''} "
                           "(¿se movieron? agréguelos con «Agregar informes»).")
         if otros:
-            partes.append(f"En la carpeta hay {otros} informes más que todavía no están en la matriz.")
+            partes.append(f"Hay {otros} informes más que todavía no están en la matriz.")
+        if not suyos:
+            partes.append(f"No encontré los informes de esta matriz (revisé {revisados} archivos"
+                          + (", pero ninguno coincide con sus filas" if revisados else "") + "). "
+                          "Use «Buscar los informes de la matriz...» y elija la carpeta donde los tiene.")
         if suyos:
             self.revisar_matriz(silencioso=True)
             dif = revision.contar_difieren(self.revision)
