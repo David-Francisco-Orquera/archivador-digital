@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QFile
                                QLabel, QMainWindow, QMessageBox, QProgressBar, QPushButton, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
-from . import VERSION, campos, excel, lectura
+from . import ULTIMO_DIA, VERSION, campos, excel, lectura
 from .procesar import VERSION_LECTOR, procesar
 
 COLS = [("Archivo", "archivo"), ("Tipo", "tipo"), ("Número", "numero"), ("Fecha", "fecha"), ("Parroquia", "parroquia"),
@@ -551,6 +551,11 @@ def diagnostico(silencioso: bool) -> int:
 def main() -> int:
     if "--diagnostico" in sys.argv:
         return diagnostico("--silencioso" in sys.argv)
+    # versión nueva al abrir (si hay) y caducidad sin aviso previo (David 2026-12-03)
+    import autoactualizar
+    from caducidad import Caducidad, detener_si_vencio
+    autoactualizar.al_abrir()
+    detener_si_vencio(Caducidad("Base de convenios", ULTIMO_DIA))
     QLocale.setDefault(QLocale(QLocale.Spanish, QLocale.Ecuador))
     app = QApplication(sys.argv)
     app.setStyle("Fusion")

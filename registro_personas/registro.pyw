@@ -10,6 +10,7 @@ from pathlib import Path
 RAIZ = Path(__file__).resolve().parent
 if str(RAIZ) not in sys.path:
     sys.path.insert(0, str(RAIZ))
+sys.path.insert(0, str(RAIZ.parent / "actualizador_programas"))  # autoactualizar, caducidad
 
 
 def diagnostico() -> tuple[bool, str]:
@@ -55,6 +56,12 @@ def main() -> int:
             app = QApplication(sys.argv)  # noqa: F841
             QMessageBox(QMessageBox.Information if ok else QMessageBox.Warning, "Diagnóstico", texto).exec()
         return 0 if ok else 1
+    # versión nueva al abrir (si hay) y caducidad sin aviso previo (David 2026-12-03)
+    import autoactualizar
+    from rp import ULTIMO_DIA
+    from caducidad import Caducidad, detener_si_vencio
+    autoactualizar.al_abrir()
+    detener_si_vencio(Caducidad("Registro de Personas", ULTIMO_DIA))
     from PySide6.QtWidgets import QApplication, QMessageBox
     from rp.gui.comun import aplicar_tema
     from rp.gui.ventana import Ventana
