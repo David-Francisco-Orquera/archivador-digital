@@ -150,13 +150,14 @@ def test_pantalla_repetidos_muestra_grupos(app, tmp_path):
     _cerrar(app, p)
 
 
-def test_ventana_tiene_las_diez_pantallas(app, tmp_path, monkeypatch):
+def test_ventana_tiene_las_once_pantallas(app, tmp_path, monkeypatch):
     from salida import revision
     monkeypatch.setattr(revision, "rutaBaseCorrecciones", lambda: tmp_path / "correcciones.sqlite")
     from gui.ventana import VentanaPrincipal
     v = VentanaPrincipal()
     textos = [v.menu.item(i).text() for i in range(v.menu.count())]
     assert textos[4:] == ["5. Buscar en el índice", "6. Quitar repetidos", "7. Revisar escaneado",
-                         "8. Informe de cierre", "9. Ordenar carpetas de convenio", "10. Configuración"]
-    assert v.paginas.count() == 10
+                         "8. Informe de cierre", "9. Ordenar carpetas de convenio",
+                         "10. Comprimir y dividir para Quipux", "11. Configuración"]
+    assert v.paginas.count() == 11
     _cerrar(app, v)

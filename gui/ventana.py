@@ -3,7 +3,8 @@
 Pantallas: (1) Cargar archivos, (2) Progreso, (3) Revision (gui/revision.py),
 (4) Carpeta de entrega (gui/entrega.py), (5) Buscar en el indice (gui/buscador.py),
 (6) Quitar repetidos (gui/repetidos.py), (7) Revisar escaneado (gui/escaneado.py),
-(8) Paquete para informe de cierre (gui/paquete.py), (9) Configuracion.
+(8) Paquete para informe de cierre (gui/paquete.py), (9) Ordenar carpetas de convenio,
+(10) Comprimir y dividir para Quipux (gui/quipux.py), (11) Configuracion.
 Pensada para personal administrativo: textos en español, botones grandes y sin terminos tecnicos. El procesamiento corre en un hilo
 aparte (gui/trabajador.py) para que la ventana no se congele.
 """
@@ -26,6 +27,7 @@ from gui.carpetas_convenio import PantallaCarpetas
 from gui.entrega import PantallaEntrega
 from gui.escaneado import PantallaEscaneado
 from gui.paquete import PantallaPaquete
+from gui.quipux import PantallaQuipux
 from gui.repetidos import PantallaRepetidos
 from gui.revision import PantallaRevision
 from gui.trabajador import TrabajadorLote
@@ -77,7 +79,8 @@ class VentanaPrincipal(QMainWindow):
         self.menu.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         for t in ("1. Cargar archivos", "2. Progreso", "3. Revisión", "4. Carpeta de entrega",
                   "5. Buscar en el índice", "6. Quitar repetidos", "7. Revisar escaneado",
-                  "8. Informe de cierre", "9. Ordenar carpetas de convenio", "10. Configuración"):
+                  "8. Informe de cierre", "9. Ordenar carpetas de convenio",
+                  "10. Comprimir y dividir para Quipux", "11. Configuración"):
             self.menu.addItem(t)
         self.paginas = QStackedWidget()
         self.paginas.addWidget(self._pantallaCargar())
@@ -95,6 +98,8 @@ class VentanaPrincipal(QMainWindow):
         self.paginas.addWidget(self.paquete)
         self.carpetas = PantallaCarpetas()
         self.paginas.addWidget(self.carpetas)
+        self.quipux = PantallaQuipux()
+        self.paginas.addWidget(_conDesplazamiento(self.quipux))
         self.paginas.addWidget(self._pantallaConfig())
         self.menu.currentRowChanged.connect(self.paginas.setCurrentIndex)
         self.menu.setCurrentRow(0)
@@ -512,6 +517,13 @@ class VentanaPrincipal(QMainWindow):
                                     "Espere a que termine de crearse la carpeta de entrega.")
             e.ignore()
             return
+        if self.quipux.ocupado():
+            r = QMessageBox.question(self, "Comprimiendo para Quipux",
+                                     "¿Detener la compresión y salir? Los originales no se tocan.")
+            if r != QMessageBox.Yes:
+                e.ignore()
+                return
+            self.quipux.detener_y_esperar()
         if self._procesando():
             r = QMessageBox.question(self, "Hay un proceso en curso",
                                      "¿Cancelar el procesamiento y salir?")
