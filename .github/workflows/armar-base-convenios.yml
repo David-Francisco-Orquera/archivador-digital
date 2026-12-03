@@ -8,6 +8,7 @@ on:
     branches: [main]
     paths:
       - "base_convenios/**"
+      - "actualizador_programas/**"
       - ".github/workflows/armar-base-convenios.yml"
   workflow_dispatch:
 
@@ -62,10 +63,13 @@ jobs:
       - name: Pruebas
         shell: pwsh
         run: |
-          python -X faulthandler -m pytest base_convenios/pruebas -q -p no:cacheprovider
+          python -X faulthandler -m pytest base_convenios/pruebas actualizador_programas/pruebas -q -p no:cacheprovider
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Armar paquete
+        env:
+          # llave de SOLO LECTURA del repo de descargas: va dentro del programa (se actualiza solo)
+          DESCARGAS_LECTURA: ${{ secrets.DESCARGAS_LECTURA }}
         run: python base_convenios/empaquetar.py
 
       - name: Probar el paquete (diagnostico sin Python)
@@ -84,14 +88,25 @@ jobs:
           7z a -tzip -mx=5 ..\..\BaseConvenios.zip BaseConvenios | Out-Null
           Set-Location ..\..
           "{0:N0} MB" -f ((Get-Item BaseConvenios.zip).Length / 1MB)
+          Copy-Item base_convenios\dist_usb\BaseConvenios\version.txt version.txt
 
       - name: Publicar en Releases
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          DESCARGAS_TOKEN: ${{ secrets.DESCARGAS_TOKEN }}
+          DESCARGAS_REPO: David-Francisco-Orquera/descargas
         run: |
           $fecha = (Get-Date).ToUniversalTime().AddHours(-5).ToString("yyyy-MM-dd HH:mm")
           $commit = "${{ github.sha }}".Substring(0, 7)
           $notas = "Base de convenios, armado automatico del $fecha (hora de Ecuador), cambio $commit.`n`nDescargue BaseConvenios.zip, descomprimalo y abra BaseConvenios.exe. Para actualizar, copie la carpeta nueva ENCIMA de la anterior: su lista y lo corregido estan en Documentos\Base de convenios y no se pierden."
           gh release delete base-convenios --yes --cleanup-tag 2>$null
           gh release create base-convenios BaseConvenios.zip --title "Base de convenios - $fecha" --notes $notas --latest=false
+          # repo PRIVADO de descargas: de ahí se actualiza solo al abrir (el título = versión, lo lee el programa)
+          if ($env:DESCARGAS_TOKEN) {
+            $v = Get-Content version.txt
+            $env:GH_TOKEN = $env:DESCARGAS_TOKEN
+            gh release delete base-convenios --repo $env:DESCARGAS_REPO --yes --cleanup-tag 2>$null
+            gh release create base-convenios BaseConvenios.zip --repo $env:DESCARGAS_REPO --title "$v" --notes $notas --latest=false
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else { Write-Output "Sin DESCARGAS_TOKEN: solo se publicó en este repo." }
