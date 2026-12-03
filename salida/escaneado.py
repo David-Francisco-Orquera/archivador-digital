@@ -419,10 +419,10 @@ def leerPendientesInforme(informe: Path) -> list[Esperado]:
         def v(i):
             return "" if i is None or i >= len(f) or f[i] is None else str(f[i]).strip()
         num, est = v(i_n), v(i_est)
-        if est.startswith("Copiado"):
+        if est.startswith(("Copiado", "Extraído")):
             copiados.add(num)
             continue
-        if est not in (FISICO, "No encontrado"):
+        if est not in (FISICO, "No encontrado", "No hallado dentro del PDF"):
             continue
         e = grupos.get(num)
         if e is None:
