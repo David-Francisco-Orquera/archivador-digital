@@ -341,6 +341,10 @@ def _paginas(p: Path, cache: dict) -> int | None:
     return cache[p]
 
 
+_VACIAS = {"de", "del", "la", "las", "el", "los", "y", "e", "a", "al", "en", "por", "para", "con",
+           "nro", "no", "n", "pdf"}
+
+
 class Buscador:
     def __init__(self, archivos: list[Path]):
         self.por_ext: dict[str, list[tuple[str, Path]]] = {}
@@ -388,6 +392,32 @@ class Buscador:
             unicos.append(p)
         return unicos, tipo
 
+
+    def porDocumento(self, documento: str) -> list[Path]:
+        """Archivos cuyo NOMBRE son palabras del documento del indice, p. ej.
+        'ACTA DE RECEPCION DEFINITIVA.pdf' para 'Acta de recepción definitiva del contrato
+        041-GPI-PS-2021'. Gana el nombre mas completo; sin copias repetidas."""
+        doc = set(normalizar(documento).split("_")) - _VACIAS
+        if not doc:
+            return []
+        mejor, puntaje = [], 0
+        for ext, lista in self.por_ext.items():
+            for stem, p in lista:
+                pal = [w for w in stem.split("_") if w and w not in _VACIAS]
+                if not pal or not any(len(w) >= 5 for w in pal) or any(w not in doc for w in pal):
+                    continue
+                n = sum(len(w) for w in pal)
+                if n > puntaje:
+                    mejor, puntaje = [p], n
+                elif n == puntaje:
+                    mejor.append(p)
+        unicos, vistos = [], set()
+        for p in sorted(mejor, key=lambda x: self.orden[x]):
+            h = _huella(p, self.huellas)
+            if h not in vistos:
+                vistos.add(h)
+                unicos.append(p)
+        return unicos
 
     def porCodigo(self, codigos: list[str], excluir: Path) -> list[Path]:
         """PDF sueltos cuyo NOMBRE tiene todos esos numeros de documento (p. ej.
@@ -666,6 +696,16 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
         faltan: list[Resultado] = []
         for ped in ent.pedidos:
             if not _RE_EXT.search(ped.nombre):
+                # sin nombre de archivo ("Consulta pública en el SERCOP..."): se busca un
+                # archivo que se llame como el documento ("ACTA DE RECEPCION DEFINITIVA.pdf")
+                por_doc = buscador.porDocumento(ent.documento)
+                if por_doc:
+                    o = (f"El índice no nombra un archivo; se usó «{por_doc[0].name}» porque su "
+                         "nombre coincide con el documento. Revise que sea el correcto.")
+                    if len(por_doc) > 1:
+                        o += " Otros con nombre parecido: " + ", ".join(x.name for x in por_doc[1:4]) + "."
+                    copias.append((ped, por_doc[0], "Copiado - revisar", o))
+                    continue
                 faltan.append(Resultado(ent, ped, "No encontrado",
                                         observacion="El índice no nombra un archivo (p. ej. una "
                                                     "consulta en un portal): no hay nada que copiar."))
