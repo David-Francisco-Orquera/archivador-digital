@@ -20,6 +20,9 @@ from . import NOMBRE, ULTIMO_DIA, VERSION, cdp, credenciales, nucleo
 
 rutas.NOMBRE = NOMBRE
 
+ESPERA_PREGUNTA = 10   # segundos para contestar «¿Hago clic...?»; después sigue con «No»
+
+
 class _Control:
     """Lo que el modo navegador mira para parar (el recorrido corre en el hilo de la ventana)."""
     def __init__(self, ventana):
@@ -261,7 +264,7 @@ class Ventana(vq.VentanaBase):
         if not ctl.parar:        # (si cerraron el programa, no hay a quién avisarle)
             self.terminado(r)
 
-    def pedir_confirmacion(self, etiqueta: str, pantalla: str, tipo: str) -> str:
+    def pedir_confirmacion(self, etiqueta: str, pantalla: str, tipo: str, segundos: int | None = None) -> str:
         """Antes de un botón como Editar / Iniciar / Nuevo: la persona decide. Devuelve si/no/si_todos/no_todos."""
         from PySide6.QtWidgets import QMessageBox
         caja = QMessageBox(self)
@@ -269,13 +272,30 @@ class Ventana(vq.VentanaBase):
         caja.setIcon(QMessageBox.Icon.Question)
         caja.setText(f"En la pantalla «{pantalla}» hay un botón «{etiqueta}».\n\n"
                      "Si dice que sí, el programa solo hace clic para VER lo que se abre (cuadros, pasos). "
-                     "Nunca pulsa Guardar, Enviar, Eliminar, Firmar ni nada que cambie datos.")
+                     "Nunca pulsa Guardar, Enviar, Eliminar, Firmar ni nada que cambie datos.\n\n"
+                     f"Si no contesta en {ESPERA_PREGUNTA if segundos is None else segundos} segundos, sigue con «No».")
         b_si = caja.addButton("Sí", QMessageBox.ButtonRole.YesRole)
         b_no = caja.addButton("No", QMessageBox.ButtonRole.NoRole)
         b_st = caja.addButton(f"Sí a todos los «{tipo}»", QMessageBox.ButtonRole.AcceptRole)
         b_nt = caja.addButton(f"No a ningún «{tipo}»", QMessageBox.ButtonRole.RejectRole)
         caja.setDefaultButton(b_no)
+        # sin respuesta en ESPERA_PREGUNTA segundos: sigue con «No» (pedido de David)
+        from PySide6.QtCore import QTimer
+        quedan = [ESPERA_PREGUNTA if segundos is None else segundos]
+        b_no.setText(f"No ({quedan[0]})")
+        reloj = QTimer(caja)
+
+        def tic():
+            quedan[0] -= 1
+            if quedan[0] <= 0:
+                reloj.stop()
+                b_no.click()
+            else:
+                b_no.setText(f"No ({quedan[0]})")
+        reloj.timeout.connect(tic)
+        reloj.start(1000)
         caja.exec()
+        reloj.stop()
         r = caja.clickedButton()
         caja.deleteLater()
         return {b_si: "si", b_st: "si_todos", b_nt: "no_todos"}.get(r, "no")

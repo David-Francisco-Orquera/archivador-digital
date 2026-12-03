@@ -129,6 +129,10 @@ def test_ventana_abre_y_busca(sitio, monkeypatch):
     assert w.sitios.count() == 1
     w.buscar_txt.setText("patente")
     w.buscar()
+    import time
+    t0 = time.monotonic()
+    assert w.pedir_confirmacion("Editar", "Proveedores", "editar", segundos=1) == "no"   # nadie contesta: «No»
+    assert time.monotonic() - t0 < 5
     assert w.tabla.rowCount() >= 2
     w.guardar_estado()
     w.close()
