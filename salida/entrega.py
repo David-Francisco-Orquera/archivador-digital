@@ -486,6 +486,74 @@ class LectorGrandes:
             return None
 
 
+def _palabrasHoja(texto: str) -> frozenset:
+    return frozenset(w for w in normalizar(texto).split("_") if len(w) >= 3 and not w.isdigit())
+
+
+def _contenidoEn(chico: Path, grande: Path, buscador: "Buscador", lector: LectorGrandes) -> bool:
+    """True si (casi) todas las hojas de `chico` estan tambien en `grande` (mismo documento,
+    uno con mas hojas o escaneado otra vez). Compara el texto de cada hoja."""
+    na, nb = _paginas(chico, buscador.npags), _paginas(grande, buscador.npags)
+    if not na or not nb or na > nb:
+        return False
+    a = lector.hojas(chico, list(range(na)))
+    b = lector.hojas(grande, list(range(nb)))
+    if a is None or b is None:
+        return False
+    pa = [_palabrasHoja(t) for t in a[0]]
+    pb = [_palabrasHoja(t) for t in b[0]]
+    con_texto = [x for x in pa if len(x) >= 15]
+    if not con_texto:
+        return False      # hojas sin texto legible: no se puede asegurar que sean iguales
+    iguales = sum(1 for x in con_texto
+                  if any(len(x & y) / len(x | y) >= 0.5 for y in pb if y))
+    return iguales / len(con_texto) >= 0.8
+
+
+def _parecidos(a: Path, b: Path) -> bool:
+    """Nombres que pueden ser el mismo documento: igual nombre (sin la fecha del inicio) o
+    los mismos numeros ('Memorando_PCIS-2021-00111-M' y 'Memorando_IMI-PCIS-2021-00111-M')."""
+    sa = normalizar(_RE_FECHA_INICIO.sub("", a.stem))
+    sb = normalizar(_RE_FECHA_INICIO.sub("", b.stem))
+    if sa == sb:
+        return True
+    na = {w.lstrip("0") for w in sa.split("_") if w.isdigit() and len(w) >= 3}
+    nb = {w.lstrip("0") for w in sb.split("_") if w.isdigit() and len(w) >= 3}
+    return bool(na) and (na <= nb or nb <= na)
+
+
+def _quitarRepetidos(copias: list, buscador: "Buscador", lector: LectorGrandes) -> list:
+    """Dentro de una fila del indice: si dos PDF son el mismo documento (aunque tengan otro
+    nombre o uno tenga mas hojas), se queda el de mas hojas y el otro no se copia."""
+    pdfs = [i for i, c in enumerate(copias) if c[1].suffix.lower() == ".pdf"]
+    if len(pdfs) < 2:
+        return copias
+    quitar: dict[int, int] = {}
+    orden = sorted(pdfs, key=lambda i: -(_paginas(copias[i][1], buscador.npags) or 0))
+    for k, i in enumerate(orden):
+        if i in quitar:
+            continue
+        for j in orden[k + 1:]:
+            if j not in quitar and _parecidos(copias[j][1], copias[i][1]) and \
+                    _contenidoEn(copias[j][1], copias[i][1], buscador, lector):
+                quitar[j] = i
+    if not quitar:
+        return copias
+    salida = []
+    for i, (ped, origen, estado, obs) in enumerate(copias):
+        if i in quitar:
+            continue
+        repetidos = [copias[j][1] for j, k in quitar.items() if k == i]
+        if repetidos:
+            nota = " ".join(
+                f"«{r.name}» ({_paginas(r, buscador.npags)} hojas, en {r.parent.name}) es el mismo "
+                f"documento con menos hojas: no se copió." for r in repetidos)
+            obs = " ".join(x for x in (re.sub(r"Hay \d+ archivos distintos con ese nombre; se "
+                                              r"copian todos\.", "", obs).strip(), nota) if x)
+        salida.append((ped, origen, estado, obs))
+    return salida
+
+
 def _partirFila(ent: EntradaIndice, origen: Path, paginas: list[int] | None, buscador: "Buscador",
                 lector: LectorGrandes) -> list[tuple[list[int], str, date | None]]:
     """Fila del indice que nombra VARIOS documentos (facturas, comprobantes...): cada documento
@@ -751,6 +819,8 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
             for c in cands:
                 copias.append((ped, c, "Copiado - revisar" if revisar else "Copiado", " ".join(obs)))
 
+        # el mismo documento dos veces (otro nombre u otra copia con menos hojas): uno solo
+        copias = _quitarRepetidos(copias, buscador, lector)
         # PDF grandes: solo el documento citado, no el expediente entero
         piezas: list[tuple[Pedido, Path, str, str, list[int] | None]] = []
         vistos: set = set()
