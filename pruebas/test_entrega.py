@@ -254,3 +254,29 @@ def test_prefiere_archivo_suelto_y_no_toca_documentos_ya_separados(tmp_path):
     assert por["2"].estado == "Copiado"
     with fitz.open(por["2"].destino) as d:
         assert d.page_count == 12
+
+
+def test_fila_grupo_sale_documento_por_documento(tmp_path):
+    from salida.extraer_documento import esGrupo
+    assert esGrupo("Facturas, comprobantes de retención, reportes SPI e informes")
+    assert esGrupo("Acta Nro. 22-2020 del Concejo y Resolución GAD-MI-135-2020-SG")
+    assert not esGrupo("Memorando PCIS-2020-01161-M (solicitud de certificación presupuestaria)")
+    assert not esGrupo("Informe Técnico del Presupuesto Participativo")
+    hojas = ([["Hoja de relleno del expediente con texto suficiente para leerse."]] * 3
+             + [_oficio("105-2021", "11 de marzo de 2021"),
+                _oficio("IMI-OC-2021-00254-M", "28 de abril de 2021", tipo="Memorando"),
+                _oficio("284-2021", "17 de junio de 2021")])
+    grande = "EDITADO.pdf"
+    origen = tmp_path / "o"
+    _expediente(origen / grande, hojas)
+    idx = tmp_path / "i.docx"
+    _docx(idx, [["27", "Facturas, comprobantes de retención e informes de fiscalización", "2021",
+                 grande + ", pp. 4-6", ""]])
+    r = crearEntrega(idx, [origen], tmp_path / "E")
+    nombres = sorted(x.destino.name for x in r["resultados"])
+    assert nombres == ["01-1 - 11 mar 2021 - Oficio Nro. 105-2021.pdf",
+                       "01-2 - 28 abr 2021 - Memorando Nro. IMI-OC-2021-00254-M.pdf",
+                       "01-3 - 17 jun 2021 - Oficio Nro. 284-2021.pdf"]
+    for x in r["resultados"]:
+        with fitz.open(x.destino) as d:
+            assert d.page_count == 1
