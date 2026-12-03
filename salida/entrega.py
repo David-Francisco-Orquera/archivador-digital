@@ -436,6 +436,59 @@ class LectorGrandes:
                 self.leidos[pdf] = e
         return self.leidos[pdf]
 
+    def hojas(self, pdf: Path, paginas: list[int]) -> tuple[list[str], list[float]] | None:
+        """Texto de esas hojas (0-based); solo se pasa OCR a esas. None si no se pudo leer."""
+        leido = self.leidos.get(pdf)
+        if isinstance(leido, tuple):
+            textos = leido[0]
+            return [textos[p] for p in paginas], [100.0] * len(paginas)
+        try:
+            from salida.escaneado import CacheOcr, textoPaginas
+            if self.config is None:
+                from config.cargador import cargarConfig
+                self.config = cargarConfig()
+            if self.cache is None:
+                self.cache = CacheOcr(Path(self.cache_ruta) if self.cache_ruta else None)
+            leidas = textoPaginas(pdf, self.config, self.cache, avance=self.avance, solo=list(paginas),
+                                  etiqueta=f"Leyendo {pdf.name} para separar sus documentos: ")
+            return [leidas[p][0] for p in paginas], [float(leidas[p][1]) for p in paginas]
+        except Exception:
+            return None
+
+
+def _partirFila(ent: EntradaIndice, origen: Path, paginas: list[int] | None, buscador: "Buscador",
+                lector: LectorGrandes) -> list[tuple[list[int], str, date | None]]:
+    """Fila del indice que nombra VARIOS documentos (facturas, comprobantes...): cada documento
+    por separado, con su propio nombre. [] si no es una fila-grupo o no hay mas de uno."""
+    from salida import extraer_documento as ed
+    if origen.suffix.lower() != ".pdf" or not ed.esGrupo(ent.documento):
+        return []
+    hojas = paginas if paginas is not None else list(range(_paginas(origen, buscador.npags) or 0))
+    if len(hojas) < 2:
+        return []
+    leido = lector.hojas(origen, hojas)
+    if leido is None:
+        return []
+    docs = ed.partirGrupo(*leido)
+    if len(docs) < 2:
+        return []
+    global _TIPOS_VALIDOS
+    if _TIPOS_VALIDOS is None:
+        from extraccion.metadatos import ExtractorMetadatos
+        _TIPOS_VALIDOS = set(ExtractorMetadatos().tipos)
+    salida = []
+    for rel, meta in docs:
+        try:
+            f = date.fromisoformat(meta["fecha"]) if meta["fecha"] else None
+        except ValueError:
+            f = None
+        salida.append(([hojas[i] for i in rel],
+                       ed.nombreDocumento(meta, _TIPOS_VALIDOS, leido[0][rel[0]]), f))
+    return salida
+
+
+_TIPOS_VALIDOS = None
+
 
 def _decidirPdf(ent: EntradaIndice, ped: Pedido, origen: Path, buscador: "Buscador",
                 lector: LectorGrandes, citas: int, convenio: str):
@@ -686,14 +739,32 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
             vistos.add(clave)
             piezas.append((ped, origen, estado, obs, paginas))
 
-        if piezas:
+        # filas que nombran varios documentos: cada uno por separado con su nombre
+        finales: list[tuple] = []   # (pedido, origen, estado, obs, paginas, nombre_doc, fecha)
+        for ped, origen, estado, obs, paginas in piezas:
+            partes = _partirFila(ent, origen, paginas, buscador, lector)
+            if not partes:
+                finales.append((ped, origen, estado, obs, paginas, None, None))
+                continue
+            from salida.extraer_documento import rangoTexto
+            if estado.startswith("Copiado"):
+                estado = EXTRAIDO_REVISAR if estado != "Copiado" else EXTRAIDO
+            for j, (hojas, nom, f) in enumerate(partes, start=1):
+                o = (f"Documento {j} de {len(partes)} de esta fila del índice (hojas "
+                     f"{rangoTexto(hojas)} de «{origen.name}»). Nombre y fecha leídos del documento.")
+                finales.append((ped, origen, estado, o, hojas, nom, f))
+
+        if finales:
             numero += 1
         prefijo = f"{numero:0{ancho}d}"
-        for k, (ped, origen, estado, obs, paginas) in enumerate(piezas, start=1):
-            pre = prefijo if len(piezas) == 1 else f"{prefijo}-{k}"
-            if paginas is not None:
+        sub = len(str(len(finales)))
+        for k, (ped, origen, estado, obs, paginas, nom_doc, f_doc) in enumerate(finales, start=1):
+            pre = prefijo if len(finales) == 1 else f"{prefijo}-{k:0{sub}d}"
+            from salida.extraer_documento import nombreSeguro
+            if nom_doc:
+                nombre = nombreLegible(pre, Path(nombreSeguro(nom_doc) + ".pdf"), f_doc)
+            elif paginas is not None:
                 # con el nombre del documento tal como esta en el indice
-                from salida.extraer_documento import nombreSeguro
                 base = Path(nombreSeguro(ent.documento or origen.stem) + ".pdf")
                 nombre = nombreLegible(pre, base, ent.fecha or _fechaDelArchivo(ent, origen))
             else:

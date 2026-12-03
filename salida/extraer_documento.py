@@ -29,7 +29,8 @@ _RE_NUMS_RANGO = re.compile(r"(\d{1,4})(?:\s*(?:-|–|a|al)\s*(\d{1,4}))?")
 TIPOS = ("oficio", "memorando", "acta", "certificacion", "certificado", "comprobante", "factura",
          "contrato", "convenio", "informe", "resolucion", "planilla", "solicitud", "orden",
          "notificacion", "credencial", "estudio", "presupuesto", "adenda", "garantia", "poliza",
-         "reporte", "registro", "cronograma", "liquidacion")
+         "reporte", "registro", "cronograma", "liquidacion", "convocatoria", "compromiso",
+         "impresion", "poliza")
 _MESES = ("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre",
           "octubre", "noviembre", "diciembre")
 _RE_CODIGO = re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9]+(?:\s?[-/–]\s?[A-Za-z0-9]+)+(?![A-Za-z0-9])")
@@ -310,3 +311,97 @@ def nombreSeguro(texto: str, largo: int = 110) -> str:
     if len(t) > largo:
         t = t[:largo].rsplit(" ", 1)[0].rstrip(" .,-(")
     return t or "Documento"
+
+
+# ====================================================== filas que citan VARIOS documentos
+_PLURALES = ("facturas", "comprobantes", "planillas", "oficios", "memorandos", "actas", "informes",
+             "reportes", "impresiones", "resoluciones", "contratos", "certificaciones", "polizas",
+             "garantias", "notificaciones", "solicitudes", "documentos", "habilitantes", "pagos")
+
+
+def esGrupo(documento: str) -> bool:
+    """La fila del indice nombra varios documentos: 'Facturas, comprobantes…',
+    'Acta 22-2020 y Resolución…', 'Primer desembolso: Memorando…, comprobante…'.
+    Lo que va entre parentesis es descripcion y no cuenta."""
+    sin_par = re.sub(r"\([^)]*\)", " ", documento or "")
+    trozos = [textoNorm(x).strip("_") for x in re.split(r"[,;:]| y | e ", sin_par)]
+    primeras = [x.split("_")[0] for x in trozos if x]
+    if primeras and primeras[0] in _PLURALES:
+        return True
+    return sum(1 for w in primeras if w in TIPOS or w in _PLURALES) >= 2
+
+
+def _mismoNumero(a: str, b: str) -> bool:
+    ka, kb = claveCodigo(a).strip("_"), claveCodigo(b).strip("_")
+    return bool(ka and kb) and (ka.endswith(kb) or kb.endswith(ka))
+
+
+def partirGrupo(textos: list[str], confs: list[float]) -> list[tuple[list[int], dict]]:
+    """Separa en documentos las hojas de una fila-grupo (indices relativos a `textos`).
+    Los pedazos seguidos con el mismo numero (hojas que repiten el encabezado) se juntan."""
+    docs = separar(textos, confs)
+    juntos: list[tuple[list[int], dict]] = []
+    for paginas, meta in sorted(docs, key=lambda d: d[0][0]):
+        if juntos and meta["numero"] and _mismoNumero(meta["numero"], juntos[-1][1]["numero"]) \
+                and paginas[0] == juntos[-1][0][-1] + 1:
+            prev = juntos[-1]
+            m = dict(prev[1])
+            if len(meta["numero"]) > len(m["numero"]):
+                m["numero"] = meta["numero"]
+            m["fecha"] = m["fecha"] or meta["fecha"]
+            juntos[-1] = (prev[0] + paginas, m)
+        else:
+            juntos.append((list(paginas), dict(meta)))
+    return juntos
+
+
+_RE_MEMBRETE = re.compile(r"gobierno|descentraliz|parroquial|administraci[oó]n\s*\d|municipio|alcald|"
+                          r"rep[uú]blica|ecuador|imbabura|ibarra|direcci[oó]n:|tel[eé]fono|e-?mail",
+                          re.IGNORECASE)
+
+
+def tituloDe(texto: str) -> str:
+    """Titulo del documento leido de su primera hoja ('INFORME No 1 ADMINISTRADOR CONTRATO
+    Nº 003-MCO-GADAM-2021', 'Reporte SPI del Banco Central'...). '' si no hay uno claro."""
+    t = textoNorm(texto)
+    if "_banco_central_" in t and "_spi" in t:
+        return "Reporte SPI del Banco Central"
+    lineas = [" ".join(x.split()) for x in (texto or "").splitlines()]
+    lineas = [x for x in lineas if len(x) >= 4]
+    for i, l in enumerate(lineas[:18]):
+        if _RE_MEMBRETE.search(l):
+            continue
+        letras = [c for c in l if c.isalpha()]
+        if len(letras) < 5 or sum(c.isupper() for c in letras) / len(letras) < 0.7:
+            continue
+        primera = textoNorm(l).strip("_").split("_")[0]
+        if primera not in TIPOS and primera not in _PLURALES:
+            continue
+        titulo = l
+        sig = lineas[i + 1] if i + 1 < len(lineas) else ""
+        if sig and not _RE_MEMBRETE.search(sig) and (
+                len(l) < 25 or (not re.search(r"\d", l) and re.search(r"\d+-[A-Z]", sig))):
+            titulo += " " + sig
+        titulo = re.sub(r"\b(?:N\s?[º°o!]{1,2}|Nro)\.?\s*(?=\d)", "Nro. ", titulo)
+        titulo = re.sub(r"[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9 .,/-]+", "", titulo.replace("·", "-"))
+        titulo = " ".join(titulo.split()).strip(" .,-")
+        titulo = titulo[:100].rsplit(" ", 1)[0] if len(titulo) > 100 else titulo
+        # "INFORME DE ADMINISTRACIÓN" -> "Informe de administración" (los codigos quedan igual)
+        palabras = [w if re.search(r"\d|-", w) or w == "Nro." else w.lower() for w in titulo.split()]
+        titulo = " ".join(palabras)
+        return titulo[:1].upper() + titulo[1:]
+    return ""
+
+
+def nombreDocumento(meta: dict, tipos_validos, texto: str = "") -> str:
+    """'Oficio Nro. 105-2021' / titulo leido de la hoja / 'Documento'."""
+    tipo = meta.get("tipo") or ""
+    numero = re.sub(r"[^\w./-]+", "", meta.get("numero") or "")
+    if tipo in tipos_validos and numero and tipo not in ("Informe", "Documento"):
+        return f"{tipo} Nro. {numero}"
+    titulo = tituloDe(texto)
+    if titulo:
+        return titulo
+    if tipo not in tipos_validos:
+        tipo = "Documento"
+    return f"{tipo} Nro. {numero}" if numero else tipo
