@@ -3,7 +3,8 @@
 Origen: regla de David 2026-11-30 (nuevo). Usa la misma forma de guardar el estado que
 piezas/licencia.py (firmado con HMAC, en dos lugares ocultos).
 
-- Hasta el último día (inclusive) el programa abre normal; los últimos días avisa cuántos quedan.
+- Hasta el último día (inclusive) el programa abre normal, SIN avisos previos (David 2026-12-03:
+  nada de "va a caducar en X días").
 - Desde el día siguiente ya no abre: muestra un aviso y se cierra.
 - Si atrasan el reloj de la PC (más de 1 día antes del último día visto), también se cierra.
 - Si el archivo de estado se edita a mano, deja de valer y el programa no abre.
@@ -13,7 +14,7 @@ piezas/licencia.py (firmado con HMAC, en dos lugares ocultos).
 No depende de otras piezas ni de Qt: en un programa que ya existía (al sacar su versión nueva) se
 COPIA este archivo a su paquete y se agregan 2 líneas al inicio de su main():
     from .caducidad import Caducidad, detener_si_vencio
-    detener_si_vencio(Caducidad("Base de convenios", "2026-12-30"))   # aviso de Windows y sale
+    detener_si_vencio(Caducidad("Base de convenios", "2026-12-30"))   # si venció: aviso de Windows y sale
 
 Uso en programas nuevos (ya lo trae la plantilla):
     from piezas.caducidad import Caducidad
@@ -32,9 +33,6 @@ import re
 import sys
 from datetime import date, timedelta
 from pathlib import Path
-
-AVISAR_DIAS = 7   # desde cuántos días antes se avisa al abrir
-
 
 class Caducidad:
     def __init__(self, programa: str, ultimo_dia: str | date, sitios: list[Path] | None = None):
@@ -111,7 +109,7 @@ class Caducidad:
                 "dias_restantes": max(0, (self.ultimo_dia - hoy).days), "motivo": motivo}
 
     def mensaje(self, est: dict | None = None) -> str:
-        """Texto para la gente ('' si no hay nada que decir)."""
+        """Texto para la gente: solo cuando ya no puede abrir ('' mientras esté vigente, sin avisos previos)."""
         est = est or self.estado()
         fecha = self.ultimo_dia.strftime("%d/%m/%Y")
         if est["motivo"] == "reloj":
@@ -120,10 +118,6 @@ class Caducidad:
         if not est["vigente"]:
             return (f"Esta versión de {self.programa} funcionó hasta el {fecha} y ya no se puede usar.\n"
                     "Pida la versión nueva a David (o use actualizar.bat si ya está publicada).")
-        if est["dias_restantes"] <= AVISAR_DIAS:
-            d = est["dias_restantes"]
-            cuando = "hoy es el último día" if d == 0 else f"quedan {d} día{'s' if d != 1 else ''}"
-            return f"Esta versión de {self.programa} funciona hasta el {fecha} ({cuando})."
         return ""
 
 
@@ -140,12 +134,10 @@ def _cuadro(texto: str, titulo: str, error: bool) -> None:
 
 
 def detener_si_vencio(cad: "Caducidad") -> None:
-    """Para programas que NO usan ventana_qt.arrancar: si caducó, avisa y sale; los últimos días avisa.
-    Llamar al inicio de main(), después de atender --diagnostico."""
+    """Para programas que NO usan ventana_qt.arrancar: si caducó, avisa y sale; si no, sigue sin decir nada.
+    Llamar al inicio de main(), después de atender --diagnostico (y después de
+    actualizacion.actualizar_al_abrir(), así una versión vencida se cambia sola por la nueva)."""
     est = cad.estado()
-    texto = cad.mensaje(est)
     if not est["vigente"]:
-        _cuadro(texto, "Programa vencido", True)
+        _cuadro(cad.mensaje(est), "Programa vencido", True)
         sys.exit(0)
-    if texto:
-        _cuadro(texto, "Aviso", False)

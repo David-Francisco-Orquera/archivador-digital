@@ -129,10 +129,10 @@ def test_caducidad(tmp_path):
     cad = Caducidad("Prueba", "2026-12-30", sitios=sitios)
     e = cad.estado(dt.date(2026, 11, 30))
     assert e["vigente"] and e["dias_restantes"] == 30 and cad.mensaje(e) == ""
-    e = cad.estado(dt.date(2026, 12, 27))
-    assert e["vigente"] and "quedan 3 días" in cad.mensaje(e)
-    e = cad.estado(dt.date(2026, 12, 30))           # último día: todavía funciona
-    assert e["vigente"] and "último día" in cad.mensaje(e)
+    e = cad.estado(dt.date(2026, 12, 27))           # sin avisos previos (David 2026-12-03)
+    assert e["vigente"] and cad.mensaje(e) == ""
+    e = cad.estado(dt.date(2026, 12, 30))           # último día: todavía funciona, sin aviso
+    assert e["vigente"] and cad.mensaje(e) == ""
     e = cad.estado(dt.date(2026, 12, 31))           # desde el 31: ya no
     assert not e["vigente"] and e["motivo"] == "fecha" and "ya no se puede usar" in cad.mensaje(e)
     # atrasar el reloj después de haberlo visto vencido: tampoco
@@ -253,6 +253,40 @@ def test_actualizacion_sin_configuracion(tmp_path, monkeypatch):
     assert actualizacion._numeros("1.10") > actualizacion._numeros("1.9")
 
 
+def test_actualizar_al_abrir(tmp_path, monkeypatch):
+    """Al abrir: sin versión nueva sigue; con versión nueva lanza el actualizador una vez por día y versión."""
+    from piezas import actualizacion
+    monkeypatch.setattr(rutas, "carpeta_programa", lambda: tmp_path)
+    monkeypatch.setattr(actualizacion.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(actualizacion.sys, "argv", ["prog.exe"])
+    lanzados = []
+    monkeypatch.setattr(actualizacion, "lanzar", lambda salir=True, automatico=False: lanzados.append(automatico) or True)
+    monkeypatch.setattr(actualizacion, "hay_version_nueva", lambda tiempo=8.0: None)
+    assert actualizacion.actualizar_al_abrir() is False and lanzados == []        # sin internet / al día
+    monkeypatch.setattr(actualizacion, "hay_version_nueva", lambda tiempo=8.0: "1.3")
+    assert actualizacion.actualizar_al_abrir() is True and lanzados == [True]     # versión nueva: actualiza
+    assert actualizacion.actualizar_al_abrir() is False and lanzados == [True]    # si falló, hoy no insiste
+    monkeypatch.setattr(actualizacion, "hay_version_nueva", lambda tiempo=8.0: "1.4")
+    assert actualizacion.actualizar_al_abrir() is True                            # otra versión: sí
+    monkeypatch.setattr(actualizacion.sys, "argv", ["prog.exe", "--sin-actualizar"])
+    monkeypatch.setattr(actualizacion, "hay_version_nueva", lambda tiempo=8.0: "1.5")
+    assert actualizacion.actualizar_al_abrir() is False                           # reabierto tras un fallo
+
+
+def test_actualizar_al_abrir_sin_internet(tmp_path, monkeypatch):
+    """Con actualizacion.json pero sin conexión: sigue al instante, sin error."""
+    import json
+    from piezas import actualizacion
+    monkeypatch.setattr(rutas, "carpeta_programa", lambda: tmp_path)
+    monkeypatch.setattr(actualizacion.sys, "argv", ["prog.exe"])
+    (tmp_path / "actualizacion.json").write_text(json.dumps({"programa": "P", "exe": "P.exe",
+                                                             "version_url": "http://127.0.0.1:9/no-hay"}))
+    (tmp_path / "version.txt").write_text("1.0")
+    inicio = time.time()
+    assert actualizacion.actualizar_al_abrir() is False
+    assert time.time() - inicio < 5
+
+
 def test_argumentos_sin_consola(tmp_path):
     from piezas.empaquetar import BIBLIOTECA, Paquete, argumentos
     a = argumentos(Paquete("X", tmp_path / "x.pyw", tmp_path, "1.0"), tmp_path / "d", tmp_path / "b")
@@ -332,6 +366,24 @@ def test_actualizador_windows(tmp_path):
     assert (app / "viejo.txt").read_text() == "v2"
     assert (app / "datos" / "mio.txt").read_text() == "no tocar"
     assert not (app / "_anterior").exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="actualizar.ps1 solo corre en Windows")
+def test_actualizador_falla_y_deja_todo_igual(tmp_path):
+    """Modo automático (al abrir el programa): si el zip no se puede bajar, no muestra carteles y no toca nada."""
+    import json
+    from piezas.empaquetar import BIBLIOTECA
+    app = tmp_path / "Prog"
+    app.mkdir()
+    (app / "Prog.exe").write_text("v1")
+    (app / "actualizacion.json").write_text(json.dumps({"programa": "Prog", "exe": "Prog.exe",
+                                                        "zip": (tmp_path / "no-existe.zip").as_uri()}), encoding="utf-8")
+    r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                        str(BIBLIOTECA / "actualizador" / "actualizar.ps1"), "-Carpeta", str(app),
+                        "-SinPreguntar", "-Automatico", "-NoAbrir"], capture_output=True, timeout=300,
+                       creationflags=0x08000000)
+    assert r.returncode == 1
+    assert (app / "Prog.exe").read_text() == "v1" and not (app / "_anterior").exists()
 
 
 def test_actualizacion_lleva_llave_de_lectura(tmp_path, monkeypatch):
