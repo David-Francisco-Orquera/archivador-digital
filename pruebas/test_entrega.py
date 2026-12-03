@@ -280,3 +280,20 @@ def test_fila_grupo_sale_documento_por_documento(tmp_path):
     for x in r["resultados"]:
         with fitz.open(x.destino) as d:
             assert d.page_count == 1
+
+
+def test_sin_nombre_de_archivo_busca_por_el_documento(tmp_path):
+    origen = tmp_path / "o"
+    _pdf(origen / "ACTA DE RECEPCION DEFINITIVA.pdf", texto="def")
+    _pdf(origen / "ACTA DE RECEPCION PROVISIONAL.pdf", texto="prov")
+    _pdf(origen / "ANTICIPO.pdf", texto="ant")
+    idx = tmp_path / "i.docx"
+    consulta = "Consulta pública en el Sistema Oficial de Contratación Pública (www.compraspublicas.gob.ec)"
+    _docx(idx, [["41", "Acta de recepción definitiva del contrato 041-GPI-PS-2021", "22/02/2022", consulta, ""],
+                ["39", "Reporte BCE del anticipo al contratista", "25/10/2021", consulta, ""],
+                ["38", "Publicación del proceso en el portal", "02/06/2021", consulta, ""]])
+    r = crearEntrega(idx, [origen], tmp_path / "E")
+    por = {x.entrada.numero: x for x in r["resultados"]}
+    assert por["41"].estado == "Copiado - revisar" and por["41"].origen.name == "ACTA DE RECEPCION DEFINITIVA.pdf"
+    assert por["39"].origen.name == "ANTICIPO.pdf"
+    assert por["38"].estado == "No encontrado"
