@@ -128,6 +128,20 @@ BARRAS DE AVANCE (pantallas 8 y 9)
   con el siguiente. Queda como OMITIDO en el resultado y en el inventario; lo ya leido
   de el se guarda, asi la proxima vez avanza mas rapido.
 
+COMPRIMIR Y DIVIDIR PARA QUIPUX (pantalla 10)
+- Quipux acepta archivos de maximo 10 MB. Elija el RAR (o ZIP, 7z, o la carpeta) con los
+  PDF de respaldo y pulse "Comprimir y dividir".
+- Orden: por nombre (los que empiezan con AAAA-MM-DD quedan cronologicos) o segun un .txt
+  con un nombre de archivo por linea (con o sin .pdf, sin importar tildes ni mayusculas).
+  Los PDF que no esten en el .txt van al final y se avisa.
+- Comprime en escala de grises a 150 ppp (marque "Dejar a color" si hace falta) y une todo
+  en partes de maximo 9,5 MB: <NOMBRE>_ANEXO_parte_1_de_N.pdf. Ningun documento se corta,
+  salvo que uno solo pase del limite (entonces se divide por paginas).
+- Queda en una carpeta NUEVA <NOMBRE>_QUIPUX al lado del RAR, con <NOMBRE>_CONTROL.xlsx y
+  <NOMBRE>_CONTROL.txt (partes, documentos, paginas, peso original y final). Los originales
+  no se tocan; lo descomprimido va a una carpeta temporal que se borra al terminar.
+- Para abrir RAR usa 7-Zip, que va incluido en la carpeta 7zip (licencia en 7zip\\License.txt).
+
 ACTUALIZAR A UNA VERSION NUEVA SIN PERDER LO APRENDIDO
 Doble clic en "actualizar.bat" (en esta misma carpeta): baja la version nueva, cierra el
 Archivador, cambia los archivos y lo vuelve a abrir. Si algo falla, todo queda como estaba.
@@ -146,6 +160,28 @@ A mano (sin internet o si el actualizador no funciona):
 
 # datos que aprende cada equipo: nunca se copian al paquete (pisarian los del usuario)
 NO_COPIAR = {"tipos_aprendidos.json"}
+
+
+def agregar7zip(app: Path) -> None:
+    """7-Zip portable (7z.exe + 7z.dll) para abrir RAR en la pantalla 10. Licencia GNU LGPL con la
+    restriccion de unRAR (se puede repartir gratis; no permite crear RAR): va License.txt al lado.
+    Se toma del 7-Zip instalado en el equipo que arma (GitHub Actions lo trae) o de SIETE_ZIP."""
+    origenes = [os.environ.get("SIETE_ZIP", "")]
+    for pf in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"):
+        if os.environ.get(pf):
+            origenes.append(os.path.join(os.environ[pf], "7-Zip"))
+    for o in origenes:
+        if o and (Path(o) / "7z.exe").exists() and (Path(o) / "7z.dll").exists():
+            destino = app / "7zip"
+            destino.mkdir(exist_ok=True)
+            for nombre in ("7z.exe", "7z.dll", "License.txt", "readme.txt"):
+                if (Path(o) / nombre).exists():
+                    shutil.copy2(Path(o) / nombre, destino / nombre)
+            print("7-Zip incluido desde", o)
+            return
+    if os.environ.get("GITHUB_ACTIONS"):
+        raise SystemExit("ERROR: no se encontro 7-Zip para incluirlo (hace falta para abrir RAR).")
+    print("AVISO: no se encontro 7-Zip; el paquete no podra abrir RAR (ZIP y carpetas si).")
 
 
 def agregarActualizador(app: Path) -> None:
@@ -223,6 +259,7 @@ def main() -> int:
     for vacia in ("salida", "logs", "datos"):
         (APP / vacia).mkdir(exist_ok=True)
     (APP / "LEEME.txt").write_text(LEEME, encoding="utf-8-sig")
+    agregar7zip(APP)
     agregarActualizador(APP)
     (APP / "Diagnostico.bat").write_text(
         '@echo off\r\ncd /d "%~dp0"\r\nstart "" Archivador.exe --diagnostico\r\n', encoding="ascii")
