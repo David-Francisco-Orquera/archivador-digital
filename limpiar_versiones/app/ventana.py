@@ -15,9 +15,10 @@ from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QHBoxLayout, QLab
 
 from piezas import rutas
 from piezas import ventana_qt as vq
+from piezas.caducidad import Caducidad
 from piezas.diagnostico import Diagnostico
 
-from . import EXE, NOMBRE, VERSION, catalogo, nucleo  # noqa: F401
+from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, catalogo, nucleo  # noqa: F401
 
 rutas.NOMBRE = NOMBRE
 COLUMNAS = ["Mover", "Programa", "Estado", "Por qué", "Dónde está", "Versión", "Fecha", "Tamaño", "Datos suyos adentro"]
@@ -347,4 +348,5 @@ def diagnostico(silencioso: bool) -> int:
 
 
 def main() -> int:
-    return vq.arrancar(Ventana, diagnostico=diagnostico, nombre=NOMBRE)
+    return vq.arrancar(Ventana, diagnostico=diagnostico, nombre=NOMBRE,
+                       caducidad=Caducidad(NOMBRE, ULTIMO_DIA))
