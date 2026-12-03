@@ -124,7 +124,7 @@ def test_licencia(tmp_path):
 
 
 # ----------------------------------------------------------------------------- caducidad
-def test_caducidad(tmp_path):
+def test_caducidad(tmp_path, monkeypatch):
     sitios = [tmp_path / "a" / "uno.dat", tmp_path / "b" / "dos.bin"]
     cad = Caducidad("Prueba", "2026-12-30", sitios=sitios)
     e = cad.estado(dt.date(2026, 11, 30))
@@ -148,6 +148,8 @@ def test_caducidad(tmp_path):
     (tmp_path / "c.dat").write_bytes(b"cualquier cosa")
     assert cad2.estado(dt.date(2026, 11, 30))["motivo"] == "alterado"
     # programas existentes: detener_si_vencio sale si caducó, sigue si no
+    import piezas.caducidad as _cad
+    monkeypatch.setattr(_cad, "_cuadro", lambda *a, **k: None)   # sin cuadro que espere un clic
     detener_si_vencio(Caducidad("Prueba3", "2099-12-30", sitios=[tmp_path / "d.dat"]))
     with pytest.raises(SystemExit):
         detener_si_vencio(Caducidad("Prueba4", "2000-01-01", sitios=[tmp_path / "e.dat"]))
