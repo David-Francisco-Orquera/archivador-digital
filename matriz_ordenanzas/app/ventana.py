@@ -240,6 +240,9 @@ class Ventana(vq.VentanaBase):
         self.boton("Siguiente ▶", lambda: self.ir_sugerencia(1), sug, "Va a la próxima celda marcada")
         self.btn_usar = self.boton("✓ Usar lo del informe", self.usar_sugerencia, sug,
                                    "Cambia esa celda en su matriz por lo que dice el informe (antes guarda un respaldo)")
+        self.btn_usar_col = self.boton("✓ … en toda la columna", self.usar_sugerencia_columna, sug,
+                                       "Usa lo del informe en TODAS las celdas marcadas de esta columna "
+                                       "(por ejemplo, todos los Resultados). Antes guarda un respaldo.")
         self.btn_dejar = self.boton("Dejar como está", self.dejar_sugerencia, sug,
                                     "Lo que pusieron está bien: no se cambia y se pasa a la siguiente")
         self.txt_propio = QLineEdit()
@@ -965,6 +968,7 @@ class Ventana(vq.VentanaBase):
     def _botones_sugerencia(self):
         actual = self._actual_toda()
         self.btn_usar.setEnabled(actual in self.sugerencias and actual in self._marcadas())
+        self.btn_usar_col.setEnabled(actual is not None and any(k == actual[1] for _, k in self.sugerencias))
         self.btn_dejar.setEnabled(actual in self._marcadas())
         self.btn_propio.setEnabled(actual is not None)
 
@@ -1016,6 +1020,30 @@ class Ventana(vq.VentanaBase):
         self.txt_propio.clear()
         filas_txt = ", ".join(str(x) for x, _ in sorted(cambios))
         self._repintar_y_seguir(f"Escrito en su matriz (fila {filas_txt}). La versión anterior quedó en respaldos.")
+
+    def usar_sugerencia_columna(self):
+        actual = self._actual_toda()
+        if actual is None or self.ruta_matriz is None:
+            return self.estado.setText("Primero haga clic en una celda de la columna que quiere corregir.")
+        clave = actual[1]
+        cambios = {(x, k): v for (x, k), v in self.sugerencias.items()
+                   if k == clave and k in self.revision.get(x, {})}
+        if not cambios:
+            return self.estado.setText("En esa columna no hay sugerencias del informe para usar.")
+        nombre = nucleo.COLUMNAS[nucleo.CLAVES.index(clave)][2]
+        if not self.pregunta(f"¿Poner lo que dicen los informes en {len(cambios)} celdas de la columna «{nombre}»?\n"
+                             "Antes se guarda un respaldo de su matriz."):
+            return
+        try:
+            matriz.cambiar_celdas(self.ruta_matriz, cambios)
+        except PermissionError as e:
+            return self.error(str(e))
+        for x, k in cambios:
+            self.revision.get(x, {}).pop(k, None)
+            self.sugerencias.pop((x, k), None)
+        self.revision = {x: v for x, v in self.revision.items() if v}
+        self._repintar_y_seguir(f"Listo: {len(cambios)} celdas de «{nombre}» corregidas con lo del informe. "
+                                "La versión anterior quedó en respaldos.")
 
     def dejar_sugerencia(self):
         actual = self._actual_toda()

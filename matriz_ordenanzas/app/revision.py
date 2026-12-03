@@ -212,8 +212,8 @@ def guardar_copia(ruta: str | Path, h: Hallazgos, destino: str | Path | None = N
 
 # ------------------------------------------------------------------ comparar con los informes
 _CAMPOS_COMPARAR = ["direccion", "servidor", "desde", "hasta", "ordenanza", "articulo", "obligacion", "acciones",
-                    "estado", "evidencia", "resultado", "dificultad"]
-_LISTAS = {"resultado", "dificultad"}     # pueden traer varios: lo de su artículo + lo general del informe
+                    "estado", "evidencia", "resultado", "fuente", "dificultad"]
+_LISTAS = {"resultado", "fuente", "dificultad"}     # pueden traer varios: lo de su artículo + lo general del informe
 
 
 def _partes(t: str) -> list[str]:

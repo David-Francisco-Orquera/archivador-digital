@@ -410,6 +410,7 @@ def _parecidos(texto: str, filas: list[dict[str, Celda]]) -> list[float]:
 
 _NADA = re.compile(r"^\W*(NINGUN[OA]?|NADA|SIN\s+(DIFICULTAD|NOVEDAD)|NO\s+EXISTE|NO\s+HAY|N/?A\b)")
 GENERAL = "Es general del informe (no es de un solo artículo): va en todas sus filas."
+GENERAL_RESULTADOS = "Los resultados (sección 4) son de toda la ordenanza: van todos en todas las filas del informe."
 
 
 def destino(d: dict[str, str], filas: list[dict[str, Celda]], principal: str = "") -> tuple[list[int], str, str]:
@@ -446,7 +447,7 @@ def destino(d: dict[str, str], filas: list[dict[str, Celda]], principal: str = "
     return list(range(n)), "general", GENERAL
 
 
-def repartir(r: Resultado, tablas, reglas, claves, fila_base, poner) -> list[dict[str, str]]:
+def repartir(r: Resultado, tablas, reglas, claves, fila_base, poner, todo_general: bool = False) -> list[dict[str, str]]:
     """Indicadores (sección 4) o dificultades (sección 5): lo de un artículo a su fila, lo general a todas."""
     mapa_, filas_ = _tabla_con_encabezado(tablas, reglas, 2)
     items = []
@@ -463,7 +464,11 @@ def repartir(r: Resultado, tablas, reglas, claves, fila_base, poner) -> list[dic
         r.filas.append(nueva)
     por_fila: dict[int, list[tuple[dict, str, str]]] = {i: [] for i in range(len(r.filas))}
     for d in items:
-        filas_d, como, nota = destino(d, r.filas, claves[0])
+        if todo_general:
+            filas_d, como, nota = list(range(len(r.filas))), ("unica" if len(r.filas) == 1 else "general"), (
+                "" if len(r.filas) == 1 else GENERAL_RESULTADOS)
+        else:
+            filas_d, como, nota = destino(d, r.filas, claves[0])
         for i in filas_d:
             por_fila[i].append((d, como, nota))
     for i, lista in por_fila.items():
@@ -610,7 +615,9 @@ def extraer(inf: lector.Informe, tecnico: str = "") -> Resultado:
         r.filas.append(fila)
 
     # 4 y 5: lo que es de un artículo va a su fila; lo general del informe va en TODAS sus filas
-    repartir(r, inf.tablas("indicadores"), _REG_IND, ["resultado", "fuente"], fila_base, poner)
+    # Sección 4: los resultados son de toda la ordenanza (la tabla no tiene artículo; un «Art. 38» en la fuente
+    # es la fuente de verificación, no la fila): TODOS van en TODAS las filas del informe (David, 2026-12-03).
+    repartir(r, inf.tablas("indicadores"), _REG_IND, ["resultado", "fuente"], fila_base, poner, todo_general=True)
     repartir(r, inf.tablas("dificultades"), _REG_DIF, ["dificultad", "causa", "accion", "responsable"],
              fila_base, poner)
     _no_aplica_sin_datos(r)

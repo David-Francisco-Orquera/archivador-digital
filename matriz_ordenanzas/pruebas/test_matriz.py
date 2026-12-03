@@ -30,14 +30,11 @@ def _revisar_ejemplo(r):
     assert f0["desde"].estado == "ok"
     assert [f["estado"].valor for f in r.filas] == ["Cumplida", "Parcial", "Pendiente"]
     assert r.filas[1]["estado"].estado == "revisar"           # "En proceso" -> Parcial, a confirmar
-    # Indicadores: el que cita el Art. 12 va a su fila, el que habla de las visitas va a la del Art. 18
-    # (amarillo, sin artículo) y el general (420 personas) va en TODAS las filas.
-    assert f0["resultado"].valor == "1) 1 campaña de separación realizada\n2) 420 personas capacitadas"
-    assert f0["resultado"].estado == "ok"
-    assert r.filas[1]["resultado"].valor == "1) 5 visitas de control\n2) 420 personas capacitadas"
-    assert r.filas[1]["resultado"].estado == "revisar"
-    assert r.filas[2]["resultado"].valor == "420 personas capacitadas"
-    assert r.filas[2]["fuente"].valor == "Listas de asistencia"
+    # Resultados (sección 4): son de toda la ordenanza. TODOS van en TODAS las filas, aunque la fuente
+    # cite un artículo («Art. 12» es la fuente de verificación, no la fila).
+    todos = "1) 1 campaña de separación realizada\n2) 420 personas capacitadas\n3) 5 visitas de control"
+    assert all(f["resultado"].valor == todos and f["resultado"].estado == "ok" for f in r.filas)
+    assert r.filas[2]["fuente"].valor.startswith("1) Informe técnico 045-2026 (Art. 12)\n2) Listas de asistencia")
     # La dificultad es general: en todas las filas
     assert all(f["dificultad"].valor == "Poco personal para control" for f in r.filas)
     assert f0["revisado"].valor.endswith("/ 08-07-2026")
@@ -471,6 +468,8 @@ def test_al_abrir_la_matriz_aparecen_sus_informes_y_lo_distinto_en_lila(tmp_path
     # Alguien corrige a mano el estado de la fila 11 en Excel
     wb = openpyxl.load_workbook(m)
     wb["MATRIZ"].cell(11, nucleo.CLAVES.index("estado") + 1).value = "Cumplida"
+    for x in (10, 11):                                   # resultados divididos (como hacía una versión vieja)
+        wb["MATRIZ"].cell(x, nucleo.CLAVES.index("resultado") + 1).value = "solo uno"
     assert wb["INFORMES_CARGADOS"].sheet_state == "hidden"
     wb.save(m)
     # El informe se movió de carpeta: se encuentra igual por su nombre
@@ -496,7 +495,7 @@ def test_al_abrir_la_matriz_aparecen_sus_informes_y_lo_distinto_en_lila(tmp_path
     assert "en la matriz, filas 10 a 12" in w.lista.item(0).text()
     nivel, texto = w.revision[11]["estado"]
     assert nivel == "difiere" and "pusieron: «Cumplida»" in texto and "(= Parcial)" in texto
-    assert revision.contar_difieren(w.revision) == 1
+    assert revision.contar_difieren(w.revision) == 3          # estado + 2 resultados divididos
     assert "lila" in w.estado.text()
     assert w.pendientes() == []                  # no se vuelven a guardar
     # Pestaña 1: muestra lo que está en la matriz (no lo leído del informe), con lila lo distinto
@@ -523,6 +522,14 @@ def test_al_abrir_la_matriz_aparecen_sus_informes_y_lo_distinto_en_lila(tmp_path
     w.poner_propio()
     ws_ = openpyxl.load_workbook(m)["MATRIZ"]
     assert [ws_.cell(x, 2).value for x in (10, 11, 12)] == ["IMI-GA-2026-02855-M"] * 3
+    # Toda la columna de una vez (p. ej. Resultados que una versión vieja dividió por artículo)
+    cr = nucleo.CLAVES.index("resultado")
+    filas_t = [k for k, x in enumerate(w.mapa_toda) if x[0] == 11]
+    w.tabla_toda.setCurrentCell(filas_t[0], cr)
+    monkeypatch.setattr(w, "pregunta", lambda *a, **k: True)
+    w.usar_sugerencia_columna()
+    ws_ = openpyxl.load_workbook(m)["MATRIZ"]
+    assert all("420 personas capacitadas" in ws_.cell(x, cr + 1).value for x in (10, 11, 12))
     # Sugerencias una por una: ir a la de la fila 11 y usar lo del informe
     while w._actual_toda() != (11, "estado"):
         w.ir_sugerencia(1)
