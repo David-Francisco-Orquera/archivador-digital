@@ -10,9 +10,10 @@ from PySide6.QtWidgets import (QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
 
 from piezas import rutas
 from piezas import ventana_qt as vq
+from piezas.caducidad import Caducidad
 from piezas.diagnostico import Diagnostico
 
-from . import EXE, NOMBRE, VERSION, nucleo  # noqa: F401
+from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, nucleo  # noqa: F401
 
 rutas.NOMBRE = NOMBRE
 TITULOS = [t for t, _ in nucleo.COLUMNAS]
@@ -165,4 +166,5 @@ def diagnostico(silencioso: bool) -> int:
 
 
 def main() -> int:
-    return vq.arrancar(Ventana, diagnostico=diagnostico, nombre=NOMBRE)
+    return vq.arrancar(Ventana, diagnostico=diagnostico, nombre=NOMBRE,
+                       caducidad=Caducidad(NOMBRE, ULTIMO_DIA))
