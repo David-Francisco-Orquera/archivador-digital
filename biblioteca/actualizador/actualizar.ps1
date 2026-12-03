@@ -9,6 +9,8 @@
 #   5. Aparta lo viejo en _anterior, copia lo nuevo; si algo falla, devuelve lo viejo tal cual.
 #   6. Nunca toca lo que se conserva (datos, logs, y lo que diga "conservar").
 #   7. Vuelve a abrir el programa y avisa.
+#   Si lo abrió el programa al arrancar (-Automatico, David 2026-12-03): si algo falla no muestra el
+#   cartel de error (queda en el log) y vuelve a abrir el programa como estaba, para que se siga usando.
 # Origen: regla de David del 2026-11-20 (antes fallaba diciendo que el programa seguía abierto).
 # IMPORTANTE: guardar este archivo como UTF-8 CON BOM (si no, PowerShell 5 rompe las tildes).
 param(
@@ -16,7 +18,8 @@ param(
     [int]$EsperarPid = 0,
     [switch]$SinPreguntar,
     [switch]$Silencioso,   # sin ventanas (para las pruebas automáticas)
-    [switch]$NoAbrir       # no volver a abrir el programa al terminar
+    [switch]$NoAbrir,      # no volver a abrir el programa al terminar
+    [switch]$Automatico    # lo abrió el programa al arrancar: si falla, sin cartel y reabrir lo de antes
 )
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
@@ -188,6 +191,11 @@ catch {
     if ((Test-Path $anterior) -and -not (Get-ChildItem $anterior -Force)) { Remove-Item $anterior -Force -ErrorAction SilentlyContinue }
     Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
     $form.Close()
-    Aviso "No se pudo actualizar. El programa quedó como estaba.`n`nMotivo: $msg`n`nDetalle en: $log" "Warning"
+    # el programa se cerró para dejar actualizar: se vuelve a abrir como estaba
+    $exeViejo = Join-Path $Carpeta $exe
+    if ($EsperarPid -and -not $NoAbrir -and (Test-Path $exeViejo)) {
+        try { Start-Process -FilePath $exeViejo -WorkingDirectory $Carpeta -ArgumentList "--sin-actualizar" } catch { Anotar "no se pudo reabrir: $($_.Exception.Message)" }
+    }
+    if (-not $Automatico) { Aviso "No se pudo actualizar. El programa quedó como estaba.`n`nMotivo: $msg`n`nDetalle en: $log" "Warning" }
     exit 1
 }

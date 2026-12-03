@@ -24,6 +24,8 @@ un programa (sección 2), se usa eso: no se reescribe desde cero.
   `piezas.cierre` y `ventana_qt.arrancar`.
 - Programas nuevos con actualizador de doble clic (`biblioteca/actualizador/`); zips publicados en el
   repo PRIVADO `descargas`, con llave de solo lectura dentro del programa (ver biblioteca/LEEME.md).
+  Al abrir revisan solos si hay versión nueva y se actualizan (sin internet siguen con la que tienen).
+- Caducidad sin avisos previos: funciona normal hasta el último día y después no abre.
 - No pedir confirmación para publicar versiones nuevas: armar el zip apenas esté probado y pasar el
   link con pasos rápidos para actualizar.
 - Datos del usuario en `Documentos\<Programa>`; nunca documentos reales, salida, logs ni correcciones en el repo.
