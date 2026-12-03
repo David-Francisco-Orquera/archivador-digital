@@ -477,107 +477,145 @@ class Trozo:
     peso: int                   # estimado
 
 
-def _peso_paginas(ruta: Path) -> list[int]:
-    """Peso aproximado de cada pagina sola (para dividir un documento que pasa del limite)."""
-    import pymupdf
-    pesos = []
-    with pymupdf.open(str(ruta)) as src:
-        for i in range(src.page_count):
-            with pymupdf.open() as uno:
-                uno.insert_pdf(src, from_page=i, to_page=i)
-                pesos.append(len(uno.tobytes(garbage=3, deflate=True)))
-    return pesos
-
-
-def armar_trozos(docs: list[Documento], limite: int) -> tuple[list[Trozo], list[str]]:
-    """Documentos enteros; los que solos pasan el limite se parten por paginas."""
-    trozos, avisos = [], []
+def armar_trozos(docs: list[Documento], limite: int) -> list[Trozo]:
+    """Un trozo por documento entero; el que solo pasa el limite va hoja por hoja."""
+    trozos = []
     for k, d in enumerate(docs):
         if d.peso_final <= limite:
             trozos.append(Trozo(k, 0, d.paginas - 1, d.peso_final))
-            continue
-        pesos = _peso_paginas(d.comprimido)
-        inicio, acum = 0, 0
-        for i, p in enumerate(pesos):
-            if acum and acum + p > limite * 0.97:
-                trozos.append(Trozo(k, inicio, i - 1, acum))
-                inicio, acum = i, 0
-            acum += p
-            if p > limite:
-                avisos.append(f"La página {i + 1} de «{d.nombre}» sola pesa {_texto_mb(p)}: pasa el límite y va sola en una parte.")
-        trozos.append(Trozo(k, inicio, len(pesos) - 1, acum))
-        d.nota = (d.nota + " " if d.nota else "") + f"Pesaba {_texto_mb(d.peso_final)} ya comprimido: se dividió por páginas."
-    return trozos, avisos
+        else:
+            por_hoja = d.peso_final // max(d.paginas, 1)
+            trozos += [Trozo(k, i, i, por_hoja) for i in range(d.paginas)]
+            d.nota = (d.nota + " " if d.nota else "") + \
+                f"Pesaba {_texto_mb(d.peso_final)} ya comprimido: se dividió por páginas."
+    return trozos
 
 
-def _guardar_parte(docs: list[Documento], trozos: list[Trozo], destino: Path) -> int:
-    import pymupdf
-    with pymupdf.open() as salida:
-        indice, abiertos = [], {}
-        try:
-            for t in trozos:
-                d = docs[t.doc]
-                if t.doc not in abiertos:
-                    abiertos[t.doc] = pymupdf.open(str(d.comprimido))
+def _juntar(trozos: list[Trozo]) -> list[Trozo]:
+    """Hojas seguidas del mismo documento quedan como un solo trozo (págs. 1-40)."""
+    juntos: list[Trozo] = []
+    for t in trozos:
+        u = juntos[-1] if juntos else None
+        if u and u.doc == t.doc and u.hasta + 1 == t.desde:
+            juntos[-1] = Trozo(u.doc, u.desde, t.hasta, u.peso + t.peso)
+        else:
+            juntos.append(Trozo(t.doc, t.desde, t.hasta, t.peso))
+    return juntos
+
+
+class _Armador:
+    """Arma una parte en memoria y dice cuanto pesa de verdad (con los PDF de origen abiertos una vez)."""
+
+    def __init__(self, docs: list[Documento]):
+        self.docs = docs
+        self.abiertos: dict[int, object] = {}
+
+    def bytes(self, trozos: list[Trozo]) -> bytes:
+        import pymupdf
+        with pymupdf.open() as salida:
+            indice = []
+            for t in _juntar(trozos):
+                d = self.docs[t.doc]
+                if t.doc not in self.abiertos:
+                    self.abiertos[t.doc] = pymupdf.open(str(d.comprimido))
                 pag = salida.page_count + 1
-                salida.insert_pdf(abiertos[t.doc], from_page=t.desde, to_page=t.hasta)
+                salida.insert_pdf(self.abiertos[t.doc], from_page=t.desde, to_page=t.hasta)
                 titulo = Path(d.nombre).stem
                 if t.desde > 0 or t.hasta < d.paginas - 1:
                     titulo += f" (págs. {t.desde + 1}-{t.hasta + 1})"
                 indice.append([1, titulo, pag])
-        finally:
-            for a in abiertos.values():
-                a.close()
-        try:
-            salida.set_toc(indice)   # marcadores: un clic lleva a cada documento
-        except Exception:
-            pass
-        salida.save(str(destino), garbage=3, deflate=True, use_objstms=1)
-    return destino.stat().st_size
+            try:
+                salida.set_toc(indice)   # marcadores: un clic lleva a cada documento
+            except Exception:
+                pass
+            return salida.tobytes(garbage=3, deflate=True, use_objstms=1)
+
+    def cerrar(self):
+        for a in self.abiertos.values():
+            a.close()
+        self.abiertos.clear()
+
+
+def _mas_que_cabe(armador: _Armador, pendientes: list[Trozo], limite: int, cancelado) -> tuple[int, bytes]:
+    """Cuantos trozos seguidos (desde el primero) caben en una parte, midiendo el peso real.
+    Empieza por lo estimado y busca el maximo (busqueda binaria): las partes salen llenas."""
+    medidas: dict[int, bytes] = {}
+
+    def medir(k: int) -> int:
+        if cancelado():
+            raise Cancelado()
+        if k not in medidas:
+            medidas[k] = armador.bytes(pendientes[:k])
+        return len(medidas[k])
+
+    n = len(pendientes)
+
+    def cuantos(objetivo: float) -> int:
+        """Cuantos trozos seguidos suman (estimado) hasta `objetivo` bytes."""
+        acum, k = 0, 0
+        for t in pendientes:
+            if k and acum + t.peso > objetivo:
+                break
+            acum += t.peso
+            k += 1
+        return k
+
+    def estimado(k: int) -> int:
+        return sum(t.peso for t in pendientes[:k]) or 1
+
+    k = cuantos(limite * 0.97)
+    bien, mal = 0, n + 1           # mayor cantidad que cabe / menor que no cabe
+    for _ in range(25):
+        peso = medir(k)
+        # lo medido corrige lo estimado (las hojas solas suelen pesar distinto que unidas)
+        factor = peso / estimado(k)
+        if peso <= limite:
+            bien = k
+        else:
+            mal = k
+        if mal - bien <= 1 or bien == n:
+            break
+        siguiente = cuantos(limite * 0.985 / max(factor, 1e-6))
+        if siguiente <= bien or siguiente >= mal:
+            siguiente = (bien + mal) // 2
+        k = siguiente
+    if bien == 0:
+        return 1, medidas.get(1) or armador.bytes(pendientes[:1])   # una sola hoja que no cabe
+    return bien, medidas[bien]
 
 
 def dividir(docs: list[Documento], limite: int, carpeta: Path, cancelado, avance: Avance) -> tuple[list[dict], list[str]]:
-    """Arma las partes en orden. Llena cada parte con trozos enteros mientras quepan; despues de
-    guardarla mide el peso real y, si se paso, devuelve el ultimo trozo a la siguiente parte."""
-    trozos, avisos = armar_trozos(docs, limite)
-    pendientes = list(trozos)
+    """Arma las partes en orden, cada una lo mas llena posible (peso real medido) sin cortar
+    documentos; un documento que solo pasa el limite se reparte hoja por hoja."""
+    pendientes = armar_trozos(docs, limite)
+    total = len(pendientes)
     partes: list[dict] = []
-    total = len(trozos)
-    while pendientes:
-        if cancelado():
-            raise Cancelado()
-        grupo, acum = [], 0
-        for t in pendientes:
-            if grupo and acum + t.peso > limite * 0.99:
-                break
-            grupo.append(t)
-            acum += t.peso
-        while True:
+    avisos: list[str] = []
+    armador = _Armador(docs)
+    try:
+        while pendientes:
+            k, datos = _mas_que_cabe(armador, pendientes, limite, cancelado)
+            grupo = pendientes[:k]
+            if len(datos) > limite and k == 1:
+                t = grupo[0]
+                if t.hasta > t.desde:   # documento entero que, unido, pasa el limite: hoja por hoja
+                    d = docs[t.doc]
+                    por_hoja = t.peso // max(t.hasta - t.desde + 1, 1)
+                    pendientes[0:1] = [Trozo(t.doc, i, i, por_hoja) for i in range(t.desde, t.hasta + 1)]
+                    d.nota = (d.nota + " " if d.nota else "") + "Se dividió por páginas."
+                    continue
+                avisos.append(f"La página {t.desde + 1} de «{docs[t.doc].nombre}» sola pesa "
+                              f"{_texto_mb(len(datos))}: pasa el límite y va sola en una parte.")
             archivo = carpeta / f"_parte_{len(partes) + 1:03d}.pdf"
-            peso = _guardar_parte(docs, grupo, archivo)
-            if peso <= limite:
-                break
-            if len(grupo) > 1:
-                grupo.pop()
-                continue
-            t = grupo[0]
-            if t.hasta > t.desde:   # un trozo de varias paginas que se paso: mitad y mitad
-                mitad = (t.desde + t.hasta) // 2
-                a = Trozo(t.doc, t.desde, mitad, t.peso // 2)
-                b = Trozo(t.doc, mitad + 1, t.hasta, t.peso - t.peso // 2)
-                i = pendientes.index(t)
-                pendientes[i:i + 1] = [a, b]
-                grupo = [a]
-                continue
-            break   # una sola pagina que pasa el limite: ya se aviso
-        for t in grupo:
-            pendientes.remove(t)
-        partes.append({"archivo": archivo, "trozos": grupo, "peso": peso})
-        avance("dividir", total - len(pendientes), total, f"Armando la parte {len(partes)}…")
+            archivo.write_bytes(datos)
+            del pendientes[:k]
+            partes.append({"archivo": archivo, "trozos": _juntar(grupo), "peso": len(datos)})
+            avance("dividir", total - len(pendientes), total, f"Armando la parte {len(partes)}…")
+    finally:
+        armador.cerrar()
     return partes, avisos
 
 
-# ======================================================================= control
 def _descripcion_trozo(docs: list[Documento], t: Trozo) -> str:
     d = docs[t.doc]
     if t.desde > 0 or t.hasta < d.paginas - 1:

@@ -173,6 +173,23 @@ def test_documento_grande_se_divide_por_paginas(tmp_path):
     assert paginas == 9
 
 
+def test_partes_llenas_cerca_del_limite(tmp_path):
+    """Pedido de David: la menor cantidad de partes, casi todas cerca del limite (no de 3 MB)."""
+    c = tmp_path / "c"
+    _pdf(c / "2021-01-01 expediente grande.pdf", 24, 40)
+    for i in range(6):
+        _pdf(c / f"2021-02-0{i + 1} oficio.pdf", 1, 41 + i)
+    limite = 0.5
+    r = quipux.procesar(quipux.Opciones(entrada=str(c), limite_mb=limite, carpeta_salida=str(tmp_path / "s")))
+    pesos = [p["archivo"].stat().st_size for p in r["partes"]]
+    assert all(x <= limite * quipux.MB for x in pesos)
+    assert all(x >= 0.85 * limite * quipux.MB for x in pesos[:-1]), pesos
+    minimo = -(-sum(pesos) // int(limite * quipux.MB))
+    assert len(pesos) <= minimo + 1, (len(pesos), minimo)
+    for d in r["documentos"][1:]:
+        assert len(d.partes) == 1          # los que caben no se cortan
+
+
 def test_zip_con_nombres_y_subcarpetas(carpeta, tmp_path):
     z = tmp_path / "respaldos.zip"
     with zipfile.ZipFile(z, "w") as f:
