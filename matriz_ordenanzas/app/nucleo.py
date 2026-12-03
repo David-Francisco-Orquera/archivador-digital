@@ -236,13 +236,22 @@ def _columnas(encabezado: list[str], reglas: list[tuple[str, str]]) -> dict[str,
 
 def _tabla_con_encabezado(tablas, reglas, minimo: int):
     """Une las tablas de la sección y devuelve (mapa de columnas, filas de datos)."""
-    for t in tablas:
+    for n, t in enumerate(tablas):
         if not t:
             continue
         for k, fila in enumerate(t[:2]):
             mapa = _columnas(fila, reglas)
             if len(mapa) >= minimo:
-                return mapa, t[k + 1:]
+                filas = list(t[k + 1:])
+                # La tabla puede seguir en otra hoja como tabla aparte (con o sin encabezado repetido):
+                # se suman todas sus filas, no solo las de la primera parte.
+                for resto in tablas[n + 1:]:
+                    for j, f in enumerate(resto):
+                        if j < 2 and len(_columnas(f, reglas)) >= minimo:
+                            continue
+                        if any(c.strip() for c in f):
+                            filas.append(f)
+                return mapa, filas
     # Sin encabezado reconocible: por posición
     filas = [f for t in tablas for f in t]
     return {clave: i for i, (clave, _) in enumerate(reglas)}, filas

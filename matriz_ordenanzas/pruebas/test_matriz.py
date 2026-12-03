@@ -84,6 +84,15 @@ def test_unir_tabla_cortada_entre_hojas():
                        ["Otro", "Fuente 2"]]
 
 
+def test_resultados_de_tabla_en_varias_partes_salen_todos():
+    """Informe con 5 resultados cuya tabla quedó en dos partes (otra hoja): salen los 5, no solo los 3 primeros."""
+    from app import lector, nucleo
+    a = [["RESULTADO", "FUENTE DE VERIFICACIÓN"], ["R1", "F1"], ["R2", "F2"], ["R3", "F3"]]
+    b = [["RESULTADO", "FUENTE DE VERIFICACIÓN"], ["R4", ""], ["R5", "F5"]]
+    mapa, filas = nucleo._tabla_con_encabezado([a, b], nucleo._REG_IND, 2)
+    assert [f[mapa["resultado"]] for f in filas] == ["R1", "R2", "R3", "R4", "R5"]
+
+
 def test_matriz_guardar_reemplazar_y_agrandar(tmp_path):
     import openpyxl
     from app import ejemplo, lector, matriz, nucleo
