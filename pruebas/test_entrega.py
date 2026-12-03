@@ -168,3 +168,89 @@ def test_nombre_legible():
     from salida.entrega import nombreLegible
     assert nombreLegible("07", Path("24085474.pdf"), date(2021, 5, 17)) == "07 - 17 may 2021 - 24085474.pdf"
     assert nombreLegible("08", Path("Oficio_sin_fecha.PDF"), None) == "08 - Oficio sin fecha.pdf"
+
+
+# ---------------------------------------------------- documento dentro de un PDF grande
+def _expediente(ruta, hojas):
+    """PDF con varias hojas de texto (cada elemento: lineas de una hoja)."""
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    d = fitz.open()
+    for lineas in hojas:
+        pag = d.new_page()
+        for i, l in enumerate(lineas):
+            pag.insert_text((60, 60 + 16 * i), l, fontsize=10)
+    d.save(ruta)
+    d.close()
+
+
+def _oficio(numero, fecha_txt, cuerpo="Por medio del presente me dirijo a usted para informar.",
+            tipo="Oficio"):
+    return [f"{tipo} Nro. {numero}", f"Ibarra, {fecha_txt}", "Señor", "Presidente del GAD",
+            "Presente.-", "De mi consideración:", cuerpo,
+            "Texto del documento con varias palabras para que la hoja tenga contenido real.",
+            "Atentamente,", "Firma"]
+
+
+def test_extrae_solo_el_documento_del_pdf_grande(tmp_path):
+    from salida.entrega import EXTRAIDO, EXTRAIDO_REVISAR, NO_ADENTRO
+    def relleno(k):
+        return [_oficio(f"{k}{i}-OTRO-2021", f"{i + 2} de abril de 2021") for i in range(3)]
+    hojas = (relleno(1)
+             + [_oficio("130-GADPRA-2021", "11 de marzo de 2021")]                       # hoja 4
+             + relleno(2)
+             + [_oficio("IMI-OC-2021-00916-M", "12 de mayo de 2021", tipo="Memorando"),  # 8-9
+                ["Memorando Nro. IMI-OC-2021-00916-M", "Ibarra, 12 de mayo de 2021",
+                 "continuación del memorando con más texto del documento original."]]
+             + [_oficio("140-GADPRA-2021", "20 de marzo de 2021",
+                        cuerpo="En atención al Oficio Nro. 130-GADPRA-2021 se responde.")]  # 10
+             + relleno(3))
+    grande = "1401 GAD PARROQUIAL RURAL AMBUQUI 33-PSM-2020.pdf"
+    origen = tmp_path / "o"
+    _expediente(origen / grande, hojas)
+    idx = tmp_path / "i.docx"
+    _docx(idx, [
+        ["1", "Oficio Nro. 130-GADPRA-2021", "11/03/2021", grande, ""],
+        ["2", "Memorando Nro. IMI-OC-2021-00916-M", "12/05/2021", grande, ""],
+        ["3", "Oficio Nro. 999-XYZ-2021 (no está)", "01/01/2021", grande, ""],
+        ["4", "Acta de entrega", "05/05/2021", grande + " (págs. 12-13)", ""],
+    ])
+    r = crearEntrega(idx, [origen], tmp_path / "E")
+    por = {x.entrada.numero: x for x in r["resultados"]}
+    assert por["1"].estado == EXTRAIDO and por["2"].estado == EXTRAIDO
+    assert por["3"].estado == NO_ADENTRO and por["3"].destino is None
+    assert "págs. 12-15" in por["3"].observacion
+    assert por["4"].estado == EXTRAIDO and "12-13" in por["4"].observacion
+    with fitz.open(por["1"].destino) as d:
+        assert d.page_count == 1 and "130-GADPRA-2021" in d[0].get_text()
+    with fitz.open(por["2"].destino) as d:
+        assert d.page_count == 2
+    with fitz.open(por["4"].destino) as d:
+        assert d.page_count == 2
+    # nombre = el documento tal como lo escribe el indice
+    assert por["1"].destino.name.endswith("11 mar 2021 - Oficio Nro. 130-GADPRA-2021.pdf")
+    assert len(list(r["carpeta"].iterdir())) == 3
+    assert r["resumen"]["Extraídos de un PDF grande"] == 3
+    assert r["resumen"]["No hallados dentro del PDF"] == 1
+    assert EXTRAIDO_REVISAR not in {x.estado for x in r["resultados"]}
+
+
+def test_prefiere_archivo_suelto_y_no_toca_documentos_ya_separados(tmp_path):
+    relleno = [["Hoja de relleno del expediente con texto suficiente para leerse."]] * 6
+    grande = "EXPEDIENTE.pdf"
+    origen = tmp_path / "o"
+    _expediente(origen / grande, relleno + [_oficio("130-GADPRA-2021", "11 de marzo de 2021")])
+    # el mismo documento ya separado por el Archivador
+    _expediente(origen / "s" / "2021-03-11_Oficio_130-GADPRA-2021.pdf",
+                [_oficio("130-GADPRA-2021", "11 de marzo de 2021")])
+    # un estudio largo ya separado y citado una sola vez: se copia entero, como siempre
+    _expediente(origen / "2020-06-01_Informe_SIN_NUMERO.pdf", relleno * 2)
+    idx = tmp_path / "i.docx"
+    _docx(idx, [["1", "Oficio Nro. 130-GADPRA-2021", "11/03/2021", grande, ""],
+                ["2", "Estudio del GPI", "01/06/2020", "2020-06-01_Informe_SIN_NUMERO.pdf", ""]])
+    r = crearEntrega(idx, [origen], tmp_path / "E")
+    por = {x.entrada.numero: x for x in r["resultados"]}
+    assert por["1"].estado == "Copiado" and por["1"].origen.name.startswith("2021-03-11_Oficio")
+    assert "archivo suelto" in por["1"].observacion
+    assert por["2"].estado == "Copiado"
+    with fitz.open(por["2"].destino) as d:
+        assert d.page_count == 12

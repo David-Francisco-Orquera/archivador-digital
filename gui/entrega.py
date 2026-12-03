@@ -13,10 +13,14 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from salida.entrega import FISICO, crearEntrega, leerIndice, nombreSugerido
+from config.cargador import cargarConfig
+from gui.herramientas_comun import ruta_datos
+from salida.entrega import (ESTADOS_ORDEN, EXTRAIDO, EXTRAIDO_REVISAR, FISICO, NO_ADENTRO,
+                            crearEntrega, leerIndice, nombreSugerido)
 
 COLOR = {"Copiado": "#2E7D32", "Copiado - revisar": "#EF6C00", "No encontrado": "#C62828",
-         FISICO: "#1565C0"}
+         FISICO: "#1565C0", EXTRAIDO: "#2E7D32", EXTRAIDO_REVISAR: "#EF6C00",
+         NO_ADENTRO: "#C62828"}
 
 
 def _boton(texto: str, principal: bool = False) -> QPushButton:
@@ -40,7 +44,9 @@ class _Trabajo(QObject):
         try:
             indice, carpetas, destino, incluir, escaneos = self.args
             r = crearEntrega(indice, carpetas, destino, incluir_indice=incluir,
-                             avance=self.avance.emit, incluir_escaneos_fisicos=escaneos)
+                             avance=self.avance.emit, incluir_escaneos_fisicos=escaneos,
+                             config=cargarConfig(),
+                             cache_ruta=ruta_datos("cache_ocr_paquete.json"))
             self.terminado.emit(r)
         except Exception as e:  # se muestra al usuario
             self.fallo.emit(str(e))
@@ -230,15 +236,18 @@ class PantallaEntrega(QWidget):
         self.ultimo = r
         s = r["resumen"]
         texto = (f"Listo: «{Path(r['carpeta']).name}». Copiados {s['Copiados']}, "
-                 f"para revisar {s['Copiados para revisar']}, no encontrados {s['No encontrados']}"
+                 f"para revisar {s['Copiados para revisar'] + s['Extraídos para revisar']}, "
+                 f"no encontrados {s['No encontrados'] + s['No hallados dentro del PDF']}"
                  + (f", físicos sin escanear {s['Físicos (falta escanear)']}"
                     if s["Físicos (falta escanear)"] else "")
-                 + f" (de {s['Archivos pedidos']} archivos del índice).")
-        if s["No encontrados"] or s["Copiados para revisar"] or s["Físicos (falta escanear)"]:
+                 + f" (de {s['Archivos pedidos']} archivos del índice)."
+                 + (f" {s['Extraídos de un PDF grande']} documento(s) se sacaron de un PDF grande "
+                    "(solo sus hojas)." if s["Extraídos de un PDF grande"] else ""))
+        if (s["No encontrados"] or s["Copiados para revisar"] or s["Físicos (falta escanear)"]
+                or s["Extraídos para revisar"] or s["No hallados dentro del PDF"]):
             texto += " Vea el informe."
         self.lbl.setText(texto)
-        orden = {"No encontrado": 0, FISICO: 1, "Copiado - revisar": 2, "Copiado": 3}
-        filas = sorted(r["resultados"], key=lambda x: (orden[x.estado],
+        filas = sorted(r["resultados"], key=lambda x: (ESTADOS_ORDEN[x.estado],
                                                         x.destino.name if x.destino else ""))
         for x in filas:
             i = self.tabla.rowCount()

@@ -31,6 +31,11 @@ EXTENSIONES = ("pdf", "png", "jpg", "jpeg", "tif", "tiff", "doc", "docx", "xls",
 SUFIJO_INFORME = "_INFORME.xlsx"
 SIMILITUD_MINIMA = 0.88
 FISICO = "Físico - falta escanear"
+EXTRAIDO = "Extraído"
+EXTRAIDO_REVISAR = "Extraído - revisar"
+NO_ADENTRO = "No hallado dentro del PDF"
+ESTADOS_ORDEN = {"No encontrado": 0, NO_ADENTRO: 1, FISICO: 2, "Copiado - revisar": 3,
+                 EXTRAIDO_REVISAR: 4, "Copiado": 5, EXTRAIDO: 6}
 
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _RE_EXT = re.compile(r"\.(" + "|".join(EXTENSIONES) + r")$", re.IGNORECASE)
@@ -61,13 +66,14 @@ class EntradaIndice:
     seccion: str
     pedidos: list[Pedido] = field(default_factory=list)
     soporte: str = ""   # "digital", "fisico" o "" (columna ORIGEN del indice)
+    paginas_texto: str = ""  # columna PAGINAS/FOJAS: hojas del PDF donde esta el documento
 
 
 @dataclass
 class Resultado:
     entrada: EntradaIndice
     pedido: Pedido
-    estado: str  # "Copiado", "Copiado - revisar", "No encontrado", FISICO
+    estado: str  # "Copiado", "Copiado - revisar", EXTRAIDO..., "No encontrado", NO_ADENTRO, FISICO
     origen: Path | None = None
     destino: Path | None = None
     observacion: str = ""
@@ -248,7 +254,8 @@ def leerIndice(ruta: str | Path) -> tuple[list[EntradaIndice], str]:
                         "num": _columna(dato, "n", "no", "nro", "num", "numero", "item"),
                         "doc": _columna(dato, "documento", "descripcion", "detalle"),
                         "fecha": _columna(dato, "fecha"),
-                        "origen": _columna(dato, "origen", "soporte", "formato")}
+                        "origen": _columna(dato, "origen", "soporte", "formato"),
+                        "pags": _columna(dato, "paginas", "pags", "pag", "fojas", "folios")}
             elif len(dato) == 1 and dato[0]:
                 seccion = dato[0]
             continue
@@ -267,10 +274,13 @@ def leerIndice(ruta: str | Path) -> tuple[list[EntradaIndice], str]:
         if not pedidos:
             continue
         ft = celda("fecha")
+        pags = celda("pags")
+        # "12-15" o "12 a 15" son hojas; un numero solo puede ser la cantidad de hojas
+        pags = f"págs. {pags}" if re.search(r"\d\s*(?:-|–|a|al)\s*\d", pags) else ""
         entradas.append(EntradaIndice(numero=celda("num") or str(len(entradas) + 1),
                                       documento=celda("doc"), fecha_texto=ft,
                                       fecha=_fechaDe(ft), seccion=seccion, pedidos=pedidos,
-                                      soporte=soporte))
+                                      soporte=soporte, paginas_texto=pags))
     convenio = ""
     for t in textos:
         m = _RE_CONVENIO.search(t.upper())
@@ -379,6 +389,116 @@ class Buscador:
         return unicos, tipo
 
 
+    def porCodigo(self, codigos: list[str], excluir: Path) -> list[Path]:
+        """PDF sueltos cuyo NOMBRE tiene todos esos numeros de documento (p. ej.
+        '2021-04-20_Oficio_0014-2021-ERTC-AMB.pdf'). Sin copias repetidas."""
+        from salida.extraer_documento import claveCodigo
+        if not codigos:
+            return []
+        hallados = [p for _, p in self.por_ext.get("pdf", [])
+                    if p != excluir and all(k in claveCodigo(p.stem) for k in codigos)]
+        unicos, vistos = [], set()
+        for p in sorted(hallados, key=lambda x: self.orden[x]):
+            h = _huella(p, self.huellas)
+            if h not in vistos:
+                vistos.add(h)
+                unicos.append(p)
+        return unicos
+
+
+# ============================================================ documento dentro de un PDF grande
+class LectorGrandes:
+    """Lee (una sola vez y con cache de OCR) los PDF grandes y los separa en documentos."""
+
+    def __init__(self, config: dict | None, cache_ruta, avance):
+        self.config = config
+        self.cache_ruta = cache_ruta
+        self.avance = avance
+        self.cache = None
+        self.leidos: dict[Path, tuple[list[str], list] | Exception] = {}
+
+    def documentos(self, pdf: Path):
+        if pdf not in self.leidos:
+            try:
+                from salida.escaneado import CacheOcr, textoPaginas
+                from salida.extraer_documento import separar
+                if self.config is None:
+                    from config.cargador import cargarConfig
+                    self.config = cargarConfig()
+                if self.cache is None:
+                    self.cache = CacheOcr(Path(self.cache_ruta) if self.cache_ruta else None)
+                leidas = textoPaginas(pdf, self.config, self.cache, avance=self.avance,
+                                      etiqueta=f"Leyendo {pdf.name} para buscar el documento: ")
+                textos = [t for t, _ in leidas]
+                self.avance(f"Separando los documentos de {pdf.name}…")
+                self.leidos[pdf] = (textos, separar(textos, [c for _, c in leidas]))
+            except Exception as e:  # PDF danado, sin OCR...: se informa, no se cae la entrega
+                self.leidos[pdf] = e
+        return self.leidos[pdf]
+
+
+def _decidirPdf(ent: EntradaIndice, ped: Pedido, origen: Path, buscador: "Buscador",
+                lector: LectorGrandes, citas: int, convenio: str):
+    """Que hacer con un PDF citado. Devuelve (accion, dato, observacion):
+    ('entero', origen, obs) copia el archivo; ('paginas', [0-based], obs) extrae esas hojas;
+    ('suelto', ruta, obs) copia otro archivo que ya es solo ese documento;
+    ('falta', None, obs) no se copia nada."""
+    from salida import extraer_documento as ed
+    n = _paginas(origen, buscador.npags)
+    indicadas = ed.paginasDelIndice(ped.nota, ent.paginas_texto)
+    if indicadas and n:
+        fuera = [p + 1 for p in indicadas if p >= n]
+        indicadas = [p for p in indicadas if p < n]
+        if indicadas and len(indicadas) < n:
+            obs = f"Se sacaron las hojas {ed.rangoTexto(indicadas)} de {n} que dice el índice."
+            if fuera:
+                obs += f" Ojo: el PDF no tiene las hojas {', '.join(map(str, fuera))}."
+            return "paginas", indicadas, obs
+        if indicadas:
+            return "entero", origen, ""
+    if not n or n <= ed.UMBRAL_PAGINAS or ped.paginas == n:
+        # corto, o el indice pide justo ese archivo ("el de 5 páginas"): es el documento
+        return "entero", origen, ""
+    # un archivo ya separado por el Archivador ("2021-04-20_Oficio_...pdf") citado una sola
+    # vez es ese documento: se copia como siempre
+    if citas <= 1 and _fechaDelNombre(origen.name):
+        return "entero", origen, ""
+    b = ed.preparar(ent.documento, ent.fecha, excluir=[convenio])
+    if b.codigos:
+        sueltos = [p for p in buscador.porCodigo(b.codigos, origen)
+                   if (_paginas(p, buscador.npags) or 0) < n]
+        if len(sueltos) == 1:
+            return "suelto", sueltos[0], (f"El índice cita «{origen.name}» ({n} hojas); se usó el "
+                                          f"archivo suelto «{sueltos[0].name}», que es solo ese "
+                                          "documento.")
+    leido = lector.documentos(origen)
+    if isinstance(leido, Exception):
+        u = None
+        motivo = f"no se pudo leer el PDF ({leido})"
+    else:
+        textos, docs = leido
+        u = ed.ubicar(b, textos, docs)
+        motivo = ("el índice no da número ni una fecha y tipo que lo distingan"
+                  if not (b.codigos or b.numeros or b.fecha) else
+                  "no aparece su número" + (" ni su tipo y fecha" if not (b.codigos or b.numeros)
+                                            else "") + " en ninguna hoja")
+    if u is None:
+        if citas <= 1 and n <= ed.MAXIMO_COPIA_ENTERA:
+            return "entero", origen, (f"No se pudo ubicar el documento dentro de «{origen.name}» "
+                                      f"({motivo}); como el PDF es corto ({n} hojas) y solo lo "
+                                      "cita esta fila, se copió entero.")
+        return "falta", None, (f"No se halló el documento dentro de «{origen.name}» ({n} hojas): "
+                               f"{motivo}. No se copió el PDF entero. Si sabe en qué hojas está, "
+                               "escríbalas en el índice, p. ej. «(págs. 12-15)» junto al nombre "
+                               "del archivo, y vuelva a crear la entrega.")
+    if len(u.paginas) >= n:
+        return "entero", origen, ""
+    obs = f"Se sacaron las hojas {ed.rangoTexto(u.paginas)} de {n} de «{origen.name}» ({u.explicacion})."
+    if u.otras:
+        obs += " Hay otra copia en las hojas " + "; ".join(ed.rangoTexto(o) for o in u.otras) + "."
+    return ("paginas" if u.seguro else "paginas?"), u.paginas, obs
+
+
 # ============================================================ entrega
 def _orden(entrada: EntradaIndice) -> date:
     if entrada.fecha:
@@ -442,11 +562,15 @@ def _destinoLibre(carpeta: Path) -> Path:
 
 def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | Path,
                  incluir_indice: bool = False, avance=None,
-                 incluir_escaneos_fisicos: bool = False) -> dict:
+                 incluir_escaneos_fisicos: bool = False, config: dict | None = None,
+                 cache_ruta: str | Path | None = None) -> dict:
     """Crea la carpeta de entrega y el informe. `destino` es la carpeta nueva
     (si ya existe se usa otro nombre con _2, _3...). `avance(texto)` opcional.
     Los documentos marcados FISICO en el indice no se copian, salvo que
-    `incluir_escaneos_fisicos` sea True y ya exista su escaneo."""
+    `incluir_escaneos_fisicos` sea True y ya exista su escaneo.
+    Si el archivo citado es un PDF grande (un expediente), se busca adentro el documento
+    del indice y se guarda SOLO ese documento (salida/extraer_documento.py); `config` y
+    `cache_ruta` son para leer con OCR los PDF escaneados (con cache)."""
     avance = avance or (lambda t: None)
     indice = Path(indice)
     entradas, convenio = leerIndice(indice)
@@ -456,6 +580,12 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
     avance("Buscando archivos en las carpetas elegidas…")
     archivos = listarArchivos(carpetas, excluir=[destino])
     buscador = Buscador(archivos)
+    lector = LectorGrandes(config, cache_ruta, avance)
+    # cuantas filas del indice citan cada archivo (si varias citan el mismo, es un expediente)
+    citas: dict[str, int] = {}
+    for e in entradas:
+        for k in {(_claveArchivo(p.nombre), p.paginas) for p in e.pedidos}:
+            citas[k] = citas.get(k, 0) + 1
 
     # mas reciente primero; sin fecha al final; empate -> orden del indice
     orden = sorted(enumerate(entradas), key=lambda t: (-_orden(t[1]).toordinal(), t[0]))
@@ -528,12 +658,46 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
             for c in cands:
                 copias.append((ped, c, "Copiado - revisar" if revisar else "Copiado", " ".join(obs)))
 
-        if copias:
+        # PDF grandes: solo el documento citado, no el expediente entero
+        piezas: list[tuple[Pedido, Path, str, str, list[int] | None]] = []
+        vistos: set = set()
+        for ped, origen, estado, obs in copias:
+            paginas = None
+            if origen.suffix.lower() == ".pdf":
+                accion, dato, extra = _decidirPdf(ent, ped, origen, buscador, lector,
+                                                  citas.get((_claveArchivo(ped.nombre), ped.paginas), 1),
+                                                  convenio)
+                if accion == "falta":
+                    faltan.append(Resultado(ent, ped, NO_ADENTRO, origen,
+                                            observacion=" ".join(x for x in (obs, extra) if x)))
+                    continue
+                if accion == "suelto":
+                    origen = dato
+                elif accion.startswith("paginas"):
+                    paginas = dato
+                    estado = (EXTRAIDO_REVISAR if estado != "Copiado" or accion == "paginas?"
+                              else EXTRAIDO)
+                elif extra:
+                    estado = "Copiado - revisar"
+                obs = " ".join(x for x in (extra, obs) if x)
+            clave = (origen, tuple(paginas or ()))
+            if clave in vistos:
+                continue
+            vistos.add(clave)
+            piezas.append((ped, origen, estado, obs, paginas))
+
+        if piezas:
             numero += 1
         prefijo = f"{numero:0{ancho}d}"
-        for k, (ped, origen, estado, obs) in enumerate(copias, start=1):
-            pre = prefijo if len(copias) == 1 else f"{prefijo}-{k}"
-            nombre = nombreLegible(pre, origen, _fechaDelArchivo(ent, origen))
+        for k, (ped, origen, estado, obs, paginas) in enumerate(piezas, start=1):
+            pre = prefijo if len(piezas) == 1 else f"{prefijo}-{k}"
+            if paginas is not None:
+                # con el nombre del documento tal como esta en el indice
+                from salida.extraer_documento import nombreSeguro
+                base = Path(nombreSeguro(ent.documento or origen.stem) + ".pdf")
+                nombre = nombreLegible(pre, base, ent.fecha or _fechaDelArchivo(ent, origen))
+            else:
+                nombre = nombreLegible(pre, origen, _fechaDelArchivo(ent, origen))
             extra = 2
             while nombre.lower() in usados:
                 base = Path(nombre)
@@ -541,7 +705,11 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                 extra += 1
             usados.add(nombre.lower())
             final = destino / nombre
-            shutil.copy2(origen, final)  # COPIA: el original queda intacto
+            if paginas is not None:
+                from salida.extraer_documento import extraer
+                extraer(origen, paginas, final)  # el PDF grande queda intacto
+            else:
+                shutil.copy2(origen, final)  # COPIA: el original queda intacto
             resultados.append(Resultado(ent, ped, estado, origen, final, obs))
         resultados.extend(faltan)
 
@@ -556,7 +724,10 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
         "Archivos pedidos": sum(len(e.pedidos) for e in entradas),
         "Copiados": sum(r.estado == "Copiado" for r in resultados),
         "Copiados para revisar": sum(r.estado == "Copiado - revisar" for r in resultados),
+        "Extraídos de un PDF grande": sum(r.estado in (EXTRAIDO, EXTRAIDO_REVISAR) for r in resultados),
+        "Extraídos para revisar": sum(r.estado == EXTRAIDO_REVISAR for r in resultados),
         "No encontrados": sum(r.estado == "No encontrado" for r in resultados),
+        "No hallados dentro del PDF": sum(r.estado == NO_ADENTRO for r in resultados),
         "Físicos (falta escanear)": sum(r.estado == FISICO for r in resultados),
         "Fecha": datetime.now().strftime("%Y-%m-%d %H:%M"),
     }
@@ -581,9 +752,9 @@ def escribirInforme(ruta: Path, resultados: list[Resultado], resumen: dict) -> N
         ws.cell(1, i).font = Font(bold=True, color="FFFFFF")
         ws.cell(1, i).fill = PatternFill("solid", fgColor="305496")
     colores = {"Copiado": "E2EFDA", "Copiado - revisar": "FFF2CC", "No encontrado": "F8CBAD",
-               FISICO: "DDEBF7"}
-    orden = {"No encontrado": 0, FISICO: 1, "Copiado - revisar": 2, "Copiado": 3}
-    for r in sorted(resultados, key=lambda r: (orden[r.estado], r.destino.name if r.destino else "")):
+               FISICO: "DDEBF7", EXTRAIDO: "E2EFDA", EXTRAIDO_REVISAR: "FFF2CC", NO_ADENTRO: "F8CBAD"}
+    for r in sorted(resultados, key=lambda r: (ESTADOS_ORDEN[r.estado],
+                                               r.destino.name if r.destino else "")):
         ws.append([r.entrada.numero, r.entrada.documento, r.entrada.fecha_texto, r.pedido.nombre,
                    r.estado, r.destino.name if r.destino else "",
                    str(r.origen) if r.origen else "",
