@@ -297,3 +297,38 @@ def test_sin_nombre_de_archivo_busca_por_el_documento(tmp_path):
     assert por["41"].estado == "Copiado - revisar" and por["41"].origen.name == "ACTA DE RECEPCION DEFINITIVA.pdf"
     assert por["39"].origen.name == "ANTICIPO.pdf"
     assert por["38"].estado == "No encontrado"
+
+
+def test_mismo_documento_dos_veces_se_copia_el_de_mas_hojas(tmp_path):
+    origen = tmp_path / "o"
+    of = _oficio("GPI-NA-DGPL-SPC-2021-0006-O", "20 de enero de 2021")
+    anexo = ["Anexo del oficio con la tabla de valores transferidos al contratista",
+             "Rubro cantidad valor unitario total general del convenio firmado"]
+    _expediente(origen / "a" / "2021-01-20_Oficio_GPI-NA-DGPL-SPC-2021-0006-O.pdf", [of, anexo])
+    _expediente(origen / "b" / "2021-01-20_Oficio_GPI-NA-DGPL-SPC-2021-0006-O.pdf", [of])
+    _expediente(origen / "2021-01-20_Memorando_PCIS-2021-00111-M.pdf",
+                [_oficio("PCIS-2021-00111-M", "20 de enero de 2021", tipo="Memorando")])
+    _expediente(origen / "2021-01-20_Memorando_IMI-PCIS-2021-00111-M.pdf",
+                [_oficio("PCIS-2021-00111-M", "20 de enero de 2021", tipo="Memorando"), anexo])
+    # mismo nombre pero documentos distintos: se copian los dos
+    _expediente(origen / "x" / "2020-12-23_Acta_SIN_NUMERO.pdf", [_oficio("39-2020", "23 de diciembre de 2020", tipo="Acta")])
+    _expediente(origen / "y" / "2020-12-23_Acta_SIN_NUMERO.pdf",
+                [["Acta de sesión del concejo con otra materia muy distinta a la anterior",
+                  "Se aprueba la ordenanza de presupuesto participativo para las parroquias",
+                  "Firman los concejales presentes en la sesión ordinaria del cantón"],
+                 ["Segunda hoja del acta del concejo con las firmas de los concejales",
+                  "Certifico que la presente acta fue aprobada en la sesión siguiente"]])
+    idx = tmp_path / "i.docx"
+    _docx(idx, [["9", "Oficio GPI-NA-DGPL-SPC-2021-0006-O", "20/01/2021",
+                 "2021-01-20_Oficio_GPI-NA-DGPL-SPC-2021-0006-O.pdf", ""],
+                ["8", "Memorando PCIS-2021-00111-M", "20/01/2021",
+                 "2021-01-20_Memorando_PCIS-2021-00111-M.pdf; 2021-01-20_Memorando_IMI-PCIS-2021-00111-M.pdf", ""],
+                ["12", "Acta", "23/12/2020", "2020-12-23_Acta_SIN_NUMERO.pdf", ""]])
+    r = crearEntrega(idx, [origen], tmp_path / "E")
+    por = {}
+    for x in r["resultados"]:
+        por.setdefault(x.entrada.numero, []).append(x)
+    assert len(por["9"]) == 1 and por["9"][0].origen.parent.name == "a"
+    assert "menos hojas: no se copió" in por["9"][0].observacion
+    assert len(por["8"]) == 1 and "IMI-PCIS" in por["8"][0].origen.name
+    assert len(por["12"]) == 2
