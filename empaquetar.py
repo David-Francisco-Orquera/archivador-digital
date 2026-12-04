@@ -146,6 +146,11 @@ CARPETA DE ENTREGA QUE YA EXISTE: SE ACTUALIZA
   lo que no cambio se deja igual, lo nuevo se agrega, lo que ya no va (p. ej. cambio la
   numeracion) va a la Papelera (en flash o red, a _REEMPLAZADOS_<carpeta>). Lo que usted
   puso a mano en la carpeta no se toca. El nombre sugerido es ENTREGA_<convenio>.
+- COMPLETAR DE A POCO: al elegir el indice, si esa carpeta ya se hizo, el programa muestra
+  que documentos faltaban y vuelve a poner las carpetas donde ya busco. Agregue otra carpeta
+  (o ponga los archivos nuevos en las mismas) y pulse "Actualizar carpeta de entrega": le dice
+  cuales aparecieron ("NUEVO" en la tabla), cuantos archivos nuevos hallo, cuales siguen
+  faltando, o "INDICE COMPLETO" cuando ya no falta nada.
 
 OCR EN LOS PDF DE LA CARPETA DE ENTREGA
 - Las hojas escaneadas de los PDF que salen en la carpeta de entrega quedan con su texto

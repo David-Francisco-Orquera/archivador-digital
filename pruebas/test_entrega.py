@@ -462,3 +462,34 @@ def test_nombre_sugerido_usa_la_carpeta_vieja(tmp_path):
     (tmp_path / "ENTREGA_33-PSM-2020_2026-11-08").mkdir()
     assert nombreSugerido("33-PSM-2020", tmp_path) == "ENTREGA_33-PSM-2020_2026-11-08"
     assert nombreSugerido("33-PSM-2020") == "ENTREGA_33-PSM-2020"
+
+
+def test_completar_de_a_poco(tmp_path):
+    """La vez siguiente dice qué apareció, qué sigue faltando y si el índice quedó completo."""
+    from salida.entrega import revisionAnterior, textoAvance
+    a, b = tmp_path / "carpeta_a", tmp_path / "carpeta_b"
+    _pdf(a / "2021-01-20_Oficio_000056.pdf", texto="oficio")
+    idx = tmp_path / "indice.docx"
+    _docx(idx, [["1", "Oficio", "20/01/2021", "2021-01-20_Oficio_000056.pdf", ""],
+                ["2", "Acta", "01/03/2021", "2021-03-01_Acta_000057.pdf", ""],
+                ["3", "Informe", "02/03/2021", "2021-03-02_Informe_000058.pdf", ""]])
+    r = crearEntrega(idx, [a], tmp_path / "ENTREGA_X")
+    p = r["progreso"]
+    assert p["primera"] and len(p["faltan"]) == 2 and not p["completo"]
+    assert "Faltan 2" in textoAvance(p)
+    antes = revisionAnterior(r["carpeta"])
+    assert sorted(f["numero"] for f in antes["faltan"]) == ["2", "3"]
+    assert antes["carpetas"] == [str(a)] and antes["firmas"]
+
+    # un archivo nuevo en la misma carpeta + una carpeta nueva con el otro
+    _pdf(a / "2021-03-01_Acta_000057.pdf", texto="acta")
+    _pdf(b / "2021-03-02_Informe_000058.pdf", texto="informe")
+    r2 = crearEntrega(idx, [a, b], tmp_path / "ENTREGA_X")
+    p2 = r2["progreso"]
+    assert r2["carpeta"] == r["carpeta"]
+    assert sorted(x.entrada.numero for x in p2["hallados_ahora"]) == ["2", "3"]
+    assert p2["carpetas_nuevas"] == [str(b)]
+    assert {x.name for x in p2["archivos_nuevos"]} == {"2021-03-01_Acta_000057.pdf",
+                                                       "2021-03-02_Informe_000058.pdf"}
+    assert p2["completo"] and "ÍNDICE COMPLETO" in r2["resumen"]["Estado del índice"]
+    assert revisionAnterior(r2["carpeta"])["faltan"] == []

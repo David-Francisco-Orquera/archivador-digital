@@ -16,7 +16,8 @@ from PySide6.QtWidgets import (
 from config.cargador import cargarConfig
 from gui.herramientas_comun import ruta_datos
 from salida.entrega import (ESTADOS_ORDEN, EXTRAIDO, EXTRAIDO_REVISAR, FISICO, NO_ADENTRO,
-                            crearEntrega, leerIndice, nombreSugerido)
+                            crearEntrega, leerIndice, nombreSugerido, revisionAnterior,
+                            textoAvance)
 
 COLOR = {"Copiado": "#2E7D32", "Copiado - revisar": "#EF6C00", "No encontrado": "#C62828",
          FISICO: "#1565C0", EXTRAIDO: "#2E7D32", EXTRAIDO_REVISAR: "#EF6C00",
@@ -161,6 +162,8 @@ class PantallaEntrega(QWidget):
                                 "cambió se deja, lo que ya no va se manda a la Papelera, y lo que "
                                 "usted puso a mano no se toca.")
         self.b_crear.clicked.connect(self._crear)
+        self.e_nombre.textChanged.connect(lambda _: self._revisarAnterior())
+        self.e_destino.textChanged.connect(lambda _: self._revisarAnterior())
         fila4.addWidget(self.b_crear)
         v.addLayout(fila4)
 
@@ -390,7 +393,12 @@ class PantallaEntrega(QWidget):
         if (s["No encontrados"] or s["Copiados para revisar"] or s["Físicos (falta escanear)"]
                 or s["Extraídos para revisar"] or s["No hallados dentro del PDF"]):
             texto += " Vea el informe."
+        prog = r.get("progreso")
+        if prog:   # ¿quedó completo? ¿qué se encontró ahora que antes faltaba?
+            texto = textoAvance(prog) + "\n" + texto
         self.lbl.setText(texto)
+        self._actualizarBoton()
+        nuevos = {id(x) for x in (prog or {}).get("hallados_ahora", [])}
         filas = sorted(r["resultados"], key=lambda x: (ESTADOS_ORDEN[x.estado],
                                                         x.destino.name if x.destino else ""))
         for x in filas:
@@ -398,7 +406,8 @@ class PantallaEntrega(QWidget):
             self.tabla.insertRow(i)
             valores = [x.entrada.numero, x.entrada.documento, x.estado,
                        x.destino.name if x.destino else x.pedido.nombre,
-                       " ".join(y for y in (x.observacion, f"Citado en el informe: {x.citado}."
+                       " ".join(y for y in ("NUEVO: antes faltaba, se encontró ahora."
+                                            if id(x) in nuevos else "", x.observacion, f"Citado en el informe: {x.citado}."
                                             if x.citado else "") if y)]
             for c, val in enumerate(valores):
                 it = QTableWidgetItem(val)
@@ -411,6 +420,48 @@ class PantallaEntrega(QWidget):
                 self.tabla.setItem(i, c, it)
         self.b_carpeta.setEnabled(True)
         self.b_informe.setEnabled(True)
+
+    def _carpetaEntrega(self) -> Path | None:
+        padre, nombre = self.e_destino.text().strip(), self.e_nombre.text().strip()
+        return Path(padre) / nombre if padre and nombre else None
+
+    def _actualizarBoton(self):
+        c = self._carpetaEntrega()
+        self.b_crear.setText("Actualizar carpeta de entrega" if c and c.is_dir()
+                             else "Crear carpeta de entrega")
+
+    def _revisarAnterior(self):
+        """Si esa carpeta de entrega ya se hizo: qué faltaba y en qué carpetas se buscó, para
+        seguir completándola de a poco (agregar carpetas o archivos y volver a pulsar)."""
+        self._actualizarBoton()
+        if self.ocupado():
+            return
+        c = self._carpetaEntrega()
+        antes = revisionAnterior(c) if c else None
+        if not antes:
+            return
+        for carpeta in antes["carpetas"]:   # se vuelve a buscar donde ya se buscó
+            if carpeta not in self._carpetas() and Path(carpeta).is_dir():
+                self.l_carpetas.addItem(carpeta)
+        n = len(antes["faltan"])
+        if not n:
+            self.lbl.setText(f"«{c.name}» ya se revisó ({antes['fecha']}) y el índice quedó COMPLETO. "
+                             "Si cambió el índice o los archivos, pulse «Actualizar carpeta de entrega».")
+            return
+        self.lbl.setText(f"«{c.name}» ya se revisó ({antes['fecha']}): faltan {n} documento(s) del "
+                         "índice (abajo). Agregue la carpeta donde puedan estar, o ponga los "
+                         "archivos en las carpetas de la lista, y pulse «Actualizar carpeta de "
+                         "entrega»: se busca de nuevo y le digo cuáles aparecieron.")
+        self.tabla.setRowCount(0)
+        for f in antes["faltan"]:
+            i = self.tabla.rowCount()
+            self.tabla.insertRow(i)
+            for col, val in enumerate([f["numero"], f["documento"], f["estado"], f["archivo"],
+                                       "Faltaba la vez anterior."]):
+                it = QTableWidgetItem(val)
+                if col == 2:
+                    it.setForeground(QColor(COLOR.get(f["estado"], "#C62828")))
+                self.tabla.setItem(i, col, it)
 
     def ocupado(self) -> bool:
         return self.hilo is not None and self.hilo.isRunning()
