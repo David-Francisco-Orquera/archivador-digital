@@ -159,17 +159,39 @@ def crearIndicePdf(ruta: str | Path, titulo: str, subtitulos: list[str], tablas:
         datos = doc.tobytes(garbage=3, deflate=True)
     finally:
         doc.close()
+    enlaces_por_nombre = {_clave(e.archivo): e.archivo for e in enlaces}
     # «ir a la hoja N entera» (/Fit); /XYZ 0 0 dejaría la vista al pie de la hoja. Se hace
     # sobre el PDF ya guardado: antes, PyMuPDF vuelve a escribir los enlaces a su manera.
     with fitz.open("pdf", datos) as doc:
         for pag in doc:
             for x in pag.get_links():
-                if doc.xref_get_key(x["xref"], "A/S")[1] == "/GoToR":
+                tipo = doc.xref_get_key(x["xref"], "A/S")[1]
+                if tipo in ("/GoToR", "/Launch"):
+                    _nombreArchivo(doc, x["xref"], enlaces_por_nombre)
+                if tipo == "/GoToR":
                     hoja = doc.xref_get_key(x["xref"], "A/D")[1].strip("[ ").split("/")[0].strip()
                     doc.xref_set_key(x["xref"], "A/D", f"[{int(hoja)} /Fit]")
         ruta.parent.mkdir(parents=True, exist_ok=True)
         doc.save(str(ruta), garbage=1, deflate=True)
     return ruta
+
+
+def _clave(nombre: str) -> str:
+    return nombre.encode("utf-8", "replace").hex()
+
+
+def _nombreArchivo(doc, xref: int, por_nombre: dict) -> None:
+    """Nombre del archivo del enlace bien escrito para Acrobat: /F en la codificación de
+    Windows (cp1252: tildes y ñ) y /UF en UTF-16. PyMuPDF lo deja en UTF-8 crudo y Acrobat
+    lee «ResoluciÃ³n» y dice que no encuentra el archivo."""
+    crudo = doc.xref_get_key(xref, "A/F/UF")[1] or doc.xref_get_key(xref, "A/F/F")[1]
+    nombre = crudo[1:-1] if crudo.startswith("(") else crudo
+    # PyMuPDF devuelve el texto ya decodificado; se busca el original por si acaso
+    nombre = por_nombre.get(_clave(nombre), nombre)
+    f = nombre.encode("cp1252", "replace").hex().upper()
+    uf = ("FEFF" + nombre.encode("utf-16-be").hex()).upper()
+    doc.xref_set_key(xref, "A/F/F", f"<{f}>")
+    doc.xref_set_key(xref, "A/F/UF", f"<{uf}>")
 
 
 def fechaHoy() -> str:
