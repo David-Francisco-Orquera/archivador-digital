@@ -340,6 +340,7 @@ class DocCitado:
     seccion: str = ""
     # lo que se llena al ubicarlo
     ubicaciones: list[dict] = field(default_factory=list)  # {archivo, ruta, paginas, seguro, nota}
+    otras_copias: list[dict] = field(default_factory=list)  # otras copias halladas (solo revisión)
     origen: str = ""
     revisar: list[str] = field(default_factory=list)
     fecha_del_documento: bool = False
@@ -995,6 +996,20 @@ class Ubicador:
             return False
         return bool(re.search(r"\d+[-_][a-z0-9]+[-_]\d", p.stem.lower()))
 
+    @staticmethod
+    def _elegirUna(d: DocCitado) -> None:
+        """Un documento = UN archivo en el índice (si no, la carpeta de entrega saca el mismo
+        documento 2 o 3 veces). Se prefiere el seguro y, entre los seguros, el archivo suelto
+        (un PDF que es solo ese documento) antes que unas hojas de un expediente. Unas hojas
+        DUDOSAS de un PDF grande solo quedan si no hay nada más (un plano no es un oficio)."""
+        if len(d.ubicaciones) <= 1:
+            return
+        orden = sorted(range(len(d.ubicaciones)), key=lambda i: (
+            not d.ubicaciones[i]["seguro"], d.ubicaciones[i]["paginas"] is not None, i))
+        elegida = d.ubicaciones[orden[0]]
+        d.otras_copias = [d.ubicaciones[i] for i in orden[1:]]
+        d.ubicaciones = [elegida]
+
     def ubicar(self, d: DocCitado, maximo: int = 3) -> None:
         from salida import extraer_documento as ed
         from salida.entrega import _huella, _paginas
@@ -1059,6 +1074,7 @@ class Ubicador:
                     d.fechas.append(f)
                     d.fecha_del_documento = True
                     break
+        self._elegirUna(d)
         if not d.ubicaciones:
             d.revisar.append("no se encontró en las carpetas revisadas")
         elif not any(x["seguro"] for x in d.ubicaciones):
@@ -1210,7 +1226,11 @@ def filas(indice: Indice) -> list[dict]:
                 "n": n, "seccion": f"{letra}. {titulo}", "documento": d.descripcion(),
                 "fecha": _fechasCelda(d), "numerales": "; ".join(d.numerales), "archivo": archivo,
                 "origen": d.origen, "revisar": "; ".join(revisar),
-                "ubicado": "; ".join(f"{u['archivo']}: {u['nota']}" for u in d.ubicaciones),
+                "ubicado": "; ".join(f"{u['archivo']}: {u['nota']}" for u in d.ubicaciones)
+                + ("; OTRAS COPIAS (no se usan): " + "; ".join(
+                    f"{u['archivo']}" + (f", {textoPaginas(u['paginas'])}" if u["paginas"] else "")
+                    + ("" if u["seguro"] else " (dudosa)") for u in d.otras_copias)
+                   if d.otras_copias else ""),
                 "texto": next((m.frase for m in d.menciones if m.frase), "")[:600],
                 "rutas": "; ".join(str(u["ruta"]) for u in d.ubicaciones),
                 "dudoso_archivo": archivo == NO_UBICADO or any("dudosa" in r or "no se" in r for r in d.revisar),
