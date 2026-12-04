@@ -141,6 +141,11 @@ INDICE DE DOCUMENTOS DESDE EL INFORME FINAL (pantalla 4, Carpeta de entrega)
 - El ORIGEN sale de la carpeta del archivo (05_FINANCIERO = Dir. Financiera, carpetas
   escaneadas = carpeta del convenio...). Reglas: config\\reglas\\indice_informe.json.
 
+OCR EN LOS PDF DE LA CARPETA DE ENTREGA
+- Las hojas escaneadas de los PDF que salen en la carpeta de entrega quedan con su texto
+  (invisible, se puede buscar con Ctrl+F y copiar). Se usa el OCR ya guardado en
+  datos\\cache_ocr_paquete.json: no se vuelve a pasar OCR y los originales no se tocan.
+
 COMPRIMIR Y DIVIDIR PARA QUIPUX (pantalla 10)
 - Quipux acepta archivos de maximo 10 MB. Elija el RAR (o ZIP, 7z, o la carpeta) con los
   PDF de respaldo y pulse "Comprimir y dividir".

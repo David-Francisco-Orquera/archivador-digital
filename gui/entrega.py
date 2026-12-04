@@ -373,6 +373,9 @@ class PantallaEntrega(QWidget):
                  + f" (de {s['Archivos pedidos']} archivos del índice)."
                  + (f" {s['Extraídos de un PDF grande']} documento(s) se sacaron de un PDF grande "
                     "(solo sus hojas)." if s["Extraídos de un PDF grande"] else "")
+                 + (f" {s['Hojas con texto buscable (OCR guardado)']} hoja(s) escaneadas quedaron "
+                    "con su texto (se puede buscar con Ctrl+F)."
+                    if s.get("Hojas con texto buscable (OCR guardado)") else "")
                  + (f" {s['Citados en el informe (marcados en el PDF)']} PDF(s) llevan marcado en "
                     "amarillo lo que cita el informe final." if s.get("Informe final") else ""))
         if (s["No encontrados"] or s["Copiados para revisar"] or s["Físicos (falta escanear)"]
