@@ -933,6 +933,7 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
         destino = carpetaTemporal(carpeta_final)
     else:
         carpeta_final = destino = _destinoLibre(carpeta_final)
+    antes = revisionAnterior(carpeta_final) if actualizar else None
     avance("Buscando archivos en las carpetas elegidas…")
     archivos = listarArchivos(carpetas, excluir=[carpeta_final, destino])
     # el informe final, sus versiones e índices no son respaldo: no se copian ni se buscan adentro
@@ -1154,6 +1155,7 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
         destino = carpeta_final
 
     informe = Path(str(destino) + SUFIJO_INFORME)
+    progreso = compararConAnterior(antes, resultados, carpetas, archivos)
     resumen = {
         "Índice": str(indice), "Convenio": convenio, "Carpeta de entrega": str(destino),
         "Carpetas revisadas": "; ".join(str(c) for c in carpetas),
@@ -1174,14 +1176,21 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
         "Índice en PDF (clic para abrir cada documento)": indice_pdf.name if indice_pdf else
         "No se pudo crear",
         **({"Carpeta existente": actualizada} if actualizada else {}),
+        "Estado del índice": textoAvance(progreso),
+        **({"Revisión anterior": antes["fecha"],
+            "Encontrados ahora (antes faltaban)": "; ".join(
+                f"{r.entrada.numero} {r.entrada.documento}" for r in progreso["hallados_ahora"]) or "ninguno",
+            "Archivos nuevos o cambiados": len(progreso["archivos_nuevos"]),
+            "Carpetas nuevas": "; ".join(progreso["carpetas_nuevas"]) or "ninguna"}
+           if antes else {}),
         "Fecha": datetime.now().strftime("%Y-%m-%d %H:%M"),
     }
     try:
-        escribirInforme(informe, resultados, resumen)
+        escribirInforme(informe, resultados, resumen, progreso["firmas"])
     except PermissionError:   # abierto en Excel: se guarda al lado
         informe = informe.with_name(f"{informe.stem} (nuevo){informe.suffix}")
-        escribirInforme(informe, resultados, resumen)
-    return {"carpeta": destino, "informe": informe, "resultados": resultados, "indice_pdf": indice_pdf,
+        escribirInforme(informe, resultados, resumen, progreso["firmas"])
+    return {"carpeta": destino, "informe": informe, "resultados": resultados, "indice_pdf": indice_pdf, "progreso": progreso,
             "resumen": resumen, "convenio": convenio}
 
 
@@ -1291,7 +1300,101 @@ def escribirIndicePdf(destino: Path, resultados: list[Resultado], convenio: str,
         return None
 
 
-def escribirInforme(ruta: Path, resultados: list[Resultado], resumen: dict) -> None:
+# ============================================================ completar de a poco
+FALTA = ("No encontrado", NO_ADENTRO, FISICO)
+
+
+def _firma(p: Path) -> tuple[str, int, int]:
+    try:
+        st = p.stat()
+        return (str(p), st.st_size, int(st.st_mtime))
+    except OSError:
+        return (str(p), 0, 0)
+
+
+def revisionAnterior(carpeta: str | Path) -> dict | None:
+    """Lo que dejó la vez anterior en <carpeta>_INFORME.xlsx: qué faltaba, en qué carpetas se
+    buscó y qué archivos había. None si nunca se hizo."""
+    ruta = Path(str(carpeta) + SUFIJO_INFORME)
+    if not ruta.exists():
+        return None
+    try:
+        from openpyxl import load_workbook
+        wb = load_workbook(ruta, read_only=True)
+        faltan = []
+        ws = wb["Entrega"]
+        for fila in ws.iter_rows(min_row=2, values_only=True):
+            if not fila or fila[4] not in FALTA:
+                continue
+            faltan.append({"numero": str(fila[0] or ""), "documento": str(fila[1] or ""),
+                           "archivo": str(fila[3] or ""), "estado": fila[4]})
+        datos = {}
+        if "Resumen" in wb.sheetnames:
+            for k, v in wb["Resumen"].iter_rows(values_only=True):
+                datos[str(k)] = v
+        firmas = set()
+        if "_archivos" in wb.sheetnames:
+            for a, t, m in wb["_archivos"].iter_rows(values_only=True):
+                firmas.add((str(a), int(t or 0), int(m or 0)))
+        wb.close()
+    except Exception:
+        return None
+    carpetas = [c for c in str(datos.get("Carpetas revisadas") or "").split("; ") if c]
+    return {"faltan": faltan, "carpetas": carpetas, "firmas": firmas,
+            "fecha": str(datos.get("Fecha") or ""), "informe": ruta}
+
+
+def _claveFalta(numero: str, documento: str, archivo: str) -> str:
+    return f"{numero}|{normalizar(documento)}|{normalizar(archivo)}"
+
+
+def compararConAnterior(antes: dict | None, resultados: list[Resultado], carpetas: list,
+                        archivos: list[Path]) -> dict:
+    """Qué cambió desde la última revisión: encontrados ahora, siguen faltando, archivos y
+    carpetas nuevas. `completo` = ya no falta nada del índice."""
+    faltan = [r for r in resultados if r.estado in FALTA]
+    firmas = [_firma(p) for p in archivos]
+    d = {"faltan": faltan, "completo": not faltan, "firmas": firmas, "primera": antes is None,
+         "hallados_ahora": [], "archivos_nuevos": [], "carpetas_nuevas": []}
+    if antes is None:
+        return d
+    previos = {_claveFalta(f["numero"], f["documento"], f["archivo"]) for f in antes["faltan"]}
+    for r in resultados:
+        if r.destino is not None and _claveFalta(r.entrada.numero, r.entrada.documento,
+                                                 r.pedido.nombre) in previos:
+            d["hallados_ahora"].append(r)
+    if antes["firmas"]:
+        d["archivos_nuevos"] = [Path(a) for a, t, m in firmas if (a, t, m) not in antes["firmas"]]
+    previas = {str(Path(c)).lower() for c in antes["carpetas"]}
+    d["carpetas_nuevas"] = [str(c) for c in carpetas if str(Path(c)).lower() not in previas]
+    return d
+
+
+def textoAvance(d: dict) -> str:
+    """Frase para la pantalla: qué se halló ahora y si el índice quedó completo."""
+    partes = []
+    if not d["primera"]:
+        if d["carpetas_nuevas"]:
+            partes.append(f"{len(d['carpetas_nuevas'])} carpeta(s) nueva(s)")
+        if d["archivos_nuevos"]:
+            partes.append(f"{len(d['archivos_nuevos'])} archivo(s) nuevo(s) o cambiado(s) desde la "
+                          "vez anterior")
+        if d["hallados_ahora"]:
+            partes.append(f"se encontraron {len(d['hallados_ahora'])} que antes faltaban")
+        elif d["carpetas_nuevas"] or d["archivos_nuevos"]:
+            partes.append("pero ninguno de los que faltaban")
+    t = ("; ".join(partes) + ". ") if partes else ""
+    if d["completo"]:
+        return t + "ÍNDICE COMPLETO: todos los documentos están en la carpeta."
+    fis = sum(r.estado == FISICO for r in d["faltan"])
+    t += f"Faltan {len(d['faltan'])} documento(s) del índice"
+    t += f" ({fis} son FÍSICOS sin escanear)" if fis else ""
+    return t + (". Agregue la carpeta donde puedan estar (o ponga ahí los archivos) y vuelva a "
+                "pulsar el botón: se busca de nuevo y se actualiza la misma carpeta.")
+
+
+def escribirInforme(ruta: Path, resultados: list[Resultado], resumen: dict,
+                    firmas: list | None = None) -> None:
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
 
@@ -1327,4 +1430,9 @@ def escribirInforme(ruta: Path, resultados: list[Resultado], resumen: dict) -> N
         wr.cell(wr.max_row, 1).font = Font(bold=True)
     wr.column_dimensions["A"].width = 26
     wr.column_dimensions["B"].width = 100
+    if firmas:   # para saber, la próxima vez, qué archivos son nuevos
+        wa = wb.create_sheet("_archivos")
+        for f in firmas:
+            wa.append(list(f))
+        wa.sheet_state = "hidden"
     wb.save(ruta)
