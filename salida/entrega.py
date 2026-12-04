@@ -586,6 +586,36 @@ def _partirFila(ent: EntradaIndice, origen: Path, paginas: list[int] | None, bus
 
 
 _TIPOS_VALIDOS = None
+_RE_SIN_NUMERO = re.compile(r"sin[ _-]*n[uú]mero|sin[ _-]*fecha", re.IGNORECASE)
+
+
+def _nombreSerio(ent: EntradaIndice, origen: Path, archivos_fila: int,
+                 lector: LectorGrandes) -> str:
+    """Nombre del archivo en la entrega: el documento tal como esta en el indice (si la fila
+    tiene un solo archivo). Si la fila tiene varios, el nombre del archivo, salvo que diga
+    'SIN NUMERO': entonces el tipo y numero leidos de su primera hoja, o el del indice."""
+    from salida import extraer_documento as ed
+    resto = " ".join(_RE_FECHA_INICIO.sub("", origen.stem).replace("_", " ").split())
+    if archivos_fila == 1 and ent.documento:
+        return ed.nombreSeguro(ent.documento)
+    if not _RE_SIN_NUMERO.search(resto) or not ent.documento:
+        return ed.nombreSeguro(resto or origen.stem)
+    if origen.suffix.lower() == ".pdf":
+        leido = lector.hojas(origen, [0])
+        if leido and leido[0][0].strip():
+            global _TIPOS_VALIDOS
+            from extraccion.metadatos import ExtractorMetadatos
+            ext = ExtractorMetadatos()
+            if _TIPOS_VALIDOS is None:
+                _TIPOS_VALIDOS = set(ext.tipos)
+            m = ext.extraerMetadatos(leido[0][0])
+            meta = {"tipo": m["tipo"]["valor"] or "", "numero": m["numero"]["valor"] or ""}
+            if meta["numero"] and meta["tipo"] in _TIPOS_VALIDOS:
+                return ed.nombreSeguro(ed.nombreDocumento(meta, _TIPOS_VALIDOS, leido[0][0]))
+            titulo = ed.tituloDe(leido[0][0])
+            if titulo and not _RE_SIN_NUMERO.search(titulo):
+                return ed.nombreSeguro(titulo)
+    return ed.nombreSeguro(ent.documento)
 
 
 def _decidirPdf(ent: EntradaIndice, ped: Pedido, origen: Path, buscador: "Buscador",
@@ -878,7 +908,9 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                 base = Path(nombreSeguro(ent.documento or origen.stem) + ".pdf")
                 nombre = nombreLegible(pre, base, ent.fecha or _fechaDelArchivo(ent, origen))
             else:
-                nombre = nombreLegible(pre, origen, _fechaDelArchivo(ent, origen))
+                nombre = nombreLegible(pre, Path(_nombreSerio(ent, origen, len(finales), lector)
+                                                 + origen.suffix.lower()),
+                                       _fechaDelArchivo(ent, origen))
             extra = 2
             while nombre.lower() in usados:
                 base = Path(nombre)

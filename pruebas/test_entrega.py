@@ -85,15 +85,15 @@ def test_crear_entrega_completa(tmp_path):
     assert sorted(p.relative_to(origen) for p in origen.rglob("*")) == antes
     nombres = sorted(p.name for p in r["carpeta"].iterdir())
     assert nombres == [
-        "01 - 12 sep 2022 - Acta sin número.pdf",  # fecha del indice, no la del nombre
-        "02 - 20 ene 2021 - Certificación presupuestaria 000056.pdf",
-        "03 - 23 dic 2020 - Acta sin número.pdf",
+        "01 - 12 sep 2022 - Fiel cumplimiento.pdf",  # fecha y nombre del indice
+        "02 - 20 ene 2021 - Certificación.pdf",
+        "03 - 23 dic 2020 - Resolución.pdf",
         "04-1 - 26 oct 2019 - Acta de asamblea.pdf",
-        "04-2 - 26 oct 2019 - Acta sin número (2).pdf",
+        "04-2 - 26 oct 2019 - Acta asamblea.pdf",   # 'SIN NUMERO' -> nombre del indice
     ]
-    with fitz.open(r["carpeta"] / "01 - 12 sep 2022 - Acta sin número.pdf") as d:
+    with fitz.open(r["carpeta"] / "01 - 12 sep 2022 - Fiel cumplimiento.pdf") as d:
         assert d.page_count == 5
-    with fitz.open(r["carpeta"] / "03 - 23 dic 2020 - Acta sin número.pdf") as d:
+    with fitz.open(r["carpeta"] / "03 - 23 dic 2020 - Resolución.pdf") as d:
         assert d.page_count == 3
     s = r["resumen"]
     assert (s["Copiados"], s["Copiados para revisar"], s["No encontrados"]) == (5, 0, 1)
