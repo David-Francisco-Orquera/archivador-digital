@@ -1,0 +1,174 @@
+"""Pruebas del índice de documentos de respaldo armado desde el informe final
+(salida/indice_informe.py, pantalla 4)."""
+from __future__ import annotations
+
+from datetime import date
+
+import docx
+import pymupdf as fitz
+from docx.oxml import parse_xml
+
+from salida.entrega import leerIndice
+from salida.indice_informe import (DATOS_GENERALES, crearIndice, detectarDocumentos, leerInforme,
+                                   textoPaginas)
+
+_W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+
+
+def _numeracion(doc) -> tuple[str, str]:
+    """Agrega una lista decimal (títulos) y una de literales; devuelve sus numId."""
+    num = doc.part.numbering_part.element
+    num.append(parse_xml(f'<w:abstractNum {_W} w:abstractNumId="90"><w:lvl w:ilvl="0"><w:start w:val="1"/>'
+                         '<w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>'))
+    num.append(parse_xml(f'<w:abstractNum {_W} w:abstractNumId="91"><w:lvl w:ilvl="0"><w:start w:val="1"/>'
+                         '<w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>'))
+    num.append(parse_xml(f'<w:num {_W} w:numId="90"><w:abstractNumId w:val="90"/></w:num>'))
+    num.append(parse_xml(f'<w:num {_W} w:numId="91"><w:abstractNumId w:val="91"/></w:num>'))
+    return "90", "91"
+
+
+def _numerar(p, num_id):
+    p._p.get_or_add_pPr().append(parse_xml(
+        f'<w:numPr {_W}><w:ilvl w:val="0"/><w:numId w:val="{num_id}"/></w:numPr>'))
+
+
+def _informe(ruta):
+    d = docx.Document()
+    titulos, literales = _numeracion(d)
+    d.add_paragraph("INFORME TÉCNICO ECONÓMICO DE LIQUIDACIÓN Y CIERRE DEL CONVENIO", style="Heading 1")
+    d.add_paragraph("CONVENIO NRO. 77-PSM-2020", style="Heading 1")
+
+    def titulo(t):
+        _numerar(d.add_paragraph(t, style="Heading 2"), titulos)
+
+    titulo("DATOS GENERALES:")
+    t = d.add_table(rows=4, cols=2)
+    for i, (k, v) in enumerate([("Nro. de Convenio:", "77-PSM-2020"),
+                                ("Beneficiario / ejecutor:", "GAD Parroquial Rural de Prueba (RUC 1060000000001)"),
+                                ("Fecha de suscripción del Convenio:", "24/08/2020"),
+                                ("Fin del plazo vigente:", "31/12/2022")]):
+        t.cell(i, 0).text, t.cell(i, 1).text = k, v
+    titulo("ANTECEDENTES:")
+    d.add_paragraph("2.1.\tCon Memorando Nro. PCIS-2020-01161-M del 19 de agosto de 2020, se solicitó la "
+                    "certificación presupuestaria para el convenio.")
+    d.add_paragraph("2.2.\tLa Dirección Financiera emitió la Certificación Presupuestaria Nro. 000531 "
+                    "(transacción 001491) del 20 de agosto de 2020, por USD 231.000,00.")
+    d.add_paragraph("2.3.\tEl 24 de agosto de 2020 se suscribió el Convenio Nro. 77-PSM-2020. Con Oficio "
+                    "Nro. 062-2021 del 12 de febrero de 2021, el GAD Parroquial informó que se adjudicaron "
+                    "tres procesos de obra: MCO-GADAMB-2021-002, -003 y -004.")
+    d.add_paragraph("2.4.\tEl 23 de abril de 2021, a pedido del GAD Parroquial (Oficio Nro. 196-2021), se "
+                    "suscribió el Convenio Modificatorio 1.")
+    d.add_paragraph("2.5.\tCon Oficio Nro. 130 GAD PRUEBA 2023 del 20 de septiembre de 2023 el GAD "
+                    "Parroquial solicitó una prórroga.")
+    d.add_paragraph("2.6.\tEl 8 de octubre de 2026 se realizó la primera visita técnica. El GAD Parroquial "
+                    "entregó además el Comprobante de Retención Nro. 001-001-000000352 del 31/12/2021.")
+    titulo("ANÁLISIS ECONÓMICO")
+    d.add_paragraph("3.1. REPORTE DE TRANSFERENCIAS", style="Heading 2")
+    t = d.add_table(rows=2, cols=3)
+    for i, v in enumerate(["DESEMBOLSO", "COMPROBANTE", "MONTO (USD)"]):
+        t.cell(0, i).text = v
+    for i, v in enumerate(["Primer desembolso (30 %)", "CE-2020-1401 / SPI 886732", "69.300,00"]):
+        t.cell(1, i).text = v
+    titulo("ACLARACIONES EXPEDIENTE DE CIERRE DEL CONVENIO")
+    _numerar(d.add_paragraph("Primera aclaración sin documentos.", style="List Paragraph"), literales)
+    _numerar(d.add_paragraph("El Oficio Nro. 130 (20/09/2023) cita otro plazo.", style="List Paragraph"),
+             literales)
+    d.add_paragraph("Particular que comunico para los fines pertinentes.")
+    d.add_paragraph("Elaborado por: Ing. Prueba")
+    d.add_paragraph("Fecha de elaboración: 10/11/2026")
+    d.save(str(ruta))
+    return ruta
+
+
+def _pdf(ruta, paginas: list[str]):
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    d = fitz.open()
+    for texto in paginas:
+        pg = d.new_page()
+        pg.insert_textbox(fitz.Rect(60, 60, 540, 780), texto, fontsize=11)
+    d.save(str(ruta))
+    d.close()
+
+
+def test_numerales_y_datos(tmp_path):
+    ps, datos = leerInforme(_informe(tmp_path / "inf.docx"))
+    assert datos["convenio"] == "77-PSM-2020"
+    assert datos["beneficiario"] == "GAD Parroquial Rural de Prueba"
+    assert datos["suscripcion"] == date(2020, 8, 24) and datos["fin_plazo"] == date(2022, 12, 31)
+    numerales = [p.numeral for p in ps]
+    assert DATOS_GENERALES in numerales and "2.1" in numerales and "3.1" in numerales
+    assert "4.b" in numerales            # literal b) de la seccion 4 (ACLARACIONES)
+    assert all("Elaborado" not in p.texto for p in ps)
+    assert datos["elaborado"][0].startswith("Elaborado por")
+
+
+def test_documentos_citados(tmp_path):
+    ps, datos = leerInforme(_informe(tmp_path / "inf.docx"))
+    docs = {d.descripcion().split(" (")[0]: d for d in detectarDocumentos(ps, datos)}
+    m = docs["Memorando PCIS-2020-01161-M"]
+    assert m.fecha == date(2020, 8, 19) and m.numerales == ["2.1"]
+    c = docs["Certificación presupuestaria Nro. 000531"]
+    assert c.fecha == date(2020, 8, 20) and "231.000,00" in c.montos
+    assert docs["Convenio Nro. 77-PSM-2020"].fecha == date(2020, 8, 24)
+    # enumeraciones "-002, -003 y -004" -> tres procesos
+    for n in ("002", "003", "004"):
+        assert f"Proceso MCO-GADAMB-2021-{n}" in docs
+    # "(Oficio Nro. 196-2021)" no se lleva la fecha del modificatorio
+    assert docs["Oficio Nro. 196-2021"].fecha is None
+    assert docs["Convenio Modificatorio 1"].fecha == date(2021, 4, 23)
+    # "Oficio Nro. 130" y "Oficio Nro. 130 GAD PRUEBA 2023" son el mismo
+    o = docs["Oficio Nro. 130 GAD PRUEBA 2023"]
+    assert "Oficio Nro. 130" not in docs and o.numerales == ["2.5", "4.b"]
+    assert docs["Comprobante de egreso CE-2020-1401"].numerales == ["3.1"]
+    assert "Reporte SPI Nro. 886732" in docs
+    assert docs["Comprobante de retención Nro. 001-001-000000352"].origen_sugerido == "gad"
+    assert "Acta de la visita técnica del 08/10/2026" in docs
+
+
+def test_crear_indice_y_ubicar(tmp_path):
+    inf = _informe(tmp_path / "inf_v07.docx")
+    conv = tmp_path / "CONVENIO"
+    # expediente de Financiero: el memorando en las hojas 3-4 de un PDF de 7
+    _pdf(conv / "05_FINANCIERO" / "1401_EXPEDIENTE.pdf", [
+        "COMPROBANTE DE EGRESO\nCE-2020-1401\nFecha: 10/09/2020", "anexo del comprobante",
+        "MEMORANDO Nro. PCIS-2020-01161-M\nIbarra, 19 de agosto de 2020\nPARA: Directora Financiera",
+        "segunda hoja del memorando", "OFICIO Nro. 062-2021\nAmbuqui, 12 de febrero de 2021",
+        "texto del oficio", "fin"])
+    r = crearIndice(inf, [conv])
+    assert r["docx"].name == "77-PSM-2020_INDICE_DOCUMENTOS_RESPALDO.docx"
+    assert r["xlsx"].exists() and r["documentos"] >= 10
+    filas = {f["documento"].split(" (")[0]: f for f in r["filas"]}
+    memo = filas["Memorando PCIS-2020-01161-M"]
+    assert memo["archivo"].startswith("1401_EXPEDIENTE.pdf, pp. 3")
+    assert memo["origen"] == "Digital (Dir. Financiera)"
+    assert filas["Convenio Modificatorio 1"]["archivo"] == "No ubicado en las carpetas revisadas"
+    # la Carpeta de entrega lo lee: misma tabla, ARCHIVO con hojas
+    entradas, convenio = leerIndice(r["docx"])
+    assert convenio == "77-PSM-2020"
+    e = next(x for x in entradas if x.documento.startswith("Memorando PCIS-2020-01161-M"))
+    assert e.pedidos[0].nombre == "1401_EXPEDIENTE.pdf" and "pp. 3" in e.pedidos[0].nota
+    assert e.fecha == date(2020, 8, 19)
+    # no pisa el que ya existe
+    r2 = crearIndice(inf, [conv])
+    assert r2["docx"].name == "77-PSM-2020_INDICE_DOCUMENTOS_RESPALDO_2.docx"
+
+
+def test_texto_paginas():
+    assert textoPaginas([2, 3, 4, 9]) == "pp. 3-5 y 10"
+    assert textoPaginas([0]) == "p. 1"
+    assert textoPaginas(None, 7) == "7 pp."
+
+
+def test_informe_sin_numeracion_automatica(tmp_path):
+    d = docx.Document()
+    d.add_paragraph("INFORME TÉCNICO ECONÓMICO DE LIQUIDACIÓN Y CIERRE", style="Heading 1")
+    d.add_paragraph("CONVENIO NRO. 12-PSM-2021", style="Heading 1")
+    d.add_paragraph("1. DATOS GENERALES:", style="Heading 2")
+    d.add_paragraph("2. ANTECEDENTES:", style="Heading 2")
+    d.add_paragraph("2.1. Con Memorando Nro. PCIS-2021-00001-M del 2 de enero de 2021 se pidió algo.")
+    d.add_paragraph("3. COMPROMISO DE LAS PARTES:", style="Heading 2")
+    d.add_paragraph("Según la cláusula tercera, con Oficio Nro. 005-2021 del 3 de enero de 2021.")
+    d.save(str(tmp_path / "s.docx"))
+    ps, datos = leerInforme(tmp_path / "s.docx")
+    assert datos["convenio"] == "12-PSM-2021"
+    assert [p.numeral for p in ps] == ["2.1", "3"]
