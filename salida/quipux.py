@@ -697,6 +697,59 @@ def escribir_control(r: dict) -> tuple[Path, Path]:
     return xlsx, txt
 
 
+def nombre_indice(nombre: str) -> str:
+    return f"{nombre}_INDICE.pdf"
+
+
+def escribir_indice_pdf(r: dict) -> Path | None:
+    """<NOMBRE>_INDICE.pdf junto a las partes: cada documento con enlace a la parte y hoja
+    donde quedó (clic y se abre ahí). Nunca hace fallar el proceso."""
+    from salida.indice_pdf import Enlace, Fila, Tabla, crearIndicePdf, fechaHoy
+    try:
+        buenos: list[Documento] = r["buenos"]
+        donde: dict[int, list] = {}
+        for i, p in enumerate(r["partes"], 1):
+            hoja = 0
+            for t in p["trozos"]:
+                n = t.hasta - t.desde + 1
+                d = buenos[t.doc]
+                entero = t.desde == 0 and t.hasta == d.paginas - 1
+                txt = (f"Parte {i}, hoja {hoja + 1}" if entero or n == 1 and d.paginas == 1 else
+                       f"Parte {i}, hojas {hoja + 1}-{hoja + n} (del doc. {t.desde + 1}-{t.hasta + 1})")
+                donde.setdefault(t.doc, []).append(Enlace(txt, p["nombre"], hoja))
+                hoja += n
+        filas = []
+        for k, d in enumerate(buenos):
+            nombre = Path(d.nombre).stem
+            nro, _, resto = nombre.partition(" - ")
+            if not resto or not nro.replace("-", "").isdigit():
+                nro, resto = str(k + 1), nombre
+            filas.append(Fila([nro, resto, str(d.paginas), donde.get(k, [])],
+                              resaltar=len(donde.get(k, [])) > 1))
+        partes = [Fila([str(i), Enlace(p["nombre"], p["nombre"]),
+                        str(sum(t.hasta - t.desde + 1 for t in p["trozos"])),
+                        _texto_mb(p["peso"])]) for i, p in enumerate(r["partes"], 1)]
+        tablas = [Tabla("Documentos", [("N.º", 7), ("Documento", 52), ("Hojas", 7),
+                                       ("Dónde está (clic para abrir)", 34)], filas),
+                  Tabla("Partes para subir a Quipux", [("Parte", 7), ("Archivo", 63), ("Hojas", 10),
+                                                       ("Peso", 20)], partes)]
+        errores = [d for d in r["documentos"] if d.error]
+        if errores:
+            tablas.append(Tabla("No incluidos (no se pudieron leer)", [("Documento", 50), ("Motivo", 50)],
+                                [Fila([Path(d.nombre).name, d.error]) for d in errores]))
+        sub = [f"{r['nombre']}",
+               f"{len(buenos)} documentos en {len(r['partes'])} partes · generado el {fechaHoy()}"]
+        return crearIndicePdf(r["carpeta"] / nombre_indice(r["nombre"]), "ÍNDICE DE ANEXOS PARA QUIPUX",
+                              sub, tablas,
+                              ayuda="Haga clic en «Parte N, hoja X» y se abre esa parte justo en esa hoja. "
+                                    "Este índice debe estar en la misma carpeta que las partes, con sus "
+                                    "nombres sin cambiar. Ábralo con Adobe Acrobat Reader (el visor de "
+                                    "Edge o Chrome no abre enlaces a otros archivos). En amarillo: "
+                                    "documento repartido en varias partes.")
+    except Exception:
+        return None
+
+
 # ======================================================================= todo junto
 def procesar(op: Opciones, avance: Avance | None = None, cancelado: Callable[[], bool] | None = None,
              proceso_7zip: list | None = None) -> dict:
@@ -724,6 +777,10 @@ def procesar(op: Opciones, avance: Avance | None = None, cancelado: Callable[[],
             else:
                 extraer_7zip(entrada, base, cancelado, avance, proceso_7zip)
         docs = reunir_pdfs(base)
+        # el índice con enlaces de la carpeta de entrega no va en las partes: se hace uno nuevo
+        from salida.indice_pdf import esIndice
+        indices_previos = [d for d in docs if esIndice(d.ruta)]
+        docs = [d for d in docs if d not in indices_previos]
         if not docs:
             raise ErrorQuipux(f"No hay ningún PDF en {entrada.name}.")
         if entrada.is_dir():
@@ -830,6 +887,12 @@ def procesar(op: Opciones, avance: Avance | None = None, cancelado: Callable[[],
              "peso_original": sum(d.peso_original for d in buenos),
              "peso_final": sum(p["peso"] for p in partes),
              "errores": [d.error for d in docs if d.error]}
+        avance("dividir", 1, 1, "Armando el índice en PDF con enlaces…")
+        r["indice_pdf"] = escribir_indice_pdf(r)
+        if indices_previos:
+            avisos.append("El índice en PDF de la carpeta de entrega no se metió en las partes: "
+                          f"se hizo uno nuevo ({r['indice_pdf'].name if r['indice_pdf'] else 'falló'}) "
+                          "que lleva a la parte y hoja de cada documento.")
         r["control_xlsx"], r["control_txt"] = escribir_control(r)
         avance("listo", 1, 1, "Listo")
         return r

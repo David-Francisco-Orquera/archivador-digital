@@ -32,6 +32,11 @@ def _docx(ruta, filas):
         z.writestr("word/document.xml", f"<w:document {_NS}><w:body>{cuerpo}</w:body></w:document>")
 
 
+def _docs(r):
+    """Archivos de la carpeta de entrega, sin el índice en PDF con enlaces."""
+    return [p for p in r["carpeta"].iterdir() if p != r.get("indice_pdf")]
+
+
 def _pdf(ruta, paginas=1, texto="x"):
     ruta.parent.mkdir(parents=True, exist_ok=True)
     d = fitz.open()
@@ -83,7 +88,8 @@ def test_crear_entrega_completa(tmp_path):
     r = crearEntrega(idx, [origen], tmp_path / "ENTREGA")
     # originales intactos
     assert sorted(p.relative_to(origen) for p in origen.rglob("*")) == antes
-    nombres = sorted(p.name for p in r["carpeta"].iterdir())
+    nombres = sorted(p.name for p in _docs(r))
+    assert r["indice_pdf"].name.startswith("00_INDICE_")
     assert nombres == [
         "01 - 12 sep 2022 - Fiel cumplimiento.pdf",  # fecha y nombre del indice
         "02 - 20 ene 2021 - Certificación.pdf",
@@ -147,7 +153,7 @@ def test_origen_fisico_no_se_busca(tmp_path):
     r = crearEntrega(idx, [origen], tmp_path / "E")
     est = {x.entrada.numero: x.estado for x in r["resultados"]}
     assert est == {"1": "Copiado", "2": "Físico - falta escanear", "3": "Físico - falta escanear"}
-    assert [p.name for p in r["carpeta"].iterdir()] == ["01 - 01 ene 2021 - Oficio A.pdf"]
+    assert [p.name for p in _docs(r)] == ["01 - 01 ene 2021 - Oficio A.pdf"]
     assert r["resumen"]["Físicos (falta escanear)"] == 2
 
 
@@ -160,7 +166,7 @@ def test_origen_fisico_con_escaneo_opcional(tmp_path):
     r = crearEntrega(idx, [origen], tmp_path / "E", incluir_escaneos_fisicos=True)
     est = {x.entrada.numero: x.estado for x in r["resultados"]}
     assert est == {"2": "Copiado", "3": "Físico - falta escanear"}
-    assert [p.name for p in r["carpeta"].iterdir()] == ["01 - 01 feb 2021 - Oficio B.pdf"]
+    assert [p.name for p in _docs(r)] == ["01 - 01 feb 2021 - Oficio B.pdf"]
 
 
 def test_nombre_legible():
@@ -228,7 +234,7 @@ def test_extrae_solo_el_documento_del_pdf_grande(tmp_path):
         assert d.page_count == 2
     # nombre = el documento tal como lo escribe el indice
     assert por["1"].destino.name.endswith("11 mar 2021 - Oficio Nro. 130-GADPRA-2021.pdf")
-    assert len(list(r["carpeta"].iterdir())) == 3
+    assert len(list(_docs(r))) == 3
     assert r["resumen"]["Extraídos de un PDF grande"] == 3
     assert r["resumen"]["No hallados dentro del PDF"] == 1
     assert EXTRAIDO_REVISAR not in {x.estado for x in r["resultados"]}
@@ -393,7 +399,7 @@ def test_fisico_ya_escaneado_con_otro_nombre_se_halla_por_contenido(tmp_path):
     assert por["1"].origen.name == "escaneo 1.pdf"
     assert por["2"].estado.startswith("Extraído") and por["2"].origen.name == "escaneo 1.pdf"
     assert por["3"].estado == "Físico - falta escanear"
-    nombres = sorted(p.name for p in r["carpeta"].iterdir())
+    nombres = sorted(p.name for p in _docs(r))
     assert nombres == ["01 - 20 mar 2021 - Memorando Nro. 555-XYZ-2021.pdf",
                        "02 - 11 mar 2021 - Oficio Nro. 130-GADPRA-2021.pdf"]
     for n in nombres:

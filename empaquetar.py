@@ -146,6 +146,13 @@ OCR EN LOS PDF DE LA CARPETA DE ENTREGA
   (invisible, se puede buscar con Ctrl+F y copiar). Se usa el OCR ya guardado en
   datos\\cache_ocr_paquete.json: no se vuelve a pasar OCR y los originales no se tocan.
 
+INDICE EN PDF CON ENLACES (carpeta de entrega y partes para Quipux)
+- La carpeta de entrega trae 00_INDICE_<convenio>.pdf: clic en un documento y se abre.
+- Las partes para Quipux traen <NOMBRE>_INDICE.pdf: clic en "Parte N, hoja X" y se abre esa
+  parte justo en la hoja del documento. (El indice de la entrega no se mete en las partes.)
+- El indice debe quedar en la MISMA carpeta que los archivos, con sus nombres sin cambiar.
+  Abralo con Adobe Acrobat Reader: el visor de Edge o Chrome no abre enlaces a otros archivos.
+
 COMPRIMIR Y DIVIDIR PARA QUIPUX (pantalla 10)
 - Quipux acepta archivos de maximo 10 MB. Elija el RAR (o ZIP, 7z, o la carpeta) con los
   PDF de respaldo y pulse "Comprimir y dividir".

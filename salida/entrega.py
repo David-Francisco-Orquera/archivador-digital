@@ -1046,6 +1046,9 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
     if incluir_indice:
         shutil.copy2(indice, destino / f"{'0' * ancho}_{indice.name}")
 
+    avance("Armando el índice en PDF con enlaces…")
+    indice_pdf = escribirIndicePdf(destino, resultados, convenio, indice)
+
     informe = Path(str(destino) + SUFIJO_INFORME)
     resumen = {
         "Índice": str(indice), "Convenio": convenio, "Carpeta de entrega": str(destino),
@@ -1063,10 +1066,12 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
         **({"Informe final": str(informe_final),
             "Citados en el informe (marcados en el PDF)": sum(bool(r.citado) for r in resultados)}
            if informe_final else {}),
+        "Índice en PDF (clic para abrir cada documento)": indice_pdf.name if indice_pdf else
+        "No se pudo crear",
         "Fecha": datetime.now().strftime("%Y-%m-%d %H:%M"),
     }
     escribirInforme(informe, resultados, resumen)
-    return {"carpeta": destino, "informe": informe, "resultados": resultados,
+    return {"carpeta": destino, "informe": informe, "resultados": resultados, "indice_pdf": indice_pdf,
             "resumen": resumen, "convenio": convenio}
 
 
@@ -1112,6 +1117,68 @@ class _Marcador:
             return
         res.citado = cita.numerales + (f" ({marcas} datos marcados)" if marcas else
                                        " (solo nota en la 1.ª hoja)")
+
+
+def nombreIndicePdf(convenio: str) -> str:
+    return f"00_INDICE_{convenio or 'ENTREGA'}.pdf"
+
+
+def escribirIndicePdf(destino: Path, resultados: list[Resultado], convenio: str,
+                      indice: Path) -> Path | None:
+    """`00_INDICE_<convenio>.pdf` en la carpeta de entrega: cada documento con enlace a su
+    archivo (clic y se abre). Va en la misma carpeta, así los enlaces siguen al mover la
+    carpeta entera. Nunca hace fallar la entrega."""
+    from salida.indice_pdf import Enlace, Fila, Tabla, crearIndicePdf, fechaHoy
+    try:
+        copiados = sorted((r for r in resultados if r.destino), key=lambda r: r.destino.name.lower())
+        por_entrada: dict[int, int] = {}
+        for r in copiados:
+            por_entrada[id(r.entrada)] = por_entrada.get(id(r.entrada), 0) + 1
+        filas = []
+        for r in copiados:
+            nro, _, resto = r.destino.stem.partition(" - ")
+            if not resto:
+                nro, resto = "", r.destino.stem
+            texto = r.entrada.documento if por_entrada[id(r.entrada)] == 1 and r.entrada.documento \
+                else resto
+            hojas = ""
+            if r.destino.suffix.lower() == ".pdf":
+                try:
+                    import pymupdf as fitz
+                    with fitz.open(str(r.destino)) as d:
+                        hojas = str(d.page_count)
+                except Exception:
+                    pass
+            fecha = r.entrada.fecha_texto or (r.entrada.fecha.strftime("%d/%m/%Y")
+                                              if r.entrada.fecha else "")
+            filas.append(Fila([nro, Enlace(texto, r.destino.name), fecha, hojas,
+                               r.entrada.numero, (r.citado or "").split(" (")[0]],
+                              nota=r.destino.name, resaltar="revisar" in r.estado))
+        faltan = [r for r in resultados if not r.destino]
+        filas_f = [Fila([r.entrada.numero, r.entrada.documento, r.entrada.fecha_texto,
+                         "Físico: falta escanearlo" if r.estado == FISICO else r.estado])
+                   for r in sorted(faltan, key=lambda r: ESTADOS_ORDEN[r.estado])]
+        tablas = [
+            Tabla("Documentos de la carpeta", [("N.º", 6), ("Documento (clic para abrir)", 50),
+                                               ("Fecha", 12), ("Hojas", 7), ("N.º en el índice", 9),
+                                               ("Citado en el informe", 16)], filas,
+                  vacia="No se copió ningún documento."),
+        ]
+        if filas_f:
+            tablas.append(Tabla("No incluidos en la carpeta", [("N.º índice", 9), ("Documento", 55),
+                                                               ("Fecha", 12), ("Motivo", 24)], filas_f))
+        sub = [f"Convenio Nro. {convenio}" if convenio else "",
+               f"Desde el índice: {indice.name}",
+               f"{len(filas)} documentos · generado el {fechaHoy()}"]
+        return crearIndicePdf(destino / nombreIndicePdf(convenio), "ÍNDICE DE LA CARPETA DE ENTREGA",
+                              sub, tablas,
+                              ayuda="Haga clic en el nombre de un documento para abrirlo. Este índice "
+                                    "debe quedar en la misma carpeta que los documentos (si mueve o "
+                                    "comprime la carpeta, muévala entera). Ábralo con Adobe Acrobat "
+                                    "Reader: el visor de Edge o Chrome no abre enlaces a otros "
+                                    "archivos. En amarillo: revisar.")
+    except Exception:
+        return None
 
 
 def escribirInforme(ruta: Path, resultados: list[Resultado], resumen: dict) -> None:

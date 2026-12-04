@@ -1,0 +1,71 @@
+"""Índice en PDF con enlaces (salida/indice_pdf.py): carpeta de entrega y partes para Quipux."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pymupdf as fitz
+
+from salida import quipux
+from salida.entrega import crearEntrega
+from salida.indice_pdf import Enlace, Fila, Tabla, crearIndicePdf, esIndice
+from pruebas.test_entrega import _docx, _pdf
+
+
+def _enlaces(ruta: Path) -> list[dict]:
+    """Acción de cada enlace leída del PDF tal cual: tipo (GoToR/Launch/URI), archivo y hoja."""
+    out = []
+    with fitz.open(str(ruta)) as d:
+        for p in d:
+            for ln in p.get_links():
+                x = ln["xref"]
+                tipo = d.xref_get_key(x, "A/S")[1].lstrip("/")
+                f = d.xref_get_key(x, "A/F/UF")[1] if tipo != "URI" else ""
+                dest = d.xref_get_key(x, "A/D")[1]
+                out.append({"tipo": tipo, "file": f.strip("()"), "dest": dest,
+                            "page": int(dest.strip("[ ").split("/")[0]) if tipo == "GoToR" else None})
+    return out
+
+
+def test_enlaces_relativos_a_la_hoja(tmp_path):
+    r = crearIndicePdf(tmp_path / "i.pdf", "ÍNDICE", ["Convenio Nro. 1"], [
+        Tabla("Docs", [("N.º", 10), ("Documento", 90)], [
+            Fila(["1", Enlace("Oficio de Ambuquí con un nombre largo " * 3, "01 - Oficio ñandú.pdf", 4)]),
+            Fila(["2", Enlace("Informe", "02 - Informe.docx")]),
+        ])])
+    assert esIndice(r)
+    ls = _enlaces(r)
+    pdf = [x for x in ls if x["tipo"] == "GoToR"]
+    assert pdf and all(x["page"] == 4 and "/Fit" in x["dest"] for x in pdf)
+    assert {x["file"] for x in pdf} == {"01 - Oficio ñandú.pdf"}
+    assert [x["file"] for x in ls if x["tipo"] == "Launch"] == ["02 - Informe.docx"]
+    assert not [x for x in ls if x["tipo"] == "URI"]
+
+
+def test_entrega_y_quipux(tmp_path):
+    origen = tmp_path / "convenio"
+    _pdf(origen / "2019-10-26_Acta_de_asamblea.pdf", 2, "acta")
+    _pdf(origen / "2021-01-20_Certificacion_000056.pdf", 3, "cert")
+    idx = tmp_path / "indice.docx"
+    _docx(idx, [["1", "Acta asamblea", "26/10/2019", "2019-10-26_Acta_de_asamblea.pdf", ""],
+                ["2", "Certificación", "20/01/2021", "2021-01-20_Certificacion_000056.pdf", ""],
+                ["3", "Falta", "01/01/2021", "24085474.pdf", ""]])
+    r = crearEntrega(idx, [origen], tmp_path / "ENTREGA")
+    ind = r["indice_pdf"]
+    assert ind.parent == r["carpeta"] and esIndice(ind)
+    destinos = {ln["file"] for ln in _enlaces(ind)}
+    assert destinos == {p.name for p in r["carpeta"].iterdir() if p != ind}
+    with fitz.open(str(ind)) as d:
+        texto = "".join(p.get_text() for p in d)
+    assert "No incluidos" in texto and "Falta" in texto
+
+    # partes para Quipux desde la carpeta de entrega: el índice viejo no entra, se hace uno nuevo
+    q = quipux.procesar(quipux.Opciones(entrada=str(r["carpeta"]), nombre="PRUEBA",
+                                        carpeta_salida=str(tmp_path / "q")))
+    assert len(q["buenos"]) == 2
+    assert q["indice_pdf"] == q["carpeta"] / "PRUEBA_INDICE.pdf"
+    ls = [x for x in _enlaces(q["indice_pdf"]) if x["tipo"] == "GoToR"]
+    partes = {p["nombre"] for p in q["partes"]}
+    assert ls and {x["file"] for x in ls} <= partes
+    # el enlace del 2.º documento lleva a su primera hoja dentro de la parte
+    hojas = sorted({x["page"] for x in ls if x["file"] == q["partes"][0]["nombre"]})
+    assert 0 in hojas and 3 in hojas   # 01 - certificación (3 hojas) y luego 02 - acta
