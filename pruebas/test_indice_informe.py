@@ -195,3 +195,20 @@ def test_el_informe_no_se_cita_a_si_mismo(tmp_path):
     assert memo_f["archivo"].startswith("memo.pdf")
     todos = " ".join(f["archivo"] for f in r["filas"])
     assert "informe" not in todos.lower() and "borrador" not in todos
+
+
+def test_un_documento_un_archivo():
+    """Varias copias halladas: en el índice va UNA (la segura; entre seguras, el archivo
+    suelto). Unas hojas dudosas de un PDF grande (un plano) no ganan a un archivo suelto."""
+    from salida.indice_informe import DocCitado, Ubicador, celdaArchivo
+    d = DocCitado(tipo="Oficio", codigo="0055-O", nombre="", clave="oficio_55_0")
+    d.ubicaciones = [
+        {"archivo": "estudio_definitivo.pdf", "ruta": None, "paginas": [95, 96, 97], "total": 120,
+         "seguro": False, "nota": ""},
+        {"archivo": "AUTORIZACION INICIO DE CONTRATO.pdf", "ruta": None, "paginas": None, "total": 2,
+         "seguro": True, "nota": ""},
+        {"archivo": "acta.pdf", "ruta": None, "paginas": [7], "total": 20, "seguro": True, "nota": ""},
+    ]
+    Ubicador._elegirUna(d)
+    assert celdaArchivo(d) == "AUTORIZACION INICIO DE CONTRATO.pdf (2 pp.)"
+    assert [u["archivo"] for u in d.otras_copias] == ["acta.pdf", "estudio_definitivo.pdf"]
