@@ -428,9 +428,12 @@ def test_nunca_copia_el_informe_ni_indices(tmp_path):
     assert r["resumen"]["Informes/índices no usados como respaldo"] == 2
 
 
-def test_actualiza_carpeta_existente(tmp_path):
+def test_actualiza_carpeta_existente(tmp_path, monkeypatch):
     """Lo que ya no sale se retira (Papelera o _REEMPLAZADOS_), lo puesto a mano no se toca."""
+    from herramientas import repetidos_motor
     from salida.entrega import nombreSugerido
+    # como en una flash (sin Papelera): así se puede revisar adónde fue lo retirado
+    monkeypatch.setattr(repetidos_motor, "tiene_papelera", lambda ruta: False)
     origen = tmp_path / "convenio"
     _pdf(origen / "2021-01-20_Oficio_000056.pdf", texto="oficio")
     _pdf(origen / "2021-03-01_Acta_000057.pdf", texto="acta")
