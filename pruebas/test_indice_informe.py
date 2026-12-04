@@ -172,3 +172,26 @@ def test_informe_sin_numeracion_automatica(tmp_path):
     ps, datos = leerInforme(tmp_path / "s.docx")
     assert datos["convenio"] == "12-PSM-2021"
     assert [p.numeral for p in ps] == ["2.1", "3"]
+
+
+def test_el_informe_no_se_cita_a_si_mismo(tmp_path):
+    """Ninguna versión del informe (ni índices) sirve de respaldo: nunca se enlaza a él."""
+    from salida.entrega import esInformeOIndice
+    inf = _informe(tmp_path / "77-PSM-2020_INFORME_v07.docx")
+    conv = tmp_path / "CONVENIO"
+    memo = ["MEMORANDO Nro. PCIS-2020-01161-M\nIbarra, 19 de agosto de 2020\nPARA: Directora Financiera"]
+    # el informe impreso a PDF (con otro nombre) cita el memorando: no cuenta
+    _pdf(conv / "77 informe firmado.pdf", ["INFORME TÉCNICO ECONÓMICO DE LIQUIDACIÓN Y CIERRE DEL CONVENIO\n"
+                                           "Con Memorando Nro. PCIS-2020-01161-M del 19 de agosto de 2020"])
+    _pdf(conv / "09_INFORME_CIERRE" / "borrador.pdf", memo)
+    _pdf(conv / "77-PSM-2020_INFORME_v07.pdf", memo)
+    _pdf(conv / "05_FINANCIERO" / "memo.pdf", memo)
+    for n in ("77 informe firmado.pdf", "09_INFORME_CIERRE/borrador.pdf"):
+        assert esInformeOIndice(conv / n)
+    assert esInformeOIndice(conv / "77-PSM-2020_INFORME_v07.pdf", inf)
+    assert not esInformeOIndice(conv / "05_FINANCIERO" / "memo.pdf", inf)
+    r = crearIndice(inf, [conv])
+    memo_f = next(f for f in r["filas"] if f["documento"].startswith("Memorando PCIS-2020-01161-M"))
+    assert memo_f["archivo"].startswith("memo.pdf")
+    todos = " ".join(f["archivo"] for f in r["filas"])
+    assert "informe" not in todos.lower() and "borrador" not in todos

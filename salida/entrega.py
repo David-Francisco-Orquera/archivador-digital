@@ -438,6 +438,68 @@ class Buscador:
 
 
 # ============================================================ documento dentro de un PDF grande
+# El informe final (y sus versiones, borradores, índices, maestro) NO es un documento de
+# respaldo: el informe no se cita a sí mismo y ningún enlace del índice debe llevar a él.
+_RE_INFORME_NOMBRE = re.compile(
+    r"informe[\W_]*(?:tecnico[\W_]*)?economico|liquidacion[\W_]*y[\W_]*cierre|"
+    r"indice[\W_]*(?:de[\W_]*)?documentos|registro[\W_]*maestro|para[\W_]*claude|"
+    r"^novedades_|^00_indice_|_indice(?:_quipux)?$|^paquete_para", re.IGNORECASE)
+_RE_CARPETA_INFORME = re.compile(r"^09[\W_]*informe", re.IGNORECASE)
+_RE_INFORME_TEXTO = re.compile(
+    r"informe\s+tecnico\s+economico|liquidacion\s+y\s+cierre\s+del\s+convenio|"
+    r"indice\s+de\s+documentos\s+de\s+respaldo|indice\s+de\s+la\s+carpeta\s+de\s+entrega|"
+    r"indice\s+de\s+anexos\s+para\s+quipux", re.IGNORECASE)
+
+
+def _sinTildes(t: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFD", t) if unicodedata.category(c) != "Mn")
+
+
+def esInformeOIndice(p: Path, informe: Path | None = None, cache=None) -> bool:
+    """True si `p` es el informe final (cualquier versión o formato), un índice de documentos,
+    el registro maestro o algo armado para redactarlo. Por nombre, por carpeta 09_INFORME_CIERRE
+    o por el título de su primera hoja (texto del PDF o el OCR ya guardado; no pasa OCR)."""
+    if informe is not None and p.stem.lower() == Path(informe).stem.lower():
+        return True
+    if _RE_INFORME_NOMBRE.search(_sinTildes(p.stem)):
+        return True
+    if any(_RE_CARPETA_INFORME.match(x) for x in p.parent.parts):
+        return True
+    if p.suffix.lower() != ".pdf":
+        return False
+    try:
+        import pymupdf as fitz
+        with fitz.open(str(p)) as d:
+            if "ARCHIVADOR_INDICE" in ((d.metadata or {}).get("keywords") or ""):
+                return True
+            texto = ""
+            for i in range(min(2, d.page_count)):
+                t = d[i].get_text("text") or ""
+                if len(t.strip()) < 30 and cache is not None:
+                    from salida.escaneado import huellaPagina
+                    g = cache.get(huellaPagina(d, i))
+                    t = (g or {}).get("t", "") if isinstance(g, dict) else ""
+                texto += " " + t[:1500]
+    except Exception:
+        return False
+    return bool(_RE_INFORME_TEXTO.search(" ".join(_sinTildes(texto).split())))
+
+
+def quitarInformes(archivos: list[Path], informe: Path | None = None,
+                   cache_ruta=None) -> tuple[list[Path], list[Path]]:
+    """Separa (respaldos, informes/índices). Los segundos nunca se citan ni se copian."""
+    cache = None
+    try:
+        from salida.escaneado import CacheOcr
+        cache = CacheOcr(Path(cache_ruta) if cache_ruta else None)
+    except Exception:
+        pass
+    buenos, fuera = [], []
+    for p in archivos:
+        (fuera if esInformeOIndice(p, informe, cache) else buenos).append(p)
+    return buenos, fuera
+
+
 class LectorGrandes:
     """Lee (una sola vez y con cache de OCR) los PDF grandes y los separa en documentos."""
 
@@ -846,6 +908,9 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
     destino = _destinoLibre(Path(destino))
     avance("Buscando archivos en las carpetas elegidas…")
     archivos = listarArchivos(carpetas, excluir=[destino])
+    # el informe final, sus versiones e índices no son respaldo: no se copian ni se buscan adentro
+    archivos, informes = quitarInformes(archivos, Path(informe_final) if informe_final else None,
+                                        cache_ruta)
     buscador = Buscador(archivos)
     lector = LectorGrandes(config, cache_ruta, avance)
     marcador = _Marcador(informe_final, convenio, config, avance) if informe_final else None
@@ -1053,7 +1118,8 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
     resumen = {
         "Índice": str(indice), "Convenio": convenio, "Carpeta de entrega": str(destino),
         "Carpetas revisadas": "; ".join(str(c) for c in carpetas),
-        "Archivos revisados": len(archivos), "Documentos del índice": len(entradas),
+        "Archivos revisados": len(archivos),
+        "Informes/índices no usados como respaldo": len(informes), "Documentos del índice": len(entradas),
         "Archivos pedidos": sum(len(e.pedidos) for e in entradas),
         "Copiados": sum(r.estado == "Copiado" for r in resultados),
         "Copiados para revisar": sum(r.estado == "Copiado - revisar" for r in resultados),

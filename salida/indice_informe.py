@@ -963,14 +963,18 @@ class Ubicador:
     cache_ruta: str | Path | None = None
     avance: object = None
     reglas: dict | None = None
+    informe: Path | None = None
 
     def __post_init__(self):
-        from salida.entrega import Buscador, LectorGrandes, listarArchivos, _CARPETAS_SALIDA
+        from salida.entrega import (Buscador, LectorGrandes, listarArchivos, quitarInformes,
+                                    _CARPETAS_SALIDA)
         self.avance = self.avance or (lambda t: None)
         self.avance("Buscando archivos en las carpetas elegidas…")
         archivos = [p for p in listarArchivos(self.carpetas)
                     if not any(_CARPETAS_SALIDA.match(x) for x in p.parent.parts)
                     and SUFIJO.lower() not in p.name.lower()]
+        # el informe no se cita a sí mismo: fuera el informe (todas sus versiones) y los índices
+        archivos, self.informes = quitarInformes(archivos, self.informe, self.cache_ruta)
         self.buscador = Buscador(archivos)
         self.lector = LectorGrandes(self.config, self.cache_ruta, self.avance)
         self.pdfs = [p for _, p in self.buscador.por_ext.get("pdf", [])]
@@ -1130,7 +1134,7 @@ def armarIndice(informe: str | Path, carpetas: list | None = None, config: dict 
     parrafos, datos = leerInforme(informe)
     docs = detectarDocumentos(parrafos, datos, reglas)
     if carpetas:
-        u = Ubicador(carpetas, config, cache_ruta, avance, reglas)
+        u = Ubicador(carpetas, config, cache_ruta, avance, reglas, Path(informe))
         for i, d in enumerate(docs, start=1):
             avance(f"Ubicando documento {i} de {len(docs)}: {d.descripcion()[:60]}")
             if d.origen_sugerido == "propio":

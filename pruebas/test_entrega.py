@@ -404,3 +404,17 @@ def test_fisico_ya_escaneado_con_otro_nombre_se_halla_por_contenido(tmp_path):
                        "02 - 11 mar 2021 - Oficio Nro. 130-GADPRA-2021.pdf"]
     for n in nombres:
         assert fitz.open(r["carpeta"] / n).page_count == 1
+
+
+def test_nunca_copia_el_informe_ni_indices(tmp_path):
+    origen = tmp_path / "convenio"
+    _pdf(origen / "2021-01-20_Oficio_000056.pdf", texto="oficio")
+    _pdf(origen / "33-PSM-2020_INFORME_TECNICO_ECONOMICO_v08.pdf", texto="informe")
+    _pdf(origen / "00_INDICE_33-PSM-2020.pdf", texto="indice")
+    idx = tmp_path / "indice.docx"
+    _docx(idx, [["1", "Oficio", "20/01/2021", "2021-01-20_Oficio_000056.pdf", ""],
+                ["2", "Informe", "", "33-PSM-2020_INFORME_TECNICO_ECONOMICO_v08.pdf", ""],
+                ["3", "Índice", "", "00_INDICE_33-PSM-2020.pdf", ""]])
+    r = crearEntrega(idx, [origen], tmp_path / "E")
+    assert [p.name for p in _docs(r)] == ["01 - 20 ene 2021 - Oficio.pdf"]
+    assert r["resumen"]["Informes/índices no usados como respaldo"] == 2
