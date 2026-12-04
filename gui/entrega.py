@@ -157,6 +157,9 @@ class PantallaEntrega(QWidget):
         self.lbl.setObjectName("resumen")
         fila4.addWidget(self.lbl, 1)
         self.b_crear = _boton("Crear carpeta de entrega", principal=True)
+        self.b_crear.setToolTip("Si la carpeta ya existe, se ACTUALIZA (no se crea otra): lo que no "
+                                "cambió se deja, lo que ya no va se manda a la Papelera, y lo que "
+                                "usted puso a mano no se toca.")
         self.b_crear.clicked.connect(self._crear)
         fila4.addWidget(self.b_crear)
         v.addLayout(fila4)
@@ -206,7 +209,7 @@ class PantallaEntrega(QWidget):
         except Exception as e:
             QMessageBox.warning(self, "Índice", f"No se pudo leer el índice:\n{e}")
             return
-        self.e_nombre.setText(nombreSugerido(convenio))
+        self.e_nombre.setText(nombreSugerido(convenio, self.e_destino.text().strip() or None))
         n = sum(len(x.pedidos) for x in entradas)
         fis = sum(x.soporte == "fisico" for x in entradas)
         self.lbl.setText(f"Índice leído: {len(entradas)} documento(s), {n} archivo(s)"
@@ -220,6 +223,8 @@ class PantallaEntrega(QWidget):
             self.l_carpetas.addItem(str(p))
         if not self.e_destino.text():  # por defecto, dentro de la carpeta del convenio
             self.e_destino.setText(self._carpetas()[0])
+        # si ya hay una carpeta de entrega de este convenio, se sugiere esa (se actualiza)
+        self.e_nombre.setText(nombreSugerido(convenio, self.e_destino.text().strip() or None))
 
     def _elegirInforme(self):
         ruta, _ = QFileDialog.getOpenFileName(self, "Elegir el informe final",
@@ -281,7 +286,7 @@ class PantallaEntrega(QWidget):
         try:
             entradas, convenio = leerIndice(r["docx"])
             if convenio and not self.e_nombre.text():
-                self.e_nombre.setText(nombreSugerido(convenio))
+                self.e_nombre.setText(nombreSugerido(convenio, self.e_destino.text().strip() or None))
         except Exception:
             pass
         texto = (f"Índice creado: «{Path(r['docx']).name}» con {r['documentos']} documentos; "
@@ -365,7 +370,9 @@ class PantallaEntrega(QWidget):
         self.b_crear_indice.setEnabled(True)
         self.ultimo = r
         s = r["resumen"]
-        texto = (f"Listo: «{Path(r['carpeta']).name}». Copiados {s['Copiados']}, "
+        texto = (f"Listo: «{Path(r['carpeta']).name}»"
+                 + (f" ({s['Carpeta existente']})" if s.get("Carpeta existente") else "")
+                 + f". Copiados {s['Copiados']}, "
                  f"para revisar {s['Copiados para revisar'] + s['Extraídos para revisar']}, "
                  f"no encontrados {s['No encontrados'] + s['No hallados dentro del PDF']}"
                  + (f", físicos sin escanear {s['Físicos (falta escanear)']}"

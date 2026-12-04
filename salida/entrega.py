@@ -307,7 +307,8 @@ def listarArchivos(carpetas: list[str | Path], excluir: list[Path] = ()) -> list
             r = Path(raiz)
             dirs[:] = [d for d in dirs
                        if str((r / d).resolve()).lower() not in excl and not _esEntregaPrevia(r / d)
-                       and d not in ("System Volume Information", "$RECYCLE.BIN")]
+                       and d not in ("System Volume Information", "$RECYCLE.BIN")
+                       and not d.startswith(("_REEMPLAZADOS_", ".~"))]
             for a in archivos:
                 if a.startswith("~$") or not _RE_EXT.search(a):
                     continue
@@ -698,7 +699,7 @@ def _nombreSerio(ent: EntradaIndice, origen: Path, archivos_fila: int,
     return ed.nombreSeguro(ent.documento)
 
 
-_CARPETAS_SALIDA = re.compile(r"^(ENTREGA_|_REPETIDOS)", re.IGNORECASE)
+_CARPETAS_SALIDA = re.compile(r"^(ENTREGA_|_REPETIDOS|_REEMPLAZADOS_|\.~)", re.IGNORECASE)
 
 
 def _porContenido(ent: EntradaIndice, buscador: "Buscador", lector: LectorGrandes, convenio: str,
@@ -857,8 +858,28 @@ def nombreLegible(prefijo: str, archivo: Path, fecha: date | None) -> str:
     return " - ".join(partes) + archivo.suffix.lower()
 
 
-def nombreSugerido(convenio: str) -> str:
-    return f"ENTREGA_{convenio or 'CONVENIO'}_{date.today():%Y-%m-%d}"
+def nombreSugerido(convenio: str, padre: str | Path | None = None) -> str:
+    """ENTREGA_<convenio>. Si en `padre` ya hay una carpeta de entrega de ese convenio (también
+    las viejas con fecha, ENTREGA_<conv>_2026-11-08), se sugiere esa: así se actualiza."""
+    base = f"ENTREGA_{convenio or 'CONVENIO'}"
+    try:
+        if padre and Path(padre).is_dir():
+            pat = re.compile(rf"^{re.escape(base)}(_\d{{4}}-\d\d-\d\d)?(_\d+)?$", re.IGNORECASE)
+            hay = [c for c in Path(padre).iterdir() if c.is_dir() and pat.match(c.name)]
+            if hay:
+                return max(hay, key=lambda c: c.stat().st_mtime).name
+    except OSError:
+        pass
+    return base
+
+
+_RE_ARCHIVO_ENTREGA = re.compile(r"^(\d+(-\d+)? - |00_INDICE_|0+_)")
+
+
+def esArchivoDeEntrega(nombre: str) -> bool:
+    """Archivos que pone el programa en la carpeta de entrega ('01 - …', '03-2 - …',
+    '00_INDICE_….pdf', '00_<índice>.docx'). Lo demás lo puso el usuario: no se toca."""
+    return bool(_RE_ARCHIVO_ENTREGA.match(nombre))
 
 
 def _destinoLibre(carpeta: Path) -> Path:
@@ -890,7 +911,7 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                  incluir_indice: bool = False, avance=None,
                  incluir_escaneos_fisicos: bool = False, config: dict | None = None,
                  cache_ruta: str | Path | None = None,
-                 informe_final: str | Path | None = None) -> dict:
+                 informe_final: str | Path | None = None, actualizar: bool = True) -> dict:
     """Crea la carpeta de entrega y el informe. `destino` es la carpeta nueva
     (si ya existe se usa otro nombre con _2, _3...). `avance(texto)` opcional.
     Los documentos marcados FISICO en el indice no se copian, salvo que
@@ -905,9 +926,15 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
     entradas, convenio = leerIndice(indice)
     if not entradas:
         raise ValueError("No se encontró en el índice ninguna tabla con una columna ARCHIVO.")
-    destino = _destinoLibre(Path(destino))
+    # si la carpeta ya existe se ACTUALIZA (no se crea otra _2): se arma al lado y se pasa
+    from salida.actualizar_carpeta import carpetaTemporal, sincronizar, textoResumen
+    carpeta_final = Path(destino)
+    if actualizar and carpeta_final.is_dir():
+        destino = carpetaTemporal(carpeta_final)
+    else:
+        carpeta_final = destino = _destinoLibre(carpeta_final)
     avance("Buscando archivos en las carpetas elegidas…")
-    archivos = listarArchivos(carpetas, excluir=[destino])
+    archivos = listarArchivos(carpetas, excluir=[carpeta_final, destino])
     # el informe final, sus versiones e índices no son respaldo: no se copian ni se buscan adentro
     archivos, informes = quitarInformes(archivos, Path(informe_final) if informe_final else None,
                                         cache_ruta)
@@ -1114,6 +1141,18 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
     avance("Armando el índice en PDF con enlaces…")
     indice_pdf = escribirIndicePdf(destino, resultados, convenio, indice)
 
+    actualizada = ""
+    if destino != carpeta_final:
+        avance(f"Actualizando la carpeta «{carpeta_final.name}»…")
+        sinc = sincronizar(destino, carpeta_final, esArchivoDeEntrega)
+        actualizada = textoResumen(sinc)
+        for r in resultados:
+            if r.destino is not None:
+                r.destino = carpeta_final / sinc["nombres"].get(r.destino.name, r.destino.name)
+        if indice_pdf is not None:
+            indice_pdf = carpeta_final / sinc["nombres"].get(indice_pdf.name, indice_pdf.name)
+        destino = carpeta_final
+
     informe = Path(str(destino) + SUFIJO_INFORME)
     resumen = {
         "Índice": str(indice), "Convenio": convenio, "Carpeta de entrega": str(destino),
@@ -1134,9 +1173,14 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
            if informe_final else {}),
         "Índice en PDF (clic para abrir cada documento)": indice_pdf.name if indice_pdf else
         "No se pudo crear",
+        **({"Carpeta existente": actualizada} if actualizada else {}),
         "Fecha": datetime.now().strftime("%Y-%m-%d %H:%M"),
     }
-    escribirInforme(informe, resultados, resumen)
+    try:
+        escribirInforme(informe, resultados, resumen)
+    except PermissionError:   # abierto en Excel: se guarda al lado
+        informe = informe.with_name(f"{informe.stem} (nuevo){informe.suffix}")
+        escribirInforme(informe, resultados, resumen)
     return {"carpeta": destino, "informe": informe, "resultados": resultados, "indice_pdf": indice_pdf,
             "resumen": resumen, "convenio": convenio}
 

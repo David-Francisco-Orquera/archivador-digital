@@ -107,10 +107,18 @@ def test_crear_entrega_completa(tmp_path):
     ws = openpyxl.load_workbook(r["informe"])["Entrega"]
     assert ws.cell(2, 5).value == "No encontrado" and ws.cell(2, 4).value == "24085474.pdf"
 
-    # segunda vez: no pisa la anterior y no busca dentro de la entrega previa
+    # segunda vez: ACTUALIZA la misma carpeta (no crea ENTREGA_2) y no busca dentro de ella;
+    # solo cambia el índice PDF (lleva la fecha de hoy)
+    antes = {p.name: p.stat().st_mtime_ns for p in _docs(r)}
     r2 = crearEntrega(idx, [tmp_path], tmp_path / "ENTREGA")
-    assert r2["carpeta"].name == "ENTREGA_2"
+    assert r2["carpeta"] == r["carpeta"] and not (tmp_path / "ENTREGA_2").exists()
     assert r2["resumen"]["Copiados"] == 5
+    assert {p.name: p.stat().st_mtime_ns for p in _docs(r2)} == antes   # iguales: no se tocan
+    assert "0 nuevos, 1 cambiados, 5 iguales, 0 que ya no van" in r2["resumen"]["Carpeta existente"]
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".~")]
+    # con actualizar=False sigue creando otra
+    r3 = crearEntrega(idx, [origen], tmp_path / "ENTREGA", actualizar=False)
+    assert r3["carpeta"].name == "ENTREGA_2"
 
 
 def test_parecido_y_varias_versiones(tmp_path):
@@ -418,3 +426,39 @@ def test_nunca_copia_el_informe_ni_indices(tmp_path):
     r = crearEntrega(idx, [origen], tmp_path / "E")
     assert [p.name for p in _docs(r)] == ["01 - 20 ene 2021 - Oficio.pdf"]
     assert r["resumen"]["Informes/índices no usados como respaldo"] == 2
+
+
+def test_actualiza_carpeta_existente(tmp_path, monkeypatch):
+    """Lo que ya no sale se retira (Papelera o _REEMPLAZADOS_), lo puesto a mano no se toca."""
+    from herramientas import repetidos_motor
+    from salida.entrega import nombreSugerido
+    # como en una flash (sin Papelera): así se puede revisar adónde fue lo retirado
+    monkeypatch.setattr(repetidos_motor, "tiene_papelera", lambda ruta: False)
+    origen = tmp_path / "convenio"
+    _pdf(origen / "2021-01-20_Oficio_000056.pdf", texto="oficio")
+    _pdf(origen / "2021-03-01_Acta_000057.pdf", texto="acta")
+    idx = tmp_path / "indice.docx"
+    _docx(idx, [["1", "Oficio", "20/01/2021", "2021-01-20_Oficio_000056.pdf", ""]])
+    r = crearEntrega(idx, [origen], tmp_path / "ENTREGA_X")
+    (r["carpeta"] / "mi nota.txt").write_text("a mano")
+    assert nombreSugerido("X", tmp_path) == "ENTREGA_X"
+    _docx(idx, [["1", "Acta", "01/03/2021", "2021-03-01_Acta_000057.pdf", ""],
+                ["2", "Oficio", "20/01/2021", "2021-01-20_Oficio_000056.pdf", ""]])
+    r2 = crearEntrega(idx, [origen], tmp_path / "ENTREGA_X")
+    assert r2["carpeta"] == r["carpeta"]
+    assert sorted(p.name for p in _docs(r2)) == ["01 - 01 mar 2021 - Acta.pdf",
+                                                  "02 - 20 ene 2021 - Oficio.pdf", "mi nota.txt"]
+    assert all(x.destino.exists() for x in r2["resultados"] if x.destino)
+    viejos = list((tmp_path / "_REEMPLAZADOS_ENTREGA_X").rglob("*.pdf"))
+    assert [p.name for p in viejos] == ["01 - 20 ene 2021 - Oficio.pdf"]
+    assert "1 que ya no van" in r2["resumen"]["Carpeta existente"]
+    # una tercera vez no busca en _REEMPLAZADOS_ (no hay copias repetidas)
+    r3 = crearEntrega(idx, [tmp_path], tmp_path / "ENTREGA_X")
+    assert r3["resumen"]["Copiados"] == 2
+
+
+def test_nombre_sugerido_usa_la_carpeta_vieja(tmp_path):
+    from salida.entrega import nombreSugerido
+    (tmp_path / "ENTREGA_33-PSM-2020_2026-11-08").mkdir()
+    assert nombreSugerido("33-PSM-2020", tmp_path) == "ENTREGA_33-PSM-2020_2026-11-08"
+    assert nombreSugerido("33-PSM-2020") == "ENTREGA_33-PSM-2020"

@@ -141,6 +141,12 @@ INDICE DE DOCUMENTOS DESDE EL INFORME FINAL (pantalla 4, Carpeta de entrega)
 - El ORIGEN sale de la carpeta del archivo (05_FINANCIERO = Dir. Financiera, carpetas
   escaneadas = carpeta del convenio...). Reglas: config\\reglas\\indice_informe.json.
 
+CARPETA DE ENTREGA QUE YA EXISTE: SE ACTUALIZA
+- Si la carpeta de entrega ya existe, "Crear carpeta de entrega" la ACTUALIZA (no crea _2):
+  lo que no cambio se deja igual, lo nuevo se agrega, lo que ya no va (p. ej. cambio la
+  numeracion) va a la Papelera (en flash o red, a _REEMPLAZADOS_<carpeta>). Lo que usted
+  puso a mano en la carpeta no se toca. El nombre sugerido es ENTREGA_<convenio>.
+
 OCR EN LOS PDF DE LA CARPETA DE ENTREGA
 - Las hojas escaneadas de los PDF que salen en la carpeta de entrega quedan con su texto
   (invisible, se puede buscar con Ctrl+F y copiar). Se usa el OCR ya guardado en
