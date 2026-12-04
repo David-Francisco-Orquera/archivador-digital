@@ -369,3 +369,32 @@ def test_marca_en_el_pdf_lo_que_cita_el_informe_final(tmp_path):
     assert fitz.open(origen / "oficio.pdf")[0].first_annot is None   # el original queda intacto
     ws = openpyxl.load_workbook(r["informe"])["Entrega"]
     assert ws.cell(1, 9).value == "Citado en el informe"
+
+
+def test_fisico_ya_escaneado_con_otro_nombre_se_halla_por_contenido(tmp_path):
+    """David escanea los FÍSICOS, los separa con el Archivador y los guarda con otro nombre:
+    se buscan por lo que dicen y se saca solo el documento, con el nombre del índice."""
+    origen = tmp_path / "convenio"
+    hojas = ([_oficio("101-OTRO-2021", "2 de marzo de 2021")]
+             + [_oficio("130-GADPRA-2021", "11 de marzo de 2021")]
+             + [_oficio("555-XYZ-2021", "20 de marzo de 2021", tipo="Memorando")] * 1
+             + [_oficio("777-ABC-2021", "25 de marzo de 2021")])
+    _expediente(origen / "copias certificadas" / "escaneo 1.pdf", hojas)
+    # una entrega vieja con el mismo documento no se usa como origen
+    _expediente(origen / "ENTREGA_vieja" / "01 - Oficio.pdf", [hojas[1]])
+    idx = tmp_path / "i.docx"
+    _docx_origen(idx, [["1", "Oficio Nro. 130-GADPRA-2021", "11/03/2021", "Físico", "—"],
+                       ["2", "Memorando Nro. 555-XYZ-2021", "20/03/2021", "Digital",
+                        "memorando_que_no_existe.pdf"],
+                       ["3", "Oficio Nro. 999-NADA-2021", "01/04/2021", "Físico", "—"]])
+    r = crearEntrega(idx, [origen], tmp_path / "E")
+    por = {x.entrada.numero: x for x in r["resultados"]}
+    assert por["1"].estado.startswith("Extraído") and "FÍSICO" in por["1"].observacion
+    assert por["1"].origen.name == "escaneo 1.pdf"
+    assert por["2"].estado.startswith("Extraído") and por["2"].origen.name == "escaneo 1.pdf"
+    assert por["3"].estado == "Físico - falta escanear"
+    nombres = sorted(p.name for p in r["carpeta"].iterdir())
+    assert nombres == ["01 - 20 mar 2021 - Memorando Nro. 555-XYZ-2021.pdf",
+                       "02 - 11 mar 2021 - Oficio Nro. 130-GADPRA-2021.pdf"]
+    for n in nombres:
+        assert fitz.open(r["carpeta"] / n).page_count == 1

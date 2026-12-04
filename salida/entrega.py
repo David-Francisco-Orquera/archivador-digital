@@ -447,19 +447,36 @@ class LectorGrandes:
         self.avance = avance
         self.cache = None
         self.leidos: dict[Path, tuple[list[str], list] | Exception] = {}
+        self.leidas: dict[Path, list[tuple[str, float]]] = {}
+        self.claves: dict[Path, str] = {}
+
+    def _leer(self, pdf: Path) -> list[tuple[str, float]]:
+        if pdf not in self.leidas:
+            from salida.escaneado import CacheOcr, textoPaginas
+            if self.config is None:
+                from config.cargador import cargarConfig
+                self.config = cargarConfig()
+            if self.cache is None:
+                self.cache = CacheOcr(Path(self.cache_ruta) if self.cache_ruta else None)
+            self.leidas[pdf] = textoPaginas(pdf, self.config, self.cache, avance=self.avance,
+                                            etiqueta=f"Leyendo {pdf.name} para buscar el documento: ")
+        return self.leidas[pdf]
+
+    def claveTodo(self, pdf: Path) -> str:
+        """Texto entero del PDF como clave de codigos ('' si no se pudo leer)."""
+        if pdf not in self.claves:
+            from salida.extraer_documento import claveCodigo
+            try:
+                self.claves[pdf] = claveCodigo(" ".join(t for t, _ in self._leer(pdf)))
+            except Exception:
+                self.claves[pdf] = ""
+        return self.claves[pdf]
 
     def documentos(self, pdf: Path):
         if pdf not in self.leidos:
             try:
-                from salida.escaneado import CacheOcr, textoPaginas
                 from salida.extraer_documento import separar
-                if self.config is None:
-                    from config.cargador import cargarConfig
-                    self.config = cargarConfig()
-                if self.cache is None:
-                    self.cache = CacheOcr(Path(self.cache_ruta) if self.cache_ruta else None)
-                leidas = textoPaginas(pdf, self.config, self.cache, avance=self.avance,
-                                      etiqueta=f"Leyendo {pdf.name} para buscar el documento: ")
+                leidas = self._leer(pdf)
                 textos = [t for t, _ in leidas]
                 self.avance(f"Separando los documentos de {pdf.name}…")
                 self.leidos[pdf] = (textos, separar(textos, [c for _, c in leidas]))
@@ -617,6 +634,57 @@ def _nombreSerio(ent: EntradaIndice, origen: Path, archivos_fila: int,
             if titulo and not _RE_SIN_NUMERO.search(titulo):
                 return ed.nombreSeguro(titulo)
     return ed.nombreSeguro(ent.documento)
+
+
+_CARPETAS_SALIDA = re.compile(r"^(ENTREGA_|_REPETIDOS)", re.IGNORECASE)
+
+
+def _porContenido(ent: EntradaIndice, buscador: "Buscador", lector: LectorGrandes, convenio: str,
+                  ya_usados: set[Path]):
+    """Busca el documento de la fila por lo que DICE (número en el encabezado, fecha, tipo)
+    en todos los PDF de las carpetas, aunque el archivo tenga otro nombre (p. ej. lo
+    escaneado y separado por el Archivador). Devuelve (pdf, hojas|None, seguro, obs) o None."""
+    from salida import extraer_documento as ed
+    b = ed.preparar(ent.documento, ent.fecha, excluir=[convenio])
+    if not (b.codigos or b.numeros):
+        return None   # solo con tipo y fecha, en todas las carpetas, se confundiria
+    pdfs = [p for _, p in buscador.por_ext.get("pdf", [])
+            if not any(_CARPETAS_SALIDA.match(x) for x in p.parent.parts)]
+
+    def prioridad(p: Path):
+        k = ed.claveCodigo(p.stem)
+        return (0 if any(c in k for c in b.codigos) else
+                1 if ent.fecha and _fechaDelNombre(p.name) == ent.fecha else 2,
+                p in ya_usados, buscador.orden[p])
+
+    patrones = [re.compile(rf"_(?:nr0|n0|n)_*0*{n}_") for n in b.numeros]
+    vistos: set[str] = set()
+    for p in sorted(pdfs, key=prioridad):
+        try:
+            h = _huella(p, buscador.huellas)
+        except OSError:
+            continue
+        if h in vistos:
+            continue
+        vistos.add(h)
+        todo = lector.claveTodo(p)
+        if not (any(k in todo for k in b.codigos) or any(r.search(todo) for r in patrones)):
+            continue
+        leido = lector.documentos(p)
+        if isinstance(leido, Exception):
+            continue
+        textos, docs = leido
+        u = ed.ubicar(b, textos, docs)
+        if u is None:
+            continue
+        n = len(textos)
+        if len(u.paginas) >= n:
+            return p, None, u.seguro, (f"Se halló por su contenido en «{p.name}» "
+                                       f"({u.explicacion}).")
+        return p, u.paginas, u.seguro, (f"Se halló por su contenido: hojas "
+                                        f"{ed.rangoTexto(u.paginas)} de {n} de «{p.name}» "
+                                        f"({u.explicacion}).")
+    return None
 
 
 def _decidirPdf(ent: EntradaIndice, ped: Pedido, origen: Path, buscador: "Buscador",
@@ -779,13 +847,20 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
     destino.mkdir(parents=True)
     resultados: list[Resultado] = []
     usados: set[str] = set()
+    usados_origen: set[Path] = set()
 
     numero = 0  # solo cuentan los documentos que si se copian (sin huecos)
     for pos, (_, ent) in enumerate(orden, start=1):
         avance(f"Documento {pos} de {len(orden)}: {ent.documento[:60]}")
         escaneado = ent.soporte == "fisico" and incluir_escaneos_fisicos and any(
             _RE_EXT.search(p.nombre) and buscador.candidatos(p)[0] for p in ent.pedidos)
-        if ent.soporte == "fisico" and not escaneado:  # no se copia: falta escanearlo
+        hallado = None
+        if ent.soporte == "fisico" and not escaneado:
+            # puede que ya lo hayan escaneado y separado con otro nombre: se busca por contenido
+            avance(f"Documento {pos} de {len(orden)}: buscando el escaneo de "
+                   f"{ent.documento[:50]}…")
+            hallado = _porContenido(ent, buscador, lector, convenio, usados_origen)
+        if ent.soporte == "fisico" and not escaneado and not hallado:  # falta escanearlo
             for ped in ent.pedidos:
                 obs = "El índice dice que es FÍSICO: falta escanearlo para incluirlo en la entrega."
                 cands, _ = buscador.candidatos(ped) if _RE_EXT.search(ped.nombre) else ([], "")
@@ -797,7 +872,15 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
             continue
         copias: list[tuple[Pedido, Path, str, str]] = []  # (pedido, origen, estado, obs)
         faltan: list[Resultado] = []
-        for ped in ent.pedidos:
+        por_contenido: list[tuple] = []   # (pedido, origen, estado, obs, hojas)
+        if hallado:
+            p_h, hojas_h, seguro_h, obs_h = hallado
+            obs_h = "Documento FÍSICO según el índice: ya estaba escaneado. " + obs_h
+            por_contenido.append((ent.pedidos[0], p_h,
+                                  (EXTRAIDO if seguro_h else EXTRAIDO_REVISAR) if hojas_h
+                                  else ("Copiado" if seguro_h else "Copiado - revisar"),
+                                  obs_h, hojas_h))
+        for ped in ent.pedidos if not hallado else []:
             if not _RE_EXT.search(ped.nombre):
                 # sin nombre de archivo ("Consulta pública en el SERCOP..."): se busca un
                 # archivo que se llame como el documento ("ACTA DE RECEPCION DEFINITIVA.pdf")
@@ -817,9 +900,17 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
             obs = []
             revisar = False
             if not cands:
+                h2 = _porContenido(ent, buscador, lector, convenio, usados_origen)
+                if h2:
+                    p_h, hojas_h, seguro_h, obs_h = h2
+                    por_contenido.append((ped, p_h, (EXTRAIDO if seguro_h else EXTRAIDO_REVISAR)
+                                          if hojas_h else "Copiado - revisar",
+                                          "No hay ningún archivo con ese nombre. " + obs_h, hojas_h))
+                    continue
                 faltan.append(Resultado(ent, ped, "No encontrado",
                                         observacion="No hay ningún archivo con ese nombre "
-                                                    "en las carpetas elegidas."))
+                                                    "en las carpetas elegidas (ni se halló su "
+                                                    "número dentro de los PDF)."))
                 continue
             if tipo.startswith("parecida"):
                 revisar = True
@@ -857,8 +948,8 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
         # el mismo documento dos veces (otro nombre u otra copia con menos hojas): uno solo
         copias = _quitarRepetidos(copias, buscador, lector)
         # PDF grandes: solo el documento citado, no el expediente entero
-        piezas: list[tuple[Pedido, Path, str, str, list[int] | None]] = []
-        vistos: set = set()
+        piezas: list[tuple[Pedido, Path, str, str, list[int] | None]] = list(por_contenido)
+        vistos: set = {(o, tuple(h or ())) for _, o, _, _, h in por_contenido}
         for ped, origen, estado, obs in copias:
             paginas = None
             if origen.suffix.lower() == ".pdf":
@@ -928,6 +1019,7 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                 extraer(origen, paginas, final)  # el PDF grande queda intacto
             else:
                 shutil.copy2(origen, final)  # COPIA: el original queda intacto
+            usados_origen.add(origen)
             res = Resultado(ent, ped, estado, origen, final, obs)
             if marcador:
                 marcador.marcar(res, nom_doc)
