@@ -810,6 +810,20 @@ def _destinoLibre(carpeta: Path) -> Path:
         i += 1
 
 
+def _capaTexto(final: Path, origen: Path, paginas: list[int] | None, lector: "LectorGrandes") -> int:
+    """Escribe en la copia el OCR ya guardado (no se vuelve a pasar OCR)."""
+    if final.suffix.lower() != ".pdf":
+        return 0
+    try:
+        from salida.capa_texto_cache import agregarCapa
+        from salida.escaneado import CacheOcr
+        if lector.cache is None:
+            lector.cache = CacheOcr(Path(lector.cache_ruta) if lector.cache_ruta else None)
+        return agregarCapa(final, origen, paginas, lector.cache, lector.leidas.get(origen))
+    except Exception:
+        return 0
+
+
 def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | Path,
                  incluir_indice: bool = False, avance=None,
                  incluir_escaneos_fisicos: bool = False, config: dict | None = None,
@@ -849,6 +863,7 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
     usados: set[str] = set()
     usados_origen: set[Path] = set()
 
+    capas = 0  # hojas escaneadas que quedaron con texto buscable (OCR guardado)
     numero = 0  # solo cuentan los documentos que si se copian (sin huecos)
     for pos, (_, ent) in enumerate(orden, start=1):
         avance(f"Documento {pos} de {len(orden)}: {ent.documento[:60]}")
@@ -1023,6 +1038,8 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
             res = Resultado(ent, ped, estado, origen, final, obs)
             if marcador:
                 marcador.marcar(res, nom_doc)
+            # despues de marcar: el OCR guardado como texto invisible (buscable) en la copia
+            capas += _capaTexto(final, origen, paginas, lector)
             resultados.append(res)
         resultados.extend(faltan)
 
@@ -1039,6 +1056,7 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
         "Copiados para revisar": sum(r.estado == "Copiado - revisar" for r in resultados),
         "Extraídos de un PDF grande": sum(r.estado in (EXTRAIDO, EXTRAIDO_REVISAR) for r in resultados),
         "Extraídos para revisar": sum(r.estado == EXTRAIDO_REVISAR for r in resultados),
+        "Hojas con texto buscable (OCR guardado)": capas,
         "No encontrados": sum(r.estado == "No encontrado" for r in resultados),
         "No hallados dentro del PDF": sum(r.estado == NO_ADENTRO for r in resultados),
         "Físicos (falta escanear)": sum(r.estado == FISICO for r in resultados),
