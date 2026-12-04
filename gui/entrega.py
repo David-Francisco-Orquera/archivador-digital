@@ -377,7 +377,9 @@ class PantallaEntrega(QWidget):
                     "con su texto (se puede buscar con Ctrl+F)."
                     if s.get("Hojas con texto buscable (OCR guardado)") else "")
                  + (f" {s['Citados en el informe (marcados en el PDF)']} PDF(s) llevan marcado en "
-                    "amarillo lo que cita el informe final." if s.get("Informe final") else ""))
+                    "amarillo lo que cita el informe final." if s.get("Informe final") else "")
+                 + (f" Índice con enlaces: «{r['indice_pdf'].name}» (clic en un documento y se "
+                    "abre)." if r.get("indice_pdf") else ""))
         if (s["No encontrados"] or s["Copiados para revisar"] or s["Físicos (falta escanear)"]
                 or s["Extraídos para revisar"] or s["No hallados dentro del PDF"]):
             texto += " Vea el informe."

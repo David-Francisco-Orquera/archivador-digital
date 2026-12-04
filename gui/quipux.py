@@ -368,7 +368,9 @@ class PantallaQuipux(QWidget):
                 self.tabla.setItem(fila, col, it)
         reduccion = 100 - round(100 * r["peso_final"] / max(r["peso_original"], 1))
         texto = (f"Listo: {len(partes)} parte(s) en «{r['carpeta'].name}». De {_mb(r['peso_original'])} "
-                 f"a {_mb(r['peso_final'])} (−{max(reduccion, 0)} %). El control está en «{r['control_xlsx'].name}».")
+                 f"a {_mb(r['peso_final'])} (−{max(reduccion, 0)} %). El control está en «{r['control_xlsx'].name}»."
+                 + (f" Índice con enlaces: «{r['indice_pdf'].name}» (clic y se abre la parte en la hoja "
+                    "del documento)." if r.get("indice_pdf") else ""))
         if r["avisos"]:
             texto += " Hay avisos: revise la hoja «Avisos» del control."
         self.lbl.setText(texto)
