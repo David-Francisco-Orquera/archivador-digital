@@ -305,8 +305,12 @@ def rangoTexto(paginas: list[int]) -> str:
 
 
 def nombreSeguro(texto: str, largo: int = 110) -> str:
-    """Texto del indice usable como nombre de archivo en Windows."""
-    t = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "-", texto or "")
+    """Texto del indice usable como nombre de archivo en Windows. Lo que va entre
+    parentesis son notas del indice ('(copia del GPI)', '(5 páginas, sin firmas)'): fuera."""
+    t = re.sub(r"\s*\([^)]*\)", "", texto or "")
+    t = re.sub(r"\s*:\s*", " - ", t)
+    t = re.sub(r"(?<=[a-z])ci n\b", "ción", t)          # 'Certificaci_n' -> 'Certificación'
+    t = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "-", t)
     t = " ".join(t.split()).strip(" .-")
     if len(t) > largo:
         t = t[:largo].rsplit(" ", 1)[0].rstrip(" .,-(")
