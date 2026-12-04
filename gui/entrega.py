@@ -36,17 +36,18 @@ class _Trabajo(QObject):
     terminado = Signal(object)
     fallo = Signal(str)
 
-    def __init__(self, indice, carpetas, destino, incluir, escaneos):
+    def __init__(self, indice, carpetas, destino, incluir, escaneos, informe_final=None):
         super().__init__()
-        self.args = (indice, carpetas, destino, incluir, escaneos)
+        self.args = (indice, carpetas, destino, incluir, escaneos, informe_final)
 
     def ejecutar(self):
         try:
-            indice, carpetas, destino, incluir, escaneos = self.args
+            indice, carpetas, destino, incluir, escaneos, informe_final = self.args
             r = crearEntrega(indice, carpetas, destino, incluir_indice=incluir,
                              avance=self.avance.emit, incluir_escaneos_fisicos=escaneos,
                              config=cargarConfig(),
-                             cache_ruta=ruta_datos("cache_ocr_paquete.json"))
+                             cache_ruta=ruta_datos("cache_ocr_paquete.json"),
+                             informe_final=informe_final)
             self.terminado.emit(r)
         except Exception as e:  # se muestra al usuario
             self.fallo.emit(str(e))
@@ -78,6 +79,16 @@ class PantallaEntrega(QWidget):
         fila.addWidget(self.e_indice, 1)
         fila.addWidget(b)
         f.addRow("Índice de documentos:", fila)
+
+        fila_inf = QHBoxLayout()
+        self.e_informe = QLineEdit()
+        self.e_informe.setPlaceholderText("opcional: informe final .docx, para marcar en cada PDF "
+                                          "lo que el informe toma de él")
+        b_inf = QPushButton("Elegir…")
+        b_inf.clicked.connect(self._elegirInforme)
+        fila_inf.addWidget(self.e_informe, 1)
+        fila_inf.addWidget(b_inf)
+        f.addRow("Informe final (opcional):", fila_inf)
 
         self.l_carpetas = QListWidget()
         self.l_carpetas.setMaximumHeight(90)
@@ -182,6 +193,14 @@ class PantallaEntrega(QWidget):
         if not self.e_destino.text():  # por defecto, dentro de la carpeta del convenio
             self.e_destino.setText(self._carpetas()[0])
 
+    def _elegirInforme(self):
+        ruta, _ = QFileDialog.getOpenFileName(self, "Elegir el informe final",
+                                              str(Path(self.e_indice.text()).parent)
+                                              if self.e_indice.text() else "",
+                                              "Informe Word (*.docx)")
+        if ruta:
+            self.e_informe.setText(ruta)
+
     def _agregarCarpeta(self):
         ruta = QFileDialog.getExistingDirectory(self, "Carpeta donde buscar los archivos")
         if ruta and ruta not in self._carpetas():
@@ -208,6 +227,13 @@ class PantallaEntrega(QWidget):
             QMessageBox.information(self, "Falta el destino",
                                     "Indique dónde crear la carpeta y su nombre.")
             return
+        informe_final = self.e_informe.text().strip() or None
+        if informe_final and not (Path(informe_final).is_file()
+                                  and informe_final.lower().endswith(".docx")):
+            QMessageBox.information(self, "Informe final",
+                                    "El informe final debe ser un archivo Word (.docx) que exista. "
+                                    "Déjelo vacío si no quiere marcar los PDF.")
+            return
         if any(c in nombre for c in '\\/:*?"<>|'):
             QMessageBox.information(self, "Nombre", 'El nombre no puede llevar \\ / : * ? " < > |')
             return
@@ -215,7 +241,8 @@ class PantallaEntrega(QWidget):
         self.tabla.setRowCount(0)
         self.hilo = QThread(self)
         self.trabajo = _Trabajo(indice, carpetas, str(Path(padre) / nombre),
-                              self.c_indice.isChecked(), self.c_escaneos.isChecked())
+                              self.c_indice.isChecked(), self.c_escaneos.isChecked(),
+                              informe_final)
         self.trabajo.moveToThread(self.hilo)
         self.hilo.started.connect(self.trabajo.ejecutar)
         self.trabajo.avance.connect(self.lbl.setText)
@@ -242,7 +269,9 @@ class PantallaEntrega(QWidget):
                     if s["Físicos (falta escanear)"] else "")
                  + f" (de {s['Archivos pedidos']} archivos del índice)."
                  + (f" {s['Extraídos de un PDF grande']} documento(s) se sacaron de un PDF grande "
-                    "(solo sus hojas)." if s["Extraídos de un PDF grande"] else ""))
+                    "(solo sus hojas)." if s["Extraídos de un PDF grande"] else "")
+                 + (f" {s['Citados en el informe (marcados en el PDF)']} PDF(s) llevan marcado en "
+                    "amarillo lo que cita el informe final." if s.get("Informe final") else ""))
         if (s["No encontrados"] or s["Copiados para revisar"] or s["Físicos (falta escanear)"]
                 or s["Extraídos para revisar"] or s["No hallados dentro del PDF"]):
             texto += " Vea el informe."
@@ -253,7 +282,9 @@ class PantallaEntrega(QWidget):
             i = self.tabla.rowCount()
             self.tabla.insertRow(i)
             valores = [x.entrada.numero, x.entrada.documento, x.estado,
-                       x.destino.name if x.destino else x.pedido.nombre, x.observacion]
+                       x.destino.name if x.destino else x.pedido.nombre,
+                       " ".join(y for y in (x.observacion, f"Citado en el informe: {x.citado}."
+                                            if x.citado else "") if y)]
             for c, val in enumerate(valores):
                 it = QTableWidgetItem(val)
                 it.setToolTip(val if c != 3 or not x.origen else f"Copiado desde: {x.origen}")

@@ -332,3 +332,40 @@ def test_mismo_documento_dos_veces_se_copia_el_de_mas_hojas(tmp_path):
     assert "menos hojas: no se copió" in por["9"][0].observacion
     assert len(por["8"]) == 1 and "IMI-PCIS" in por["8"][0].origen.name
     assert len(por["12"]) == 2
+
+
+def test_marca_en_el_pdf_lo_que_cita_el_informe_final(tmp_path):
+    """Con el informe final: en la copia se pinta el dato citado y va una nota en la 1.ª hoja."""
+    from salida.citas_informe import citasDelDocumento, leerInforme
+    origen = tmp_path / "origen"
+    _expediente(origen / "oficio.pdf",
+                [_oficio("130-GADPRA-2021", "11 de marzo de 2021",
+                         cuerpo="Se solicita el pago de USD 69.300,00 del primer desembolso.")])
+    _pdf(origen / "otro.pdf", 1, "nada que ver")
+    idx = tmp_path / "indice.docx"
+    _docx(idx, [["1", "Oficio Nro. 130-GADPRA-2021", "11/03/2021", "oficio.pdf", "Adjunto"],
+                ["2", "Acta de reunión", "01/02/2021", "otro.pdf", "Adjunto"]])
+    inf = tmp_path / "informe.docx"
+    cuerpo = (_p("ANTECEDENTES") + _p("2.4. Con Oficio Nro. 130-GADPRA-2021 de 11 de marzo de 2021 "
+                                      "el GAD pidió USD 69.300,00.")
+              + _p("2.5. Otro párrafo sin citas."))
+    with zipfile.ZipFile(inf, "w") as z:
+        z.writestr("[Content_Types].xml", "<Types/>")
+        z.writestr("word/document.xml", f"<w:document {_NS}><w:body>{cuerpo}</w:body></w:document>")
+
+    parrafos = leerInforme(inf)
+    cita = citasDelDocumento(parrafos, "Oficio Nro. 130-GADPRA-2021", "999-GPI-PS-2020")
+    assert cita.numerales == "2.4" and "69.300,00" in cita.datos
+
+    r = crearEntrega(idx, [origen], tmp_path / "ENTREGA", informe_final=inf)
+    por = {x.entrada.numero: x for x in r["resultados"]}
+    assert por["1"].citado.startswith("2.4") and not por["2"].citado
+    d = fitz.open(por["1"].destino)
+    tipos = [a.type[1] for a in d[0].annots()]
+    marcado = " ".join(d[0].get_textbox(a.rect) for a in d[0].annots() if a.type[1] == "Highlight")
+    d.close()
+    assert "Highlight" in tipos and "Text" in tipos and "FreeText" in tipos
+    assert "69.300,00" in marcado and "130-GADPRA-2021" in marcado
+    assert fitz.open(origen / "oficio.pdf")[0].first_annot is None   # el original queda intacto
+    ws = openpyxl.load_workbook(r["informe"])["Entrega"]
+    assert ws.cell(1, 9).value == "Citado en el informe"

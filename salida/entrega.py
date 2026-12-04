@@ -77,6 +77,7 @@ class Resultado:
     origen: Path | None = None
     destino: Path | None = None
     observacion: str = ""
+    citado: str = ""  # numerales del informe final que citan este documento
 
 
 # ============================================================ utilidades nombre
@@ -744,14 +745,17 @@ def _destinoLibre(carpeta: Path) -> Path:
 def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | Path,
                  incluir_indice: bool = False, avance=None,
                  incluir_escaneos_fisicos: bool = False, config: dict | None = None,
-                 cache_ruta: str | Path | None = None) -> dict:
+                 cache_ruta: str | Path | None = None,
+                 informe_final: str | Path | None = None) -> dict:
     """Crea la carpeta de entrega y el informe. `destino` es la carpeta nueva
     (si ya existe se usa otro nombre con _2, _3...). `avance(texto)` opcional.
     Los documentos marcados FISICO en el indice no se copian, salvo que
     `incluir_escaneos_fisicos` sea True y ya exista su escaneo.
     Si el archivo citado es un PDF grande (un expediente), se busca adentro el documento
     del indice y se guarda SOLO ese documento (salida/extraer_documento.py); `config` y
-    `cache_ruta` son para leer con OCR los PDF escaneados (con cache)."""
+    `cache_ruta` son para leer con OCR los PDF escaneados (con cache).
+    Con `informe_final` (.docx) se marca en cada PDF lo que el informe toma de él
+    (salida/citas_informe.py): datos en amarillo y nota con los párrafos que lo citan."""
     avance = avance or (lambda t: None)
     indice = Path(indice)
     entradas, convenio = leerIndice(indice)
@@ -762,6 +766,7 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
     archivos = listarArchivos(carpetas, excluir=[destino])
     buscador = Buscador(archivos)
     lector = LectorGrandes(config, cache_ruta, avance)
+    marcador = _Marcador(informe_final, convenio, config, avance) if informe_final else None
     # cuantas filas del indice citan cada archivo (si varias citan el mismo, es un expediente)
     citas: dict[str, int] = {}
     for e in entradas:
@@ -923,7 +928,10 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                 extraer(origen, paginas, final)  # el PDF grande queda intacto
             else:
                 shutil.copy2(origen, final)  # COPIA: el original queda intacto
-            resultados.append(Resultado(ent, ped, estado, origen, final, obs))
+            res = Resultado(ent, ped, estado, origen, final, obs)
+            if marcador:
+                marcador.marcar(res, nom_doc)
+            resultados.append(res)
         resultados.extend(faltan)
 
     if incluir_indice:
@@ -942,11 +950,58 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
         "No encontrados": sum(r.estado == "No encontrado" for r in resultados),
         "No hallados dentro del PDF": sum(r.estado == NO_ADENTRO for r in resultados),
         "Físicos (falta escanear)": sum(r.estado == FISICO for r in resultados),
+        **({"Informe final": str(informe_final),
+            "Citados en el informe (marcados en el PDF)": sum(bool(r.citado) for r in resultados)}
+           if informe_final else {}),
         "Fecha": datetime.now().strftime("%Y-%m-%d %H:%M"),
     }
     escribirInforme(informe, resultados, resumen)
     return {"carpeta": destino, "informe": informe, "resultados": resultados,
             "resumen": resumen, "convenio": convenio}
+
+
+class _Marcador:
+    """Marca en cada PDF de la entrega lo que el informe final cita de él."""
+
+    def __init__(self, informe_final, convenio: str, config: dict | None, avance):
+        from salida.citas_informe import leerInforme
+        self.parrafos = leerInforme(informe_final)
+        self.convenio = convenio
+        self.config = config
+        self.avance = avance
+        self.motor = None
+        self.sin_ocr = False
+
+    def _motor(self):
+        if self.motor is None and not self.sin_ocr:
+            try:
+                from ocr.motor_ocr import MotorOCR
+                if self.config is None:
+                    from config.cargador import cargarConfig
+                    self.config = cargarConfig()
+                self.motor = MotorOCR(self.config)
+            except Exception:
+                self.sin_ocr = True   # sin Tesseract: solo se marcan hojas con texto
+        return self.motor
+
+    def marcar(self, res: Resultado, nombre_doc: str | None = None) -> None:
+        from salida.citas_informe import citasDelDocumento, marcarPdf
+        if not res.destino or res.destino.suffix.lower() != ".pdf":
+            return
+        cita = citasDelDocumento(self.parrafos, nombre_doc or res.entrada.documento, self.convenio)
+        if not cita.parrafos and nombre_doc:
+            cita = citasDelDocumento(self.parrafos, res.entrada.documento, self.convenio)
+        if not cita.parrafos:
+            return
+        self.avance(f"Marcando en {res.destino.name} lo que cita el informe…")
+        try:
+            marcas = marcarPdf(res.destino, cita, self.config, self._motor())
+        except Exception as e:  # PDF protegido o danado: la copia queda sin marcas
+            res.observacion = " ".join(x for x in (res.observacion,
+                                                   f"No se pudo marcar el PDF ({e}).") if x)
+            return
+        res.citado = cita.numerales + (f" ({marcas} datos marcados)" if marcas else
+                                       " (solo nota en la 1.ª hoja)")
 
 
 def escribirInforme(ruta: Path, resultados: list[Resultado], resumen: dict) -> None:
@@ -958,7 +1013,7 @@ def escribirInforme(ruta: Path, resultados: list[Resultado], resumen: dict) -> N
     ws.title = "Entrega"
     cols = [("N.º índice", 9), ("Documento", 50), ("Fecha", 12), ("Archivo del índice", 46),
             ("Estado", 18), ("Nombre en la entrega", 50), ("Encontrado en", 70),
-            ("Observación", 70)]
+            ("Observación", 70), ("Citado en el informe", 30)]
     ws.append([c for c, _ in cols])
     for i, (_, ancho) in enumerate(cols, start=1):
         ws.column_dimensions[ws.cell(1, i).column_letter].width = ancho
@@ -972,7 +1027,7 @@ def escribirInforme(ruta: Path, resultados: list[Resultado], resumen: dict) -> N
                    r.estado, r.destino.name if r.destino else "",
                    str(r.origen) if r.origen else "",
                    " ".join(x for x in (r.observacion, f"Nota del índice: {r.pedido.nota}"
-                                        if r.pedido.nota else "") if x)])
+                                        if r.pedido.nota else "") if x), r.citado])
         fila = ws.max_row
         ws.cell(fila, 5).fill = PatternFill("solid", fgColor=colores[r.estado])
         for c in range(1, len(cols) + 1):
