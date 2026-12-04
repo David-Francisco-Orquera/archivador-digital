@@ -128,6 +128,19 @@ BARRAS DE AVANCE (pantallas 8 y 9)
   con el siguiente. Queda como OMITIDO en el resultado y en el inventario; lo ya leido
   de el se guarda, asi la proxima vez avanza mas rapido.
 
+INDICE DE DOCUMENTOS DESDE EL INFORME FINAL (pantalla 4, Carpeta de entrega)
+- Elija el informe final (.docx) y la carpeta del convenio, y pulse "Crear indice desde el
+  informe". El programa lee el informe con sus numerales (2.5, 7.1, 11.c...), saca cada
+  documento que cita (memorandos, oficios, comprobantes, contratos, facturas, actas,
+  modificatorios, visitas tecnicas, memoria fotografica...) con su fecha y monto, y lo
+  busca en las carpetas: archivo y hojas exactas (lee los PDF por dentro, con OCR).
+- Sale <NRO>_INDICE_DOCUMENTOS_RESPALDO.docx junto al informe (con su membrete), por etapas
+  A-E, y <NRO>_INDICE_DOCUMENTOS_RESPALDO_revision.xlsx (como se ubico cada uno y que dice
+  el informe). Lo dudoso o no hallado queda en AMARILLO: reviselo antes de entregar.
+- El indice queda elegido arriba: pulse "Crear carpeta de entrega" para procesarlo.
+- El ORIGEN sale de la carpeta del archivo (05_FINANCIERO = Dir. Financiera, carpetas
+  escaneadas = carpeta del convenio...). Reglas: config\\reglas\\indice_informe.json.
+
 COMPRIMIR Y DIVIDIR PARA QUIPUX (pantalla 10)
 - Quipux acepta archivos de maximo 10 MB. Elija el RAR (o ZIP, 7z, o la carpeta) con los
   PDF de respaldo y pulse "Comprimir y dividir".
