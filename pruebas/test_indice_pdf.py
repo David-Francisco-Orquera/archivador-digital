@@ -37,6 +37,12 @@ def test_enlaces_relativos_a_la_hoja(tmp_path):
     pdf = [x for x in ls if x["tipo"] == "GoToR"]
     assert pdf and all(x["page"] == 4 and "/Fit" in x["dest"] for x in pdf)
     assert {x["file"] for x in pdf} == {"01 - Oficio ñandú.pdf"}
+    # Acrobat lee /F en la codificación de Windows: la ñ y la ú deben ir como un solo byte
+    # (en UTF-8 crudo leía «Ã±» y decía que no encuentra el archivo)
+    with fitz.open(str(r)) as d:
+        x = d[0].get_links()[0]["xref"]
+        assert "/F (01 - Oficio \\361and\\372.pdf)" in d.xref_object(x)
+        assert d.xref_get_key(x, "A/F/UF")[1] == "01 - Oficio ñandú.pdf"
     assert [x["file"] for x in ls if x["tipo"] == "Launch"] == ["02 - Informe.docx"]
     assert not [x for x in ls if x["tipo"] == "URI"]
 
