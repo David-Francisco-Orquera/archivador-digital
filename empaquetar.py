@@ -36,6 +36,15 @@ TESSDATA = ["spa.traineddata", "osd.traineddata", "eng.traineddata", "pdf.ttf"]
 LEEME = """ARCHIVADOR DIGITAL PORTABLE
 ===========================
 
+INICIO: ELIJA EL CONVENIO Y SIGA LOS PASOS
+- Al abrir, la pantalla Inicio pide la carpeta del convenio (se recuerda, y las ultimas 8
+  quedan en la lista). Desde ahi todas las pantallas se llenan solas con sus carpetas,
+  numero, Excel maestro, indice y carpeta de entrega.
+- El menu esta en el orden del cierre: 1. PREPARAR LA CARPETA, 2. ANALIZAR E INFORME,
+  3. ENTREGAR, y HERRAMIENTAS. Pase el mouse sobre cada opcion para ver para que sirve.
+- Inicio muestra que pasos ya estan hechos (con el archivo que dejo cada uno, boton Abrir)
+  y el boton "Siguiente paso" lleva a la pantalla que toca.
+
 COMO USARLO
 1. Copie esta carpeta "Archivador" COMPLETA a la memoria USB (o a cualquier carpeta).
 2. Doble clic en Archivador.exe.
@@ -64,14 +73,14 @@ PAGINAS REPETIDAS Y ORDEN
   las dudosas quedan para revision. En la pantalla Revision se pueden mover paginas,
   quitar o restaurar. Reglas: config\\reglas\\orden_y_repetidas.json
 
-BUSCAR EN EL INDICE Y QUITAR REPETIDOS (pantallas 5 y 6)
+BUSCAR EN EL INDICE Y QUITAR REPETIDOS (menu: Herramientas y Preparar)
 - 5. Buscar en el indice: elige el indice y las carpetas; dice donde esta cada documento,
   lo abre, lo imprime o junta varios en un solo PDF (queda en salida\\Para imprimir).
 - 6. Quitar repetidos: busca archivos iguales en las carpetas elegidas; los repetidos van a
   una carpeta de cuarentena "_REPETIDOS_cuarentena" y se pueden devolver con un clic.
 - Sus preferencias se guardan en datos\\ (no se pierden al actualizar).
 
-REVISAR ESCANEADO (pantalla 7)
+REVISAR ESCANEADO (menu: Entregar)
 - Elija el PDF que esta escaneando (aunque sea solo imagen) y la carpeta de entrega.
   El programa lee el escaneado (OCR), lo compara pagina por pagina con los documentos de
   la carpeta y dice cuales estan, cuales estan incompletos y cuales FALTAN.
@@ -81,7 +90,7 @@ REVISAR ESCANEADO (pantalla 7)
 - Las paginas ya leidas se guardan en datos\\cache_ocr.json: al revisar de
   nuevo despues de escanear mas hojas, solo se leen las nuevas.
 
-PAQUETE PARA INFORME DE CIERRE (pantalla 8)
+PAQUETE PARA INFORME DE CIERRE (menu: Analizar, Informe de cierre)
 - Agregue los PDF escaneados de la carpeta de un convenio (o la carpeta) y pulse
   "Armar paquete". El programa los lee, quita paginas repetidas, separa los documentos
   y arma un texto corto para mandar a Claude en vez de los PDF (gasta muchos menos tokens).
@@ -109,7 +118,7 @@ PAQUETE PARA INFORME DE CIERRE (pantalla 8)
 - Reglas editables: config\\reglas\\paquete_cierre.json. Lo leido se guarda en
   datos\\cache_ocr.json.
 
-ORDENAR CARPETAS DE CONVENIO (pantalla 9)
+ORDENAR CARPETA DEL CONVENIO (menu: Preparar)
 - Elija la carpeta de un convenio o la carpeta CONVENIOS entera y pulse Revisar.
 - Deja <NRO>_INVENTARIO_CARPETA.xlsx en 00_CONTROL: que documentos hay y donde, que falta
   del checklist A01-A13 y que archivos estan repetidos. Word y Excel no se tocan.
@@ -122,13 +131,13 @@ ORDENAR CARPETAS DE CONVENIO (pantalla 9)
 - "Cruzar documentos nuevos": elija lo que llego; dice "ya lo tienes en..." o "no lo
   tenias, va en..." y lo guarda donde va (marque "expediente de Financiero" si lo es).
 
-BARRAS DE AVANCE (pantallas 8 y 9)
+BARRAS DE AVANCE (Informe de cierre y Ordenar carpeta)
 - Mientras lee, muestra cuantos archivos van y las paginas del archivo actual.
 - "Saltar este archivo" deja el archivo que se esta leyendo (muy grande o largo) y sigue
   con el siguiente. Queda como OMITIDO en el resultado y en el inventario; lo ya leido
   de el se guarda, asi la proxima vez avanza mas rapido.
 
-INDICE DE DOCUMENTOS DESDE EL INFORME FINAL (pantalla 4, Carpeta de entrega)
+INDICE DE DOCUMENTOS DESDE EL INFORME FINAL (menu: Entregar, Indice y carpeta entrega)
 - Elija el informe final (.docx) y la carpeta del convenio, y pulse "Crear indice desde el
   informe". El programa lee el informe con sus numerales (2.5, 7.1, 11.c...), saca cada
   documento que cita (memorandos, oficios, comprobantes, contratos, facturas, actas,
@@ -173,7 +182,7 @@ INDICE EN PDF CON ENLACES (carpeta de entrega y partes para Quipux)
 - El indice debe quedar en la MISMA carpeta que los archivos, con sus nombres sin cambiar.
   Abralo con Adobe Acrobat Reader: el visor de Edge o Chrome no abre enlaces a otros archivos.
 
-COMPRIMIR Y DIVIDIR PARA QUIPUX (pantalla 10)
+PARTES PARA QUIPUX (menu: Entregar)
 - Quipux acepta archivos de maximo 10 MB. Elija el RAR (o ZIP, 7z, o la carpeta) con los
   PDF de respaldo y pulse "Comprimir y dividir".
 - Orden: por nombre (los que empiezan con AAAA-MM-DD quedan cronologicos) o segun un .txt
@@ -208,7 +217,7 @@ NO_COPIAR = {"tipos_aprendidos.json"}
 
 
 def agregar7zip(app: Path) -> None:
-    """7-Zip portable (7z.exe + 7z.dll) para abrir RAR en la pantalla 10. Licencia GNU LGPL con la
+    """7-Zip portable (7z.exe + 7z.dll) para abrir RAR en la pantalla Partes para Quipux. Licencia GNU LGPL con la
     restriccion de unRAR (se puede repartir gratis; no permite crear RAR): va License.txt al lado.
     Se toma del 7-Zip instalado en el equipo que arma (GitHub Actions lo trae) o de SIETE_ZIP."""
     origenes = [os.environ.get("SIETE_ZIP", "")]

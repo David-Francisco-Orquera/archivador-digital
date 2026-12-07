@@ -152,3 +152,35 @@ class ListaCarpetas(QWidget):
             self.lista.insertItem(f - 1, it)
             self.lista.setCurrentRow(f - 1)
             self.al_cambiar()
+
+
+def ponerTexto(campo, valor: str, forzar: bool) -> None:
+    """Para usarConvenio: llena un campo con lo del convenio elegido en Inicio.
+    forzar=True (cambió el convenio): reemplaza, o vacía si el convenio no lo tiene.
+    forzar=False (al abrir): solo llena si está vacío."""
+    if forzar or not campo.text().strip():
+        if valor or forzar:
+            campo.setText(valor or "")
+
+
+def ponerCarpetas(lista: "ListaCarpetas", carpeta: str, forzar: bool) -> bool:
+    """Igual para una ListaCarpetas. Devuelve True si cambió."""
+    actuales = lista.carpetas()
+    if forzar:
+        if actuales == [carpeta]:
+            return False
+        lista.lista.clear()
+        lista.lista.addItem(carpeta)
+        return True
+    if not actuales:
+        lista.lista.addItem(carpeta)
+        return True
+    return False
+
+
+def rutaPaso(estado, clave: str) -> str:
+    """Archivo o carpeta que dejó un paso del convenio (vacío si no hay)."""
+    if estado is None:
+        return ""
+    from salida.estado_convenio import buscarArchivo
+    return buscarArchivo(estado, clave)

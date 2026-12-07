@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 
 from config.cargador import cargarConfig
 from ocr.memoria_ocr import rutaCache
+from gui.herramientas_comun import ponerTexto, rutaPaso
 
 from salida.entrega import (ESTADOS_ORDEN, EXTRAIDO, EXTRAIDO_REVISAR, FISICO, NO_ADENTRO,
                             crearEntrega, leerIndice, nombreSugerido, revisionAnterior,
@@ -463,6 +464,19 @@ class PantallaEntrega(QWidget):
                 if col == 2:
                     it.setForeground(QColor(COLOR.get(f["estado"], "#C62828")))
                 self.tabla.setItem(i, col, it)
+
+    def usarConvenio(self, carpeta: str, estado=None, forzar: bool = False):
+        """Convenio elegido en Inicio: dónde buscar, dónde crear la entrega, índice e informe."""
+        if forzar:
+            self.l_carpetas.clear()
+        if not self._carpetas():
+            self.l_carpetas.addItem(carpeta)
+        ponerTexto(self.e_destino, carpeta, forzar)
+        ponerTexto(self.e_indice, rutaPaso(estado, "indice"), forzar)
+        ponerTexto(self.e_informe, rutaPaso(estado, "informe"), forzar)
+        if forzar or not self.e_nombre.text().strip():
+            self.e_nombre.setText(nombreSugerido(getattr(estado, "numero", "") or "",
+                                                 self.e_destino.text().strip() or None))
 
     def ocupado(self) -> bool:
         return self.hilo is not None and self.hilo.isRunning()

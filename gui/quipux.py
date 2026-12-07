@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+from gui.herramientas_comun import ponerTexto, rutaPaso
 from gui.herramientas_comun import guardar_json, leer_json
 from salida import quipux
 
@@ -273,6 +274,11 @@ class PantallaQuipux(QWidget):
     @staticmethod
     def _abrir(ruta):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(ruta)))
+
+    def usarConvenio(self, carpeta: str, estado=None, forzar: bool = False):
+        """Convenio elegido en Inicio: su carpeta de entrega y su número como nombre."""
+        ponerTexto(self.e_entrada, rutaPaso(estado, "entrega"), forzar)
+        ponerTexto(self.e_nombre, getattr(estado, "numero", "") or "", forzar)
 
     def ocupado(self) -> bool:
         return self.hilo is not None and self.hilo.isRunning()

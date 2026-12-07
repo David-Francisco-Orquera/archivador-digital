@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QRadioButton, QSplitter, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
+from gui.herramientas_comun import ponerCarpetas
 from gui.herramientas_comun import (ListaCarpetas, Puente, abrir, boton, guardar_json, leer_json,
                                     log_error, mostrar_en_carpeta, ruta_datos)
 from herramientas import repetidos_contenido as contenido
@@ -171,6 +172,11 @@ class PantallaRepetidos(QWidget):
         self.actualizarResumen()
 
     # ------------------------------------------------------------ configuracion
+    def usarConvenio(self, carpeta: str, estado=None, forzar: bool = False):
+        """Convenio elegido en Inicio: buscar repetidos en su carpeta."""
+        if ponerCarpetas(self.carpetas, carpeta, forzar):
+            self.guardarPreferencias()
+
     def ocupado(self) -> bool:
         return self._ocupado
 

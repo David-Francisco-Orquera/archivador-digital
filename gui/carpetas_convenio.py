@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 from config.cargador import cargarConfig
 from gui.barra_archivos import BarrasArchivos
 from ocr.memoria_ocr import rutaCache
+from gui.herramientas_comun import ponerTexto
 from gui.herramientas_comun import guardar_json, leer_json
 from salida import carpeta_convenio as cc
 
@@ -247,6 +248,10 @@ class PantallaCarpetas(QWidget):
                                              self.e_carpeta.text().strip() or str(Path.home()))
         if r:
             self.e_carpeta.setText(r)
+
+    def usarConvenio(self, carpeta: str, estado=None, forzar: bool = False):
+        """Convenio elegido en Inicio."""
+        ponerTexto(self.e_carpeta, carpeta, forzar)
 
     def ocupado(self) -> bool:
         return self.hilo is not None and self.hilo.isRunning()

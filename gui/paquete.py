@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 from config.cargador import cargarConfig
 from gui.barra_archivos import BarrasArchivos
 from ocr.memoria_ocr import rutaCache
+from gui.herramientas_comun import ponerTexto, rutaPaso
 from gui.herramientas_comun import guardar_json, leer_json
 from salida.informe_cierre import generarInforme
 from salida.maestro_cierre import MODALIDAD_A, MODALIDAD_B, crearMaestro, maestroEditado, rutaLibre
@@ -534,6 +535,15 @@ class PantallaPaquete(QWidget):
         QGuiApplication.clipboard().setText(texto)
         self.lbl_inf.setText("Texto copiado: péguelo en el chat de Claude con Ctrl+V (o adjunte "
                              f"«{Path(self.informe['redaccion']).name}»).")
+
+    def usarConvenio(self, carpeta: str, estado=None, forzar: bool = False):
+        """Convenio elegido en Inicio: su carpeta en la lista, su número y su Excel maestro."""
+        if forzar:
+            self.lista.clear()
+        if self.lista.count() == 0:
+            self.lista.addItem(carpeta)
+        ponerTexto(self.e_convenio, getattr(estado, "numero", "") or "", forzar)
+        ponerTexto(self.e_excel, rutaPaso(estado, "maestro"), forzar)
 
     def ocupado(self) -> bool:
         return self.hilo is not None and self.hilo.isRunning()

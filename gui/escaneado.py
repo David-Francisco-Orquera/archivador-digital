@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from ocr.memoria_ocr import rutaCache
+from gui.herramientas_comun import ponerTexto, rutaPaso
 from gui.herramientas_comun import guardar_json, leer_json
 from salida.entrega import SUFIJO_INFORME
 from salida.escaneado import (ESTA, FALTA, INCOMPLETO, NO_COMPARABLE, REVISAR, juntarFaltantes,
@@ -314,6 +315,10 @@ class PantallaEscaneado(QWidget):
         if no:
             msg += "\n\nNo se incluyeron:\n" + "\n".join(no[:25])
         QMessageBox.information(self, "Faltantes", msg or "No hay nada que juntar.")
+
+    def usarConvenio(self, carpeta: str, estado=None, forzar: bool = False):
+        """Convenio elegido en Inicio: su carpeta de entrega."""
+        ponerTexto(self.e_lista, rutaPaso(estado, "entrega"), forzar)
 
     def ocupado(self) -> bool:
         return self.hilo is not None and self.hilo.isRunning()
