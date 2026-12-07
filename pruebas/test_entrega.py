@@ -217,7 +217,10 @@ def test_extrae_solo_el_documento_del_pdf_grande(tmp_path):
                  "continuación del memorando con más texto del documento original."]]
              + [_oficio("140-GADPRA-2021", "20 de marzo de 2021",
                         cuerpo="En atención al Oficio Nro. 130-GADPRA-2021 se responde.")]  # 10
-             + relleno(3))
+             + relleno(3)[:1]                                                            # 11
+             + [["ACTA DE ENTREGA RECEPCIÓN", "Ibarra, 5 de mayo de 2021",               # 12-13
+                 "En la parroquia Ambuquí se reúnen las partes para la entrega de la obra.",
+                 "Texto del acta con varias palabras para que la hoja tenga contenido real."]] * 2)
     grande = "1401 GAD PARROQUIAL RURAL AMBUQUI 33-PSM-2020.pdf"
     origen = tmp_path / "o"
     _expediente(origen / grande, hojas)
@@ -493,3 +496,38 @@ def test_completar_de_a_poco(tmp_path):
                                                        "2021-03-02_Informe_000058.pdf"}
     assert p2["completo"] and "ÍNDICE COMPLETO" in r2["resumen"]["Estado del índice"]
     assert revisionAnterior(r2["carpeta"])["faltan"] == []
+
+
+def test_no_entrega_hojas_que_no_son_el_documento(tmp_path):
+    """Caso real de David (2026-12-07): el índice dice «Acta de recepción definitiva Nro. 001-2022»
+    y las hojas que se sacaban eran comprobantes de pago. No se entrega: se avisa qué eran."""
+    from salida.entrega import EXTRAIDO_REVISAR, NO_COINCIDE
+    comprobante = ["GOBIERNO AUTONOMO SAN MIGUEL DE IBARRA", "Comprobante: CE EGRESO/2022/0956",
+                   "Fecha: 28/04/2022", "Proveedor: GAD PARROQUIAL RURAL AMBUQUI",
+                   "Detalle del Comprobante: CONVENIO NO. 33-PSM-2020 TRANSFERENCIA DE RECURSOS",
+                   "Valor 92,400.00 tercer desembolso del presupuesto participativo 2020"]
+    hojas = [_oficio(f"{i}-OTRO-2021", "2 de abril de 2021") for i in range(3)] + [comprobante] * 2
+    grande = "EXPEDIENTE FINANCIERO.pdf"
+    origen = tmp_path / "o"
+    _expediente(origen / grande, hojas)
+    idx = tmp_path / "i.docx"
+    _docx(idx, [["1", "Acta de recepción definitiva Nro. 001-2022", "22/02/2022", grande + " (págs. 4-5)", ""]])
+    r = crearEntrega(idx, [origen], tmp_path / "E")
+    x = r["resultados"][0]
+    assert x.estado == NO_COINCIDE and x.destino is None
+    assert "Comprobante" in x.observacion and "ok" in x.observacion
+    assert r["resumen"]["No eran el documento (no se entregaron)"] == 1
+    # si el acta está en otro archivo, se usa esa
+    _expediente(origen / "actas.pdf", [_oficio("1-OTRO-2021", "3 de abril de 2021"),
+                                       ["ACTA DE RECEPCIÓN DEFINITIVA Nro. 001-2022", "Ibarra, 22 de febrero de 2022",
+                                        "Las partes reciben de manera definitiva la obra del convenio.",
+                                        "Texto del acta con varias palabras para que la hoja tenga contenido."]])
+    r = crearEntrega(idx, [origen], tmp_path / "E2")
+    x = r["resultados"][0]
+    assert x.estado == EXTRAIDO_REVISAR and x.origen.name == "actas.pdf", (x.estado, x.observacion)
+    assert "no era este documento" in x.observacion
+    # «ok» en el índice: el usuario ya lo revisó, se entrega como dice
+    _docx(idx, [["1", "Acta de recepción definitiva Nro. 001-2022", "22/02/2022",
+                 grande + " (págs. 4-5 ok)", ""]])
+    r = crearEntrega(idx, [origen], tmp_path / "E3")
+    assert r["resultados"][0].estado != NO_COINCIDE
