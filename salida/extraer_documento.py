@@ -75,9 +75,41 @@ class Busqueda:
     numeros: list[str] = field(default_factory=list)   # "Nro. 000258" -> "258" (debiles)
     tipo: str = ""
     textos: dict[str, str] = field(default_factory=dict)   # clave -> como lo escribe el indice
+    datos: list[str] = field(default_factory=list)     # montos/partidas que el indice dice que trae
 
     def mostrar(self, clave: str) -> str:
         return self.textos.get(clave, clave.strip("_"))
+
+
+def patronNumero(n: str, tipo: str = "") -> str:
+    """«Nro. 130», «No. 0130», «N° 130» (y «Oficio 130-…» si se sabe el tipo), en texto
+    normalizado con claveCodigo."""
+    pre = r"(?:nr0|n0|n|num|numer0)"
+    if tipo:
+        pre = rf"(?:{pre}|{re.escape(claveCodigo(tipo).strip('_'))})"
+    return rf"_{pre}_*0*{n}_"
+
+
+# «USD 53.837,37», «$ 1.250,00», «partida 7501050»: datos que el informe dice que trae
+_RE_MONTO = re.compile(r"(?:usd|\$)\s*(\d{1,3}(?:\.\d{3})*,\d{2}|\d+,\d{2})", re.IGNORECASE)
+_RE_PARTIDA = re.compile(r"partida(?:\s+presupuestaria)?\s*(?:nro\.?|n[°º]\.?)?\s*([\d.]{6,})",
+                         re.IGNORECASE)
+
+
+def datosCitados(documento: str) -> list[str]:
+    """Montos y partidas que la fila del índice cita (claves normalizadas)."""
+    salida = []
+    for m in list(_RE_MONTO.finditer(documento or "")) + list(_RE_PARTIDA.finditer(documento or "")):
+        k = textoNorm(m.group(1).strip("."))
+        if len(k.strip("_")) >= 4 and k not in salida:
+            salida.append(k)
+    return salida
+
+
+def tieneDato(k: str, texto_norm: str) -> bool:
+    """El monto 53.837,37 puede salir 53837,37 o 53.837.37 en el OCR: se compara sin puntos."""
+    solo = re.sub(r"_", "", k)
+    return k in texto_norm or solo in re.sub(r"_", "", texto_norm)
 
 
 def paginasDelIndice(*textos: str) -> list[int] | None:
@@ -125,6 +157,7 @@ def preparar(documento: str, fecha: date | None, excluir: list[str] = ()) -> Bus
     pos = [(t.find("_" + x), x) for x in TIPOS if ("_" + x) in t]
     if pos:
         b.tipo = min(pos)[1]
+    b.datos = datosCitados(documento)
     return b
 
 
@@ -176,10 +209,16 @@ def _puntuar(b: Busqueda, paginas: list[int], textos: list[str], meta: dict | No
         elif _buscar(k, todo_cod):
             puntos += 2
     for n in b.numeros:
-        if re.search(rf"_(?:nr0|n0|n|num|numer0)_*{n}_", enc_cod):
+        if re.search(patronNumero(n, b.tipo), enc_cod):
             puntos += 6
             motivos.append(f"{b.mostrar(n)} en el encabezado")
             hallados.add(n)
+    if b.datos:
+        todo_n = textoNorm(" ".join(textos[p] or "" for p in paginas[:12]))
+        dentro = [k for k in b.datos if tieneDato(k, todo_n)]
+        if dentro:
+            puntos += 3
+            motivos.append("trae " + ", ".join(k.strip("_").replace("_", ".") for k in dentro))
     if b.fecha:
         meta_f = (meta or {}).get("fecha") or ""
         if meta_f == b.fecha.isoformat():
@@ -547,7 +586,7 @@ def verificar(b: Busqueda, textos: list[str]) -> tuple[bool | None, str]:
         return True, que          # más abajo, pero el tipo coincide (o no se sabe)
     # "Nro. 001-2022" lo tienen el acta, el oficio y el informe de ese año: también el tipo
     numero = (any(_buscar(k, cod) for k in b.codigos if esDebil(k)) or
-              any(re.search(rf"_(?:nr0|n0|n|num|numer0)_*{n}_", enc) for n in b.numeros))
+              any(re.search(patronNumero(n, b.tipo), enc) for n in b.numeros))
     if numero and tipo_ok is not False:
         return True, que
     if tipo_ok is None:
