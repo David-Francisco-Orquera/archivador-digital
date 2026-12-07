@@ -736,3 +736,32 @@ def test_proceso_se_nombra_por_lo_que_es(tmp_path):
     x = crearEntrega(idx, [tmp_path / "o"], tmp_path / "E")["resultados"][0]
     assert "cierre de recepci" in x.destino.name.lower(), x.destino.name
     assert "no es un documento en sí" in x.observacion
+
+
+def test_puesto_a_mano_se_renombra_y_fechas_con_formato(tmp_path, monkeypatch):
+    """Pedido de David (2026-12-07): pone en la carpeta de entrega un documento que encontró y
+    al actualizar queda con el nombre de su fila; todos los nombres «N.º - fecha - documento»."""
+    import salida.actualizar_carpeta as ac
+    from salida.entrega import crearEntrega, tieneFormato
+    monkeypatch.setattr(ac, "_retirar", lambda p, d, m: (p.unlink(), "Papelera")[1])
+    origen = tmp_path / "o"
+    _expediente(origen / "factura.pdf", [["AGUIRRE CIFUENTES JOSE RAUL", "FACTURA",
+                                          "No.: 001-004-000000057",
+                                          "FECHA Y HORA DE AUTORIZACION: 2021-05-07T13:35:49-05:00",
+                                          "Construcción de obras de infraestructura vial"]])
+    idx = tmp_path / "i.docx"
+    _docx(idx, [["1", "Factura Nro. 001-004-57", "", "factura.pdf", ""],
+                ["2", "Oficio Nro. 777-2021", "", "oficio_777.pdf", ""]])
+    E = tmp_path / "ENTREGA_99"
+    r = crearEntrega(idx, [origen], E)
+    fac = next(x for x in r["resultados"] if x.entrada.numero == "1")
+    assert "07 may 2021" in fac.destino.name and tieneFormato(fac.destino.name), fac.destino.name
+    assert next(x for x in r["resultados"] if x.entrada.numero == "2").estado == "No encontrado"
+    # David lo encuentra, lo escanea y lo deja en la carpeta de entrega con cualquier nombre
+    _expediente(E / "escaneo 0001.pdf", [_oficio("777-2021", "3 de abril de 2021")])
+    r = crearEntrega(idx, [origen], E)
+    of = next(x for x in r["resultados"] if x.entrada.numero == "2")
+    assert of.destino and of.destino.exists() and "Oficio Nro. 777-2021" in of.destino.name
+    assert tieneFormato(of.destino.name) and "a mano" in of.observacion
+    assert not (E / "escaneo 0001.pdf").exists()
+    assert all(tieneFormato(p.name) for p in E.iterdir() if p.name[0].isdigit() and not p.name.startswith("00"))
