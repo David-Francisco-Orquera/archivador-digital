@@ -442,12 +442,15 @@ _COMPATIBLES = ({"certificacion", "certificado"}, {"poliza", "garantia"}, {"cont
                 {"comprobante", "factura", "reporte"}, {"planilla", "liquidacion"})
 
 
+LINEAS_TITULO = 18     # el título puede venir después de un membrete largo o con basura de OCR
+
+
 def tipoPropio(texto: str) -> tuple[str, str]:
     """(tipo, línea) del documento según su PROPIO título: 'Memorando Nro. IMI-OC-…' arriba ->
     ('memorando', esa línea). ('', '') si no hay un título claro en las primeras líneas.
     Solo cuenta una línea que empieza con el tipo y sigue con Nro./No./número, o que va toda
     en mayúsculas (título), para no confundir con frases del cuerpo."""
-    lineas = [x.strip() for x in (texto or "").splitlines() if x.strip()][:LINEAS_INICIO]
+    lineas = [x.strip() for x in (texto or "").splitlines() if x.strip()][:LINEAS_TITULO]
     for linea in lineas:
         n = textoNorm(linea).strip("_")
         primera = n.split("_")[0]
@@ -471,13 +474,22 @@ def tituloConNumero(texto: str) -> tuple[str, str] | None:
         return None
     if re.search(r"\d", linea):
         return tipo, linea
+    # «CONVENIO» / «33-PSM-2020»: la línea siguiente solo si es la continuación del número
+    # (no «CONTRATO No: 002-…» ni «PROCESO: MCO-…», que son referencias a otros documentos)
     lineas = [x.strip() for x in (texto or "").splitlines() if x.strip()]
     i = lineas.index(linea) if linea in lineas else 0
-    return tipo, " ".join(lineas[i:i + 3])
+    titulo = linea
+    for sig in lineas[i + 1:i + 3]:
+        if re.match(r"(?:N\s?[º°o.]|Nro|No\.?\s|N[úu]m|\d)", sig, re.IGNORECASE):
+            titulo += " " + sig
+            break
+    return tipo, titulo
 
 
 def _tieneNumeroPropio(titulo: str) -> bool:
+    """¿El título trae un número de documento? (las fechas 28/04/2022 no cuentan)"""
     return any(re.search(r"\d", m.group(0)) and re.search(r"[A-Za-z]|\d[-/]\d", m.group(0))
+               and not _RE_FECHA.match(m.group(0).replace(" ", ""))
                for m in _RE_CODIGO.finditer(titulo)) or bool(_RE_NRO.search(titulo))
 
 
@@ -516,6 +528,10 @@ def verificar(b: Busqueda, textos: list[str]) -> tuple[bool | None, str]:
         if any(_buscar(k, en_titulo) for k in b.codigos):
             return True, que
         if _tieneNumeroPropio(tit[1]):
+            return False, que
+        if not b.tipo:
+            # «Proceso MCO-…» no es un documento: un ACTA DE SUSPENSIÓN que lo nombra debajo
+            # de su título es otro documento que lo cita (caso David 2026-12-07)
             return False, que
     enc = claveCodigo(" ".join(encabezado(t) for t in primeras))
     if any(_buscar(k, enc) for k in fuertes):
@@ -647,9 +663,43 @@ def pareceIncompleto(b: Busqueda, textos: list[str]) -> bool:
     """Un acta/convenio/contrato/resolución corto (≤3 hojas) cuya última hoja no tiene cierre ni
     firmas (lo certifico, para constancia, atentamente…) está cortado. Caso David 2026-12-07:
     «Acta Nro. 21-2020» de 1 hoja que termina a media frase en los considerandos."""
+    if textos and hojasQueFaltan(textos)[0]:
+        return True                  # dice «1/2» y falta la 2/2 (cualquier tipo)
     if b.tipo not in TIPOS_CON_FIRMA or not textos or len(textos) > MAX_HOJAS_INCOMPLETO:
         return False
     ultima = textos[-1] or ""
     if len(ultima.strip()) < MIN_TEXTO_VERIFICAR:
         return False                 # sin texto legible: no se sabe
     return not _RE_CIERRE.search(textoNorm(ultima))
+
+
+
+_RE_PAGINACION = re.compile(r"^\s*(?:p[áa]g(?:ina)?\.?\s*)?(\d{1,2})\s*(?:/|de)\s*(\d{1,2})\s*$",
+                            re.IGNORECASE)
+
+
+def paginacion(texto: str) -> tuple[int, int] | None:
+    """«1/2» (pie de Quipux) o «Página 1 de 3» en las últimas líneas de la hoja."""
+    for linea in [x.strip() for x in (texto or "").splitlines() if x.strip()][-8:][::-1]:
+        m = _RE_PAGINACION.match(linea)
+        if m and 1 <= int(m.group(1)) <= int(m.group(2)) <= 60:
+            return int(m.group(1)), int(m.group(2))
+    return None
+
+
+def hojasQueFaltan(textos: list[str]) -> tuple[list[int], int]:
+    """Si las hojas dicen «1/2» y no está la «2/2»: ([2], 2). ([], 0) si no se sabe o está todo."""
+    vistas, total = set(), 0
+    for t in textos:
+        pg = paginacion(t)
+        if pg:
+            vistas.add(pg[0])
+            total = max(total, pg[1])
+    if not total or not vistas:
+        return [], 0
+    return [k for k in range(1, total + 1) if k not in vistas], total
+
+
+def esPedazo(texto: str) -> bool:
+    """Hoja con texto que no empieza con un título (va a media página de otro documento)."""
+    return len((texto or "").strip()) >= MIN_TEXTO_VERIFICAR and not pareceInicio(texto)
