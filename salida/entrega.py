@@ -311,7 +311,8 @@ def listarArchivos(carpetas: list[str | Path], excluir: list[Path] = ()) -> list
             dirs[:] = [d for d in dirs
                        if str((r / d).resolve()).lower() not in excl and not _esEntregaPrevia(r / d)
                        and d not in ("System Volume Information", "$RECYCLE.BIN")
-                       and not d.startswith(("_REEMPLAZADOS_", ".~"))]
+                       and not d.startswith(("_REEMPLAZADOS_", ".~"))
+                       and not d.upper().startswith("_REPETIDOS")]   # cuarentena: copias sobrantes
             for a in archivos:
                 if a.startswith("~$") or not _RE_EXT.search(a):
                     continue
@@ -747,8 +748,10 @@ def _porContenido(ent: EntradaIndice, buscador: "Buscador", lector: LectorGrande
                 not ed.pideTrabajoPropio(ent.documento):
             continue        # su propio informe de visita menciona el documento, no lo es
         ok, _que, hojas, ampliado = ed.comprobar(b, textos, u.paginas)
-        if ok is not True:
+        if ok is False:
             continue        # tiene que SER ese documento, no otro que lo cita
+        if ok is None and not ampliado and ed.esPedazo(textos[u.paginas[0]]):
+            continue        # hojas a media página sin su inicio: no se puede afirmar que sea
         if ampliado:
             u.paginas = hojas
             u.explicacion += "; se tomó el documento completo"
@@ -827,6 +830,34 @@ def _decidirPdf(ent: EntradaIndice, ped: Pedido, origen: Path, buscador: "Buscad
     return ("paginas" if u.seguro else "paginas?"), u.paginas, obs
 
 
+def _hojasFaltantesEn(b, faltan: list[int], total: int, buscador: "Buscador",
+                      lector: "LectorGrandes", excluir: Path) -> list[str]:
+    """Dónde están las hojas que faltan («2/2» del mismo memorando en otro archivo): busca en los
+    PDF que tienen el número del documento una hoja con ese número arriba y la paginación k/total.
+    Caso David 2026-12-07: Memorando PCIS-2020-01251-M en dos archivos de 01_HABILITANTES."""
+    from salida import extraer_documento as ed
+    fuertes = [k for k in b.codigos if not ed.esDebil(k)] or list(b.codigos)
+    if not fuertes:
+        return []
+    hallado: list[str] = []
+    for _, p in buscador.por_ext.get("pdf", []):
+        if p == excluir or any(_CARPETAS_SALIDA.match(x) for x in p.parent.parts):
+            continue
+        if not any(k in lector.claveTodo(p) for k in fuertes):
+            continue
+        leido = lector.documentos(p)
+        if not isinstance(leido, tuple):
+            continue
+        for i, t in enumerate(leido[0]):
+            pg = ed.paginacion(t)
+            if pg and pg[1] == total and pg[0] in faltan and \
+                    any(ed._buscar(k, ed.claveCodigo(ed.encabezado(t))) for k in fuertes):
+                hallado.append(f"hoja {pg[0]}/{total} = hoja {i + 1} de «{p.name}»")
+        if len(hallado) >= len(faltan):
+            break
+    return hallado
+
+
 MAX_HOJAS_LEER_TODO = 300   # hasta aquí se lee el PDF entero para ver el documento completo
 
 
@@ -884,9 +915,21 @@ def _verificarPiezas(ent: EntradaIndice, piezas: list, faltan: list, buscador: "
                                        f"sin firmas). {obs2}", h2))
                         continue
                     estado = EXTRAIDO_REVISAR if paginas else "Copiado - revisar"
-                    obs = (f"Parece INCOMPLETO: {len(rango)} hoja(s) y la última no tiene cierre "
-                           "ni firmas. No se halló una copia completa en las carpetas: búsquela "
-                           f"(Secretaría / expediente) y póngala en las carpetas. {obs}").strip()
+                    faltan_h, total_h = ed.hojasQueFaltan([todo[0][i] for i in rango])
+                    if faltan_h:
+                        donde_h = _hojasFaltantesEn(b, faltan_h, total_h, buscador, lector, origen)
+                        cuales = ", ".join(f"{k}/{total_h}" for k in faltan_h)
+                        obs = (f"Parece INCOMPLETO: el documento dice que tiene {total_h} hojas y "
+                               f"aquí falta(n) la(s) {cuales}. "
+                               + (f"Está(n) en: {'; '.join(donde_h)}. Únalas o ponga el documento "
+                                  "completo en las carpetas. " if donde_h else
+                                  "No se halló(aron) en las carpetas: búsquela(s) (Quipux / "
+                                  "Secretaría) y ponga el documento completo. ") + obs).strip()
+                    else:
+                        obs = (f"Parece INCOMPLETO: {len(rango)} hoja(s) y la última no tiene "
+                               "cierre ni firmas. No se halló una copia completa en las carpetas: "
+                               "búsquela (Secretaría / expediente) y póngala en las carpetas. "
+                               + obs).strip()
             if ampliado and pags2 != paginas:
                 obs = (f"Las hojas halladas empezaban a media página: se entregó el documento "
                        f"completo (hojas {ed.rangoTexto(pags2)} de «{origen.name}»). {obs}").strip()

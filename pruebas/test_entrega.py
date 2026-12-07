@@ -644,3 +644,37 @@ def test_acta_incompleta_busca_copia_completa(tmp_path):
     import pymupdf as fitz
     with fitz.open(x.destino) as d:
         assert d.page_count == 2 and "Lo certifico" in d[1].get_text()
+
+
+def test_segunda_revision_de_david_33_psm_2020():
+    from salida import extraer_documento as ed
+    relleno = " texto del documento con varias palabras" * 6
+    # comprobante: la fecha bajo «Comprobante: CE» no es un número de documento
+    ce = ("GOBIERNO AUTONOMO SAN MIGUEL DE IBARRA\nC EGRES0/2022/0956\nComprobante: CE\n"
+          "BCE MUN. IBARRA Cta 47220004\nFecha: 28/04/2022\nDetalle: CE-2022-0956" + relleno)
+    assert ed.verificar(ed.preparar("Comprobante de egreso CE-2022-0956", None), [ce])[0] is not False
+    # acta de suspensión que nombra el proceso debajo de su título: no es «el proceso»
+    acta = ("GAD PARROQUIAL\nACTA DE SUSPENSIÓN TEMPORAL DE OBRA\nCONTRATO No: 002-MCO-GADAMB-2021\n"
+            "PROCESO: MCO-GADAMB-2021-003\nOBJETO:" + relleno)
+    ok, que = ed.verificar(ed.preparar("Proceso MCO-GADAMB-2021-003", None), [acta])
+    assert ok is False and "suspensi" in que.lower()
+    # convenio con el número en la línea siguiente al título sí vale
+    assert ed.verificar(ed.preparar("Convenio Nro. 33-PSM-2020", None),
+                        ["CONVENIO\n33-PSM-2020\nCONVENIO DE TRANSFERENCIA" + relleno])[0] is True
+    # título después de un membrete largo con basura de OCR
+    sucio = "\n".join(["xx yy"] * 12) + "\nACTA DE REUNION Nro. 03935-GPC-R\nFecha: 2019-10-26" + relleno
+    assert ed.verificar(ed.preparar("Acta Nro. 04465-GPC-R", None), [sucio])[0] is False
+    # memorando que dice 1/2 al pie y no trae la 2/2
+    memo = "Memorando No. PCIS-2020-01251-M\nPARA: Directora" + relleno + "\nDocumento generado por Quipux\n1/2"
+    b = ed.preparar("Memorando PCIS-2020-01251-M", None)
+    assert ed.hojasQueFaltan([memo]) == ([2], 2) and ed.pareceIncompleto(b, [memo])
+    assert not ed.pareceIncompleto(b, [memo, memo.replace("1/2", "2/2")])
+
+
+def test_no_se_entrega_desde_la_cuarentena_de_repetidos(tmp_path):
+    from salida.entrega import listarArchivos
+    (tmp_path / "_REPETIDOS_cuarentena" / "x").mkdir(parents=True)
+    (tmp_path / "_REPETIDOS_cuarentena" / "x" / "a.pdf").write_bytes(b"%PDF")
+    (tmp_path / "01_HABILITANTES").mkdir()
+    (tmp_path / "01_HABILITANTES" / "b.pdf").write_bytes(b"%PDF")
+    assert [p.name for p in listarArchivos([tmp_path])] == ["b.pdf"]
