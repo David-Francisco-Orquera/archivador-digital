@@ -13,10 +13,15 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from salida.entrega import FISICO, crearEntrega, leerIndice, nombreSugerido
+from config.cargador import cargarConfig
+from gui.herramientas_comun import ruta_datos
+from salida.entrega import (ESTADOS_ORDEN, EXTRAIDO, EXTRAIDO_REVISAR, FISICO, NO_ADENTRO,
+                            crearEntrega, leerIndice, nombreSugerido, revisionAnterior,
+                            textoAvance)
 
 COLOR = {"Copiado": "#2E7D32", "Copiado - revisar": "#EF6C00", "No encontrado": "#C62828",
-         FISICO: "#1565C0"}
+         FISICO: "#1565C0", EXTRAIDO: "#2E7D32", EXTRAIDO_REVISAR: "#EF6C00",
+         NO_ADENTRO: "#C62828"}
 
 
 def _boton(texto: str, principal: bool = False) -> QPushButton:
@@ -32,15 +37,38 @@ class _Trabajo(QObject):
     terminado = Signal(object)
     fallo = Signal(str)
 
-    def __init__(self, indice, carpetas, destino, incluir, escaneos):
+    def __init__(self, indice, carpetas, destino, incluir, escaneos, informe_final=None):
         super().__init__()
-        self.args = (indice, carpetas, destino, incluir, escaneos)
+        self.args = (indice, carpetas, destino, incluir, escaneos, informe_final)
 
     def ejecutar(self):
         try:
-            indice, carpetas, destino, incluir, escaneos = self.args
+            indice, carpetas, destino, incluir, escaneos, informe_final = self.args
             r = crearEntrega(indice, carpetas, destino, incluir_indice=incluir,
-                             avance=self.avance.emit, incluir_escaneos_fisicos=escaneos)
+                             avance=self.avance.emit, incluir_escaneos_fisicos=escaneos,
+                             config=cargarConfig(),
+                             cache_ruta=ruta_datos("cache_ocr_paquete.json"),
+                             informe_final=informe_final)
+            self.terminado.emit(r)
+        except Exception as e:  # se muestra al usuario
+            self.fallo.emit(str(e))
+
+
+class _TrabajoIndice(QObject):
+    """Arma el índice de documentos de respaldo a partir del informe final (en otro hilo)."""
+    avance = Signal(str)
+    terminado = Signal(object)
+    fallo = Signal(str)
+
+    def __init__(self, informe, carpetas):
+        super().__init__()
+        self.informe, self.carpetas = informe, carpetas
+
+    def ejecutar(self):
+        try:
+            from salida.indice_informe import crearIndice
+            r = crearIndice(self.informe, self.carpetas, config=cargarConfig(),
+                            cache_ruta=ruta_datos("cache_ocr_paquete.json"), avance=self.avance.emit)
             self.terminado.emit(r)
         except Exception as e:  # se muestra al usuario
             self.fallo.emit(str(e))
@@ -58,7 +86,8 @@ class PantallaEntrega(QWidget):
         ayuda = QLabel("Elija el índice de documentos del convenio y las carpetas donde están los "
                        "archivos. Se crea una carpeta nueva con COPIAS de esos archivos, del más "
                        "reciente al más antiguo, lista para grabar en USB o CD. Los originales no "
-                       "se mueven ni se borran.")
+                       "se mueven ni se borran. ¿Todavía no tiene el índice? Elija el informe final y "
+                       "las carpetas, y pulse «Crear índice desde el informe».")
         ayuda.setWordWrap(True)
         v.addWidget(ayuda)
 
@@ -72,6 +101,23 @@ class PantallaEntrega(QWidget):
         fila.addWidget(self.e_indice, 1)
         fila.addWidget(b)
         f.addRow("Índice de documentos:", fila)
+
+        fila_inf = QHBoxLayout()
+        self.e_informe = QLineEdit()
+        self.e_informe.setPlaceholderText("opcional: informe final .docx, para marcar en cada PDF "
+                                          "lo que el informe toma de él")
+        b_inf = QPushButton("Elegir…")
+        b_inf.clicked.connect(self._elegirInforme)
+        self.b_crear_indice = QPushButton("Crear índice desde el informe")
+        self.b_crear_indice.setToolTip(
+            "Lee el informe final, busca cada documento que cita en las carpetas de abajo "
+            "(archivo y hojas) y arma el ÍNDICE DE DOCUMENTOS DE RESPALDO (.docx) y un Excel de "
+            "revisión, junto al informe. Lo dudoso queda en amarillo.")
+        self.b_crear_indice.clicked.connect(self._crearIndice)
+        fila_inf.addWidget(self.e_informe, 1)
+        fila_inf.addWidget(b_inf)
+        fila_inf.addWidget(self.b_crear_indice)
+        f.addRow("Informe final:", fila_inf)
 
         self.l_carpetas = QListWidget()
         self.l_carpetas.setMaximumHeight(90)
@@ -112,7 +158,12 @@ class PantallaEntrega(QWidget):
         self.lbl.setObjectName("resumen")
         fila4.addWidget(self.lbl, 1)
         self.b_crear = _boton("Crear carpeta de entrega", principal=True)
+        self.b_crear.setToolTip("Si la carpeta ya existe, se ACTUALIZA (no se crea otra): lo que no "
+                                "cambió se deja, lo que ya no va se manda a la Papelera, y lo que "
+                                "usted puso a mano no se toca.")
         self.b_crear.clicked.connect(self._crear)
+        self.e_nombre.textChanged.connect(lambda _: self._revisarAnterior())
+        self.e_destino.textChanged.connect(lambda _: self._revisarAnterior())
         fila4.addWidget(self.b_crear)
         v.addLayout(fila4)
 
@@ -161,7 +212,7 @@ class PantallaEntrega(QWidget):
         except Exception as e:
             QMessageBox.warning(self, "Índice", f"No se pudo leer el índice:\n{e}")
             return
-        self.e_nombre.setText(nombreSugerido(convenio))
+        self.e_nombre.setText(nombreSugerido(convenio, self.e_destino.text().strip() or None))
         n = sum(len(x.pedidos) for x in entradas)
         fis = sum(x.soporte == "fisico" for x in entradas)
         self.lbl.setText(f"Índice leído: {len(entradas)} documento(s), {n} archivo(s)"
@@ -175,6 +226,88 @@ class PantallaEntrega(QWidget):
             self.l_carpetas.addItem(str(p))
         if not self.e_destino.text():  # por defecto, dentro de la carpeta del convenio
             self.e_destino.setText(self._carpetas()[0])
+        # si ya hay una carpeta de entrega de este convenio, se sugiere esa (se actualiza)
+        self.e_nombre.setText(nombreSugerido(convenio, self.e_destino.text().strip() or None))
+
+    def _elegirInforme(self):
+        ruta, _ = QFileDialog.getOpenFileName(self, "Elegir el informe final",
+                                              str(Path(self.e_indice.text()).parent)
+                                              if self.e_indice.text() else "",
+                                              "Informe Word (*.docx)")
+        if ruta:
+            self.e_informe.setText(ruta)
+            if not self._carpetas():   # la carpeta del convenio (sobre 09_INFORME_CIERRE)
+                p = Path(ruta).parent
+                if p.parent.name and any(k in p.name.upper() for k in ("INFORME", "CIERRE", "CONTROL")):
+                    p = p.parent
+                self.l_carpetas.addItem(str(p))
+            if not self.e_destino.text() and self._carpetas():
+                self.e_destino.setText(self._carpetas()[0])
+
+    # ------------------------------------------------- índice desde el informe
+    def _crearIndice(self):
+        informe = self.e_informe.text().strip()
+        if not informe:
+            self._elegirInforme()
+            informe = self.e_informe.text().strip()
+            if not informe:
+                return
+        if not (Path(informe).is_file() and informe.lower().endswith(".docx")):
+            QMessageBox.information(self, "Informe final", "Elija el informe final en Word (.docx).")
+            return
+        if not self._carpetas():
+            QMessageBox.information(self, "Faltan carpetas",
+                                    "Agregue la carpeta del convenio (con sus subcarpetas) para buscar "
+                                    "dónde está cada documento.")
+            return
+        if self.ocupado():
+            return
+        self.b_crear_indice.setEnabled(False)
+        self.b_crear.setEnabled(False)
+        self.hilo = QThread(self)
+        self.trabajo = _TrabajoIndice(informe, self._carpetas())
+        self.trabajo.moveToThread(self.hilo)
+        self.hilo.started.connect(self.trabajo.ejecutar)
+        self.trabajo.avance.connect(self.lbl.setText)
+        self.trabajo.terminado.connect(self._indiceListo)
+        self.trabajo.fallo.connect(self._indiceFallo)
+        self.trabajo.terminado.connect(self.hilo.quit)
+        self.trabajo.fallo.connect(self.hilo.quit)
+        self.hilo.finished.connect(self.trabajo.deleteLater)
+        self.hilo.start()
+
+    def _indiceFallo(self, msg: str):
+        self.b_crear_indice.setEnabled(True)
+        self.b_crear.setEnabled(True)
+        self.lbl.setText("")
+        QMessageBox.critical(self, "No se pudo crear el índice", msg)
+
+    def _indiceListo(self, r: dict):
+        self.b_crear_indice.setEnabled(True)
+        self.b_crear.setEnabled(True)
+        self.e_indice.setText(str(r["docx"]))
+        try:
+            entradas, convenio = leerIndice(r["docx"])
+            if convenio and not self.e_nombre.text():
+                self.e_nombre.setText(nombreSugerido(convenio, self.e_destino.text().strip() or None))
+        except Exception:
+            pass
+        texto = (f"Índice creado: «{Path(r['docx']).name}» con {r['documentos']} documentos; "
+                 f"{r['ubicados']} ubicados en las carpetas"
+                 + (f", {r['revisar']} para revisar (en amarillo)" if r["revisar"] else "") + ". "
+                 "Ya quedó elegido arriba: revíselo y pulse «Crear carpeta de entrega».")
+        self.lbl.setText(texto)
+        caja = QMessageBox(self)
+        caja.setWindowTitle("Índice creado")
+        caja.setText(texto)
+        b_word = caja.addButton("Abrir el índice (Word)", QMessageBox.AcceptRole)
+        b_xlsx = caja.addButton("Abrir el Excel de revisión", QMessageBox.ActionRole)
+        caja.addButton("Cerrar", QMessageBox.RejectRole)
+        caja.exec()
+        if caja.clickedButton() is b_word:
+            self._abrir(r["docx"])
+        elif caja.clickedButton() is b_xlsx:
+            self._abrir(r["xlsx"])
 
     def _agregarCarpeta(self):
         ruta = QFileDialog.getExistingDirectory(self, "Carpeta donde buscar los archivos")
@@ -202,14 +335,23 @@ class PantallaEntrega(QWidget):
             QMessageBox.information(self, "Falta el destino",
                                     "Indique dónde crear la carpeta y su nombre.")
             return
+        informe_final = self.e_informe.text().strip() or None
+        if informe_final and not (Path(informe_final).is_file()
+                                  and informe_final.lower().endswith(".docx")):
+            QMessageBox.information(self, "Informe final",
+                                    "El informe final debe ser un archivo Word (.docx) que exista. "
+                                    "Déjelo vacío si no quiere marcar los PDF.")
+            return
         if any(c in nombre for c in '\\/:*?"<>|'):
             QMessageBox.information(self, "Nombre", 'El nombre no puede llevar \\ / : * ? " < > |')
             return
         self.b_crear.setEnabled(False)
+        self.b_crear_indice.setEnabled(False)
         self.tabla.setRowCount(0)
         self.hilo = QThread(self)
         self.trabajo = _Trabajo(indice, carpetas, str(Path(padre) / nombre),
-                              self.c_indice.isChecked(), self.c_escaneos.isChecked())
+                              self.c_indice.isChecked(), self.c_escaneos.isChecked(),
+                              informe_final)
         self.trabajo.moveToThread(self.hilo)
         self.hilo.started.connect(self.trabajo.ejecutar)
         self.trabajo.avance.connect(self.lbl.setText)
@@ -222,29 +364,51 @@ class PantallaEntrega(QWidget):
 
     def _alFallar(self, msg: str):
         self.b_crear.setEnabled(True)
+        self.b_crear_indice.setEnabled(True)
         self.lbl.setText("")
         QMessageBox.critical(self, "No se pudo crear la entrega", msg)
 
     def _alTerminar(self, r: dict):
         self.b_crear.setEnabled(True)
+        self.b_crear_indice.setEnabled(True)
         self.ultimo = r
         s = r["resumen"]
-        texto = (f"Listo: «{Path(r['carpeta']).name}». Copiados {s['Copiados']}, "
-                 f"para revisar {s['Copiados para revisar']}, no encontrados {s['No encontrados']}"
+        texto = (f"Listo: «{Path(r['carpeta']).name}»"
+                 + (f" ({s['Carpeta existente']})" if s.get("Carpeta existente") else "")
+                 + f". Copiados {s['Copiados']}, "
+                 f"para revisar {s['Copiados para revisar'] + s['Extraídos para revisar']}, "
+                 f"no encontrados {s['No encontrados'] + s['No hallados dentro del PDF']}"
                  + (f", físicos sin escanear {s['Físicos (falta escanear)']}"
                     if s["Físicos (falta escanear)"] else "")
-                 + f" (de {s['Archivos pedidos']} archivos del índice).")
-        if s["No encontrados"] or s["Copiados para revisar"] or s["Físicos (falta escanear)"]:
+                 + f" (de {s['Archivos pedidos']} archivos del índice)."
+                 + (f" {s['Extraídos de un PDF grande']} documento(s) se sacaron de un PDF grande "
+                    "(solo sus hojas)." if s["Extraídos de un PDF grande"] else "")
+                 + (f" {s['Hojas con texto buscable (OCR guardado)']} hoja(s) escaneadas quedaron "
+                    "con su texto (se puede buscar con Ctrl+F)."
+                    if s.get("Hojas con texto buscable (OCR guardado)") else "")
+                 + (f" {s['Citados en el informe (marcados en el PDF)']} PDF(s) llevan marcado en "
+                    "amarillo lo que cita el informe final." if s.get("Informe final") else "")
+                 + (f" Índice con enlaces: «{r['indice_pdf'].name}» (clic en un documento y se "
+                    "abre)." if r.get("indice_pdf") else ""))
+        if (s["No encontrados"] or s["Copiados para revisar"] or s["Físicos (falta escanear)"]
+                or s["Extraídos para revisar"] or s["No hallados dentro del PDF"]):
             texto += " Vea el informe."
+        prog = r.get("progreso")
+        if prog:   # ¿quedó completo? ¿qué se encontró ahora que antes faltaba?
+            texto = textoAvance(prog) + "\n" + texto
         self.lbl.setText(texto)
-        orden = {"No encontrado": 0, FISICO: 1, "Copiado - revisar": 2, "Copiado": 3}
-        filas = sorted(r["resultados"], key=lambda x: (orden[x.estado],
+        self._actualizarBoton()
+        nuevos = {id(x) for x in (prog or {}).get("hallados_ahora", [])}
+        filas = sorted(r["resultados"], key=lambda x: (ESTADOS_ORDEN[x.estado],
                                                         x.destino.name if x.destino else ""))
         for x in filas:
             i = self.tabla.rowCount()
             self.tabla.insertRow(i)
             valores = [x.entrada.numero, x.entrada.documento, x.estado,
-                       x.destino.name if x.destino else x.pedido.nombre, x.observacion]
+                       x.destino.name if x.destino else x.pedido.nombre,
+                       " ".join(y for y in ("NUEVO: antes faltaba, se encontró ahora."
+                                            if id(x) in nuevos else "", x.observacion, f"Citado en el informe: {x.citado}."
+                                            if x.citado else "") if y)]
             for c, val in enumerate(valores):
                 it = QTableWidgetItem(val)
                 it.setToolTip(val if c != 3 or not x.origen else f"Copiado desde: {x.origen}")
@@ -256,6 +420,48 @@ class PantallaEntrega(QWidget):
                 self.tabla.setItem(i, c, it)
         self.b_carpeta.setEnabled(True)
         self.b_informe.setEnabled(True)
+
+    def _carpetaEntrega(self) -> Path | None:
+        padre, nombre = self.e_destino.text().strip(), self.e_nombre.text().strip()
+        return Path(padre) / nombre if padre and nombre else None
+
+    def _actualizarBoton(self):
+        c = self._carpetaEntrega()
+        self.b_crear.setText("Actualizar carpeta de entrega" if c and c.is_dir()
+                             else "Crear carpeta de entrega")
+
+    def _revisarAnterior(self):
+        """Si esa carpeta de entrega ya se hizo: qué faltaba y en qué carpetas se buscó, para
+        seguir completándola de a poco (agregar carpetas o archivos y volver a pulsar)."""
+        self._actualizarBoton()
+        if self.ocupado():
+            return
+        c = self._carpetaEntrega()
+        antes = revisionAnterior(c) if c else None
+        if not antes:
+            return
+        for carpeta in antes["carpetas"]:   # se vuelve a buscar donde ya se buscó
+            if carpeta not in self._carpetas() and Path(carpeta).is_dir():
+                self.l_carpetas.addItem(carpeta)
+        n = len(antes["faltan"])
+        if not n:
+            self.lbl.setText(f"«{c.name}» ya se revisó ({antes['fecha']}) y el índice quedó COMPLETO. "
+                             "Si cambió el índice o los archivos, pulse «Actualizar carpeta de entrega».")
+            return
+        self.lbl.setText(f"«{c.name}» ya se revisó ({antes['fecha']}): faltan {n} documento(s) del "
+                         "índice (abajo). Agregue la carpeta donde puedan estar, o ponga los "
+                         "archivos en las carpetas de la lista, y pulse «Actualizar carpeta de "
+                         "entrega»: se busca de nuevo y le digo cuáles aparecieron.")
+        self.tabla.setRowCount(0)
+        for f in antes["faltan"]:
+            i = self.tabla.rowCount()
+            self.tabla.insertRow(i)
+            for col, val in enumerate([f["numero"], f["documento"], f["estado"], f["archivo"],
+                                       "Faltaba la vez anterior."]):
+                it = QTableWidgetItem(val)
+                if col == 2:
+                    it.setForeground(QColor(COLOR.get(f["estado"], "#C62828")))
+                self.tabla.setItem(i, col, it)
 
     def ocupado(self) -> bool:
         return self.hilo is not None and self.hilo.isRunning()

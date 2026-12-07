@@ -94,12 +94,26 @@ def ejecutarDiagnostico() -> tuple[bool, str]:
         import openpyxl
         return f"openpyxl {openpyxl.__version__}"
 
+    def siete_zip():
+        from salida.quipux import ruta_7zip
+        from utilidades.sin_consola import ejecutar
+        exe = ruta_7zip()
+        if exe is None:
+            raise RuntimeError("no está la carpeta 7zip (sin ella no se pueden abrir RAR en la pantalla 10)")
+        if getattr(sys, "frozen", False) and not exe.resolve().is_relative_to(carpeta_base().resolve()):
+            raise RuntimeError(f"se está usando un 7-Zip externo ({exe}), no el incluido")
+        r = ejecutar([str(exe), "i"], timeout=60)
+        if b"Rar" not in r.stdout:
+            raise RuntimeError("7-Zip no puede abrir RAR (falta 7z.dll)")
+        return f"{exe} abre RAR, ZIP y 7z"
+
     comprobar("Permisos de escritura", escritura)
     comprobar("Configuración", configuracion)
     comprobar("Tesseract incluido", tesseract)
     comprobar("OCR de prueba", ocr_de_prueba)
     comprobar("PDF", pdf)
     comprobar("Excel", excel)
+    comprobar("7-Zip incluido (para RAR)", siete_zip)
     lineas.append("")
     lineas.append("RESULTADO: " + ("TODO CORRECTO, el programa puede usarse en este equipo."
                                    if ok else "HAY PROBLEMAS, ver las líneas [FALLA]."))

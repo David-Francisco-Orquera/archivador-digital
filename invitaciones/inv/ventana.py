@@ -540,6 +540,11 @@ def diagnostico(silencioso: bool) -> int:
 def main() -> int:
     if "--diagnostico" in sys.argv:
         return diagnostico("--silencioso" in sys.argv)
+    # versión nueva al abrir (si hay) y caducidad sin aviso previo (David 2026-12-03)
+    import autoactualizar
+    from caducidad import Caducidad, detener_si_vencio
+    autoactualizar.al_abrir()
+    detener_si_vencio(Caducidad("Generador de invitaciones", N.ULTIMO_DIA))
     QLocale.setDefault(QLocale(QLocale.Spanish, QLocale.Ecuador))
     app = QApplication(sys.argv)
     app.setStyle("Fusion")

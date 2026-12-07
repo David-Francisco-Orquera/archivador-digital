@@ -8,6 +8,7 @@ on:
     branches: [main]
     paths:
       - "registro_personas/**"
+      - "actualizador_programas/**"
       - ".github/workflows/armar-registro.yml"
   workflow_dispatch:
 
@@ -62,10 +63,13 @@ jobs:
       - name: Pruebas
         shell: pwsh
         run: |
-          python -X faulthandler -m pytest registro_personas/pruebas -q -p no:cacheprovider
+          python -X faulthandler -m pytest registro_personas/pruebas actualizador_programas/pruebas -q -p no:cacheprovider
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Armar paquete
+        env:
+          # llave de SOLO LECTURA del repo de descargas: va dentro del programa (se actualiza solo)
+          DESCARGAS_LECTURA: ${{ secrets.DESCARGAS_LECTURA }}
         run: python registro_personas/empaquetar.py
 
       - name: Probar el paquete (diagnostico sin Python)
@@ -84,14 +88,25 @@ jobs:
           7z a -tzip -mx=5 ..\..\RegistroPersonas.zip RegistroPersonas | Out-Null
           Set-Location ..\..
           "{0:N0} MB" -f ((Get-Item RegistroPersonas.zip).Length / 1MB)
+          Copy-Item registro_personas\dist_usb\RegistroPersonas\version.txt version.txt
 
       - name: Publicar en Releases
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          DESCARGAS_TOKEN: ${{ secrets.DESCARGAS_TOKEN }}
+          DESCARGAS_REPO: David-Francisco-Orquera/descargas
         run: |
           $fecha = (Get-Date).ToUniversalTime().AddHours(-5).ToString("yyyy-MM-dd HH:mm")
           $commit = "${{ github.sha }}".Substring(0, 7)
           $notas = "Registro de Personas, armado automatico del $fecha (hora de Ecuador), cambio $commit.`n`nDescargue RegistroPersonas.zip, descomprimalo y copie la carpeta RegistroPersonas a la USB. Si ya tiene una, copiela ENCIMA (Reemplazar): su carpeta datos se conserva."
           gh release delete registro-personas --yes --cleanup-tag 2>$null
           gh release create registro-personas RegistroPersonas.zip --title "Registro de Personas - $fecha" --notes $notas --latest=false
+          # repo PRIVADO de descargas: de ahí se actualiza solo al abrir (el título = versión, lo lee el programa)
+          if ($env:DESCARGAS_TOKEN) {
+            $v = Get-Content version.txt
+            $env:GH_TOKEN = $env:DESCARGAS_TOKEN
+            gh release delete registro-personas --repo $env:DESCARGAS_REPO --yes --cleanup-tag 2>$null
+            gh release create registro-personas RegistroPersonas.zip --repo $env:DESCARGAS_REPO --title "$v" --notes $notas --latest=false
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else { Write-Output "Sin DESCARGAS_TOKEN: solo se publicó en este repo." }

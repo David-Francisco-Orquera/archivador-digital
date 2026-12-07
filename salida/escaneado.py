@@ -232,10 +232,12 @@ class CacheOcr:
 
 
 def textoPaginas(ruta: Path, config: dict, cache: CacheOcr, avance=None, cancelado=None,
-                 solo: list[int] | None = None, etiqueta: str = "") -> list[tuple[str, float]]:
+                 solo: list[int] | None = None, etiqueta: str = "",
+                 progreso=None) -> list[tuple[str, float]]:
     """Texto de cada pagina de un PDF: el texto digital si lo tiene, si no OCR (con cache).
     El OCR corre en varios hilos a la vez (Tesseract es un programa aparte).
-    `solo`: indices de pagina a leer con OCR si no tienen texto (las demas quedan vacias)."""
+    `solo`: indices de pagina a leer con OCR si no tienen texto (las demas quedan vacias).
+    `progreso(hechas, total)`: paginas del archivo ya listas (para la barra de cada archivo)."""
     from concurrent.futures import ThreadPoolExecutor
 
     from ocr import preprocesado as pp
@@ -250,6 +252,8 @@ def textoPaginas(ruta: Path, config: dict, cache: CacheOcr, avance=None, cancela
         if doc.needs_pass:
             raise ValueError(f"El PDF {ruta.name} está protegido con contraseña")
         total = doc.page_count
+        progreso = progreso or (lambda h, t: None)
+        progreso(0, total)
         salida: list[tuple[str, float] | None] = [None] * total
         pendientes: list[tuple[int, str]] = []
         for i in range(total):
@@ -267,6 +271,8 @@ def textoPaginas(ruta: Path, config: dict, cache: CacheOcr, avance=None, cancela
                     salida[i] = (guardado.get("t", ""), guardado.get("c", 0.0))
                 else:
                     pendientes.append((i, clave))
+        listas = total - len(pendientes)
+        progreso(listas, total)
         if pendientes:
             n_hilos = _hilos()
             if n_hilos > 1:
@@ -303,6 +309,7 @@ def textoPaginas(ruta: Path, config: dict, cache: CacheOcr, avance=None, cancela
                         salida[i] = (texto, conf)
                         cache.put(clave, {"t": texto, "c": conf})
                     hechas += len(lote)
+                    progreso(listas + hechas, total)
                     if hechas % (n_hilos * 3) < n_hilos:
                         cache.guardar()
             cache.guardar()
@@ -412,10 +419,10 @@ def leerPendientesInforme(informe: Path) -> list[Esperado]:
         def v(i):
             return "" if i is None or i >= len(f) or f[i] is None else str(f[i]).strip()
         num, est = v(i_n), v(i_est)
-        if est.startswith("Copiado"):
+        if est.startswith(("Copiado", "Extraído")):
             copiados.add(num)
             continue
-        if est not in (FISICO, "No encontrado"):
+        if est not in (FISICO, "No encontrado", "No hallado dentro del PDF"):
             continue
         e = grupos.get(num)
         if e is None:

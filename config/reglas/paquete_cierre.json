@@ -1,0 +1,58 @@
+{
+  "notas": "Reglas del 'Paquete para el informe de cierre' (salida/paquete_cierre.py). Se pueden editar sin programar.",
+  "tokens_por_pagina_imagen": 1500,
+  "caracteres_por_token": 3.5,
+  "maximo_caracteres_por_parte": 160000,
+  "confianza_ocr_dudosa": 60,
+  "similitud_documento_repetido": 0.9,
+  "similitud_mismo_numero": 0.7,
+
+  "tipos_completos": [
+    "Convenio", "Convenio modificatorio", "Certificación presupuestaria", "Resolución",
+    "Acta de entrega recepción provisional", "Acta de entrega recepción definitiva",
+    "Acta de entrega recepción", "Acta", "Liquidación", "Informe técnico",
+    "Informe de fiscalización", "Informe", "Oficio", "Memorando", "Circular",
+    "Notificación", "Solicitud", "Orden de pago", "Comprobante", "Contrato",
+    "Contrato complementario", "Certificado"
+  ],
+  "maximo_paginas_completas": 6,
+  "maximo_paginas_completas_por_tipo": {"Convenio": 20, "Convenio modificatorio": 10},
+  "resumen_paginas_inicio": 2,
+  "resumen_paginas_final": 1,
+
+  "checklist_nota": "titulo: se compara con el COMIENZO de cada una de las primeras 15 lineas del documento; citado: en cualquier parte del texto.",
+  "checklist": [
+    {"id": "A01", "nombre": "Proyecto / petición de la parroquia",
+     "tipos": [], "titulo": "(?i)(perfil del )?(proyecto|petici[oó]n)\\b",
+     "citado": "(?i)\\bperfil del proyecto\\b"},
+    {"id": "A02", "nombre": "POA", "tipos": [],
+     "titulo": "(?i)(POA|plan operativo anual)\\b", "citado": "(?i)\\b(POA|plan operativo anual)\\b"},
+    {"id": "A03", "nombre": "PDOT", "tipos": [],
+     "titulo": "(?i)(PDOT|plan de desarrollo y ordenamiento)\\b",
+     "citado": "(?i)\\b(PDOT|plan de desarrollo y ordenamiento)\\b"},
+    {"id": "A04", "nombre": "Certificación presupuestaria", "tipos": ["Certificación presupuestaria"],
+     "titulo": "(?i)certificaci[oó]n presupuestaria", "citado": "(?i)certificaci[oó]n presupuestaria"},
+    {"id": "A05", "nombre": "Delegación / designación del administrador", "tipos": [],
+     "titulo": "(?i).{0,40}\\b(delegaci[oó]n|designaci[oó]n)\\b.{0,60}administrador", "citado": "(?i)(delega|designa)\\w*\\b.{0,60}\\badministrador"},
+    {"id": "A06", "nombre": "Convenio", "tipos": ["Convenio"],
+     "titulo": "(?i)convenio\\b", "citado": "(?i)\\bconvenio\\s+(nro|n[o°º]|no)\\b"},
+    {"id": "A07", "nombre": "Notificación", "tipos": ["Notificación"],
+     "titulo": "(?i)notificaci[oó]n\\b", "citado": "(?i)\\bnotific(a|ó|o)\\w*\\b"},
+    {"id": "A08", "nombre": "Resolución de Concejo", "tipos": ["Resolución"],
+     "titulo": "(?i)resoluci[oó]n\\b", "citado": "(?i)\\bresoluci[oó]n\\b.{0,40}(concejo|GAD-?MI|SG)"},
+    {"id": "A09", "nombre": "Informe y solicitud de liquidación del administrador", "tipos": ["Liquidación"],
+     "titulo": "(?i)(informe|solicitud)\\b.{0,40}\\bliquidaci[oó]n", "citado": "(?i)\\bliquidaci[oó]n\\b"},
+    {"id": "A10", "nombre": "Acuerdo de pago", "tipos": [],
+     "titulo": "(?i)acuerdo de pago\\b", "citado": "(?i)\\bacuerdo de pago\\b"},
+    {"id": "A11", "nombre": "Acta de entrega-recepción definitiva", "tipos": ["Acta de entrega recepción definitiva"],
+     "titulo": "(?i)acta\\b.{0,40}\\brecepci[oó]n\\s+definitiva", "citado": "(?i)\\brecepci[oó]n\\s+definitiva"},
+    {"id": "A12", "nombre": "Solicitud de liquidación del ordenador de gasto", "tipos": [],
+     "titulo": "(?i).{0,40}\\bordenador de(l)? gasto\\b", "citado": "(?i)\\bordenador de(l)? gasto\\b"},
+    {"id": "A13", "nombre": "Pedido de pago / comprobante de transferencia", "tipos": ["Orden de pago", "Comprobante"],
+     "titulo": "(?i)(pedido de pago|orden de pago|comprobante de (egreso|pago|transferencia))\\b",
+     "citado": "(?i)\\b(pedido de pago|comprobante de (egreso|pago))\\b"}
+  ],
+
+  "palabras_monto": "(?i)\\b(usd|us\\$|d[oó]lares|monto|valor|total|subtotal|iva|saldo|presupuesto|aporte|transferencia|anticipo|reajuste|planilla|sobrante|devoluci[oó]n|liquidaci[oó]n)\\b",
+  "codigos": "\\b(?:[A-Z]{2,8}-){1,4}(?:[A-Z0-9]{1,10}-){0,3}20\\d\\d(?:-\\d{1,5})?(?:-[A-Z]{1,4})?\\b|\\b\\d{1,4}-(?:[A-Z]{2,8}-){1,3}20\\d\\d\\b"
+}

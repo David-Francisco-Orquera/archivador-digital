@@ -17,6 +17,8 @@
 !/segmentacion/
 !/utilidades/
 !/herramientas/
+!/actualizador/
+!/actualizador_programas/
 
 # "salida" tiene codigo (.py) y tambien lotes con documentos reales: solo el codigo
 !/salida/
@@ -90,3 +92,10 @@ __pycache__/
 /limpiar_versiones/dist*/
 /limpiar_versiones/logs/
 /limpiar_versiones/catalogo.json
+
+
+# Programa aparte "Envio WhatsApp": solo el codigo (nunca listas de contactos reales ni tokens)
+!/envio_whatsapp/
+/envio_whatsapp/build*/
+/envio_whatsapp/dist*/
+/envio_whatsapp/logs/
