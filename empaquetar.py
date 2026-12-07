@@ -78,7 +78,7 @@ REVISAR ESCANEADO (pantalla 7)
 - Tambien busca los documentos FISICOS del informe de la entrega por su numero y fecha.
 - El informe queda al lado del escaneado: <escaneado>_REVISION.xlsx. El boton "Juntar
   faltantes" arma <escaneado>_FALTANTES.pdf para imprimir lo que falta.
-- Las paginas ya leidas se guardan en datos\\cache_ocr_escaneado.json: al revisar de
+- Las paginas ya leidas se guardan en datos\\cache_ocr.json: al revisar de
   nuevo despues de escanear mas hojas, solo se leen las nuevas.
 
 PAQUETE PARA INFORME DE CIERRE (pantalla 8)
@@ -107,7 +107,7 @@ PAQUETE PARA INFORME DE CIERRE (pantalla 8)
   informe borrador, no se reemplaza (sale _borrador_2). Plantilla:
   config\\plantillas\\informe_cierre.docx.
 - Reglas editables: config\\reglas\\paquete_cierre.json. Lo leido se guarda en
-  datos\\cache_ocr_paquete.json.
+  datos\\cache_ocr.json.
 
 ORDENAR CARPETAS DE CONVENIO (pantalla 9)
 - Elija la carpeta de un convenio o la carpeta CONVENIOS entera y pulse Revisar.
@@ -152,10 +152,19 @@ CARPETA DE ENTREGA QUE YA EXISTE: SE ACTUALIZA
   cuales aparecieron ("NUEVO" en la tabla), cuantos archivos nuevos hallo, cuales siguen
   faltando, o "INDICE COMPLETO" cuando ya no falta nada.
 
+OCR UNA SOLA VEZ
+- Toda hoja escaneada que el programa lee con OCR (en cualquier pantalla) queda con su texto
+  invisible DENTRO del mismo PDF (sin copia aparte, con la misma fecha). Desde ahi Ctrl+F
+  funciona en cualquier programa y nunca se vuelve a pasar OCR, aunque mueva o renombre el
+  archivo. Lo leido tambien queda en datos\\cache_ocr.json.
+- No se toca: PDF con clave, PDF firmados electronicamente, o archivos abiertos en otro
+  programa (esos solo quedan en la memoria). Para apagarlo: config\\config.json,
+  "ocr_dentro_del_pdf": false.
+
 OCR EN LOS PDF DE LA CARPETA DE ENTREGA
 - Las hojas escaneadas de los PDF que salen en la carpeta de entrega quedan con su texto
   (invisible, se puede buscar con Ctrl+F y copiar). Se usa el OCR ya guardado en
-  datos\\cache_ocr_paquete.json: no se vuelve a pasar OCR y los originales no se tocan.
+  datos\\cache_ocr.json: no se vuelve a pasar OCR.
 
 INDICE EN PDF CON ENLACES (carpeta de entrega y partes para Quipux)
 - La carpeta de entrega trae 00_INDICE_<convenio>.pdf: clic en un documento y se abre.

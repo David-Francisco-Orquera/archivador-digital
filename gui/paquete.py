@@ -15,7 +15,8 @@ from PySide6.QtWidgets import (
 
 from config.cargador import cargarConfig
 from gui.barra_archivos import BarrasArchivos
-from gui.herramientas_comun import guardar_json, leer_json, ruta_datos
+from ocr.memoria_ocr import rutaCache
+from gui.herramientas_comun import guardar_json, leer_json
 from salida.informe_cierre import generarInforme
 from salida.maestro_cierre import MODALIDAD_A, MODALIDAD_B, crearMaestro, maestroEditado, rutaLibre
 from salida.seguimiento_cierre import ORIGENES, agregarExpediente, cargar, resumen
@@ -54,7 +55,7 @@ class _Trabajo(QObject):
     def ejecutar(self):
         try:
             r = agregarExpediente(self.entradas, self.origen, cargarConfig(), convenio=self.convenio,
-                                  carpeta=self.carpeta, cache_ruta=ruta_datos("cache_ocr_paquete.json"),
+                                  carpeta=self.carpeta, cache_ruta=str(rutaCache()),
                                   avance=self.avance.emit, cancelado=self.parar.is_set,
                                   progreso=self.progreso.emit, saltar=self.saltar)
             r["maestro"] = None

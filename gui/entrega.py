@@ -14,7 +14,8 @@ from PySide6.QtWidgets import (
 )
 
 from config.cargador import cargarConfig
-from gui.herramientas_comun import ruta_datos
+from ocr.memoria_ocr import rutaCache
+
 from salida.entrega import (ESTADOS_ORDEN, EXTRAIDO, EXTRAIDO_REVISAR, FISICO, NO_ADENTRO,
                             crearEntrega, leerIndice, nombreSugerido, revisionAnterior,
                             textoAvance)
@@ -47,7 +48,7 @@ class _Trabajo(QObject):
             r = crearEntrega(indice, carpetas, destino, incluir_indice=incluir,
                              avance=self.avance.emit, incluir_escaneos_fisicos=escaneos,
                              config=cargarConfig(),
-                             cache_ruta=ruta_datos("cache_ocr_paquete.json"),
+                             cache_ruta=str(rutaCache()),
                              informe_final=informe_final)
             self.terminado.emit(r)
         except Exception as e:  # se muestra al usuario
@@ -68,7 +69,7 @@ class _TrabajoIndice(QObject):
         try:
             from salida.indice_informe import crearIndice
             r = crearIndice(self.informe, self.carpetas, config=cargarConfig(),
-                            cache_ruta=ruta_datos("cache_ocr_paquete.json"), avance=self.avance.emit)
+                            cache_ruta=str(rutaCache()), avance=self.avance.emit)
             self.terminado.emit(r)
         except Exception as e:  # se muestra al usuario
             self.fallo.emit(str(e))

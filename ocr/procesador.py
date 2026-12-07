@@ -9,7 +9,8 @@ La salida es UN PDF buscable con todas las paginas (mismo orden que el
 original) y la lista de resultados por pagina (texto, confianza, etc.).
 Las fases siguientes cortan ese PDF buscable por rangos de paginas, asi que
 nunca hace falta repetir el OCR ni guardar imagenes en memoria.
-El PDF original NUNCA se modifica.
+Las hojas leidas con OCR quedan ademas como texto invisible DENTRO del PDF original
+(ocr/memoria_ocr.py, pedido de David 2026-12-07): la proxima vez no se vuelve a leer.
 """
 from __future__ import annotations
 
@@ -65,8 +66,23 @@ def _tieneTextoDigitalValido(pagina: "fitz.Page", config: dict) -> tuple[bool, s
 
 
 def procesarPagina(pagina: "fitz.Page", indice: int, config: dict, motor: MotorOCR,
-                   generador: GeneradorPDFCapaTexto, doc_origen: "fitz.Document") -> ResultadoPagina:
+                   generador: GeneradorPDFCapaTexto, doc_origen: "fitz.Document",
+                   cache=None) -> ResultadoPagina:
     """Procesa UNA pagina y la agrega al PDF buscable de salida."""
+    from ocr.memoria_ocr import MIN_TEXTO, tieneMarca
+    texto_previo = pagina.get_text("text") or ""
+    if len(texto_previo.strip()) >= MIN_TEXTO and tieneMarca(doc_origen):
+        # texto que este programa ya leyo con OCR y dejo dentro del PDF: no se repite
+        conf = 80.0
+        if cache is not None:
+            from salida.escaneado import huellaPagina
+            g = cache.get(huellaPagina(doc_origen, indice))
+            if isinstance(g, dict):
+                conf = float(g.get("c", conf) or conf)
+        generador.agregarPaginaOriginal(doc_origen, indice)
+        return ResultadoPagina(pagina_origen=indice, fuente="ocr", texto=texto_previo,
+                               confianza_media=round(conf, 1), variante="ocr_guardado",
+                               baja_confianza=conf < float(config.get("confianza_minima_pagina", 60)))
     valido, texto_digital = _tieneTextoDigitalValido(pagina, config)
     if valido:
         generador.agregarPaginaOriginal(doc_origen, indice)
@@ -124,7 +140,8 @@ def procesarPagina(pagina: "fitz.Page", indice: int, config: dict, motor: MotorO
 
 def procesarDocumento(ruta_pdf: Path, destino_pdf: Path, config: dict, log,
                       progreso: Callable[[int, int], None] | None = None,
-                      cancelado: Callable[[], bool] | None = None) -> list[ResultadoPagina]:
+                      cancelado: Callable[[], bool] | None = None,
+                      cache=None) -> list[ResultadoPagina]:
     """OCR de todo el PDF -> guarda `destino_pdf` (buscable) y devuelve los
     resultados por pagina. Una pagina que falla no detiene el documento: se
     copia la original y se marca con fuente="error"."""
@@ -141,7 +158,7 @@ def procesarDocumento(ruta_pdf: Path, destino_pdf: Path, config: dict, log,
             if cancelado and cancelado():
                 raise CanceladoPorUsuario()
             try:
-                r = procesarPagina(doc[i], i, config, motor, generador, doc)
+                r = procesarPagina(doc[i], i, config, motor, generador, doc, cache)
             except CanceladoPorUsuario:
                 raise
             except Exception as e:  # pagina ilegible: se conserva y se marca
@@ -157,6 +174,12 @@ def procesarDocumento(ruta_pdf: Path, destino_pdf: Path, config: dict, log,
     finally:
         generador.cerrar()
         doc.close()
+    nuevas = {r.pagina_origen: (r.texto, r.confianza_media) for r in resultados
+              if r.fuente == "ocr" and r.variante != "ocr_guardado" and r.texto.strip()}
+    if nuevas:
+        from ocr.memoria_ocr import guardarEnOriginal
+        if guardarEnOriginal(ruta_pdf, nuevas, cache, config):
+            log.info("texto OCR guardado dentro de %s (no se volvera a leer)", Path(ruta_pdf).name)
     return resultados
 
 

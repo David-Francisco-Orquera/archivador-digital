@@ -207,8 +207,14 @@ def _procesarUnPdf(pdf: Path, carpeta: Path, config: dict, log, segmentador: Seg
     trabajo = carpeta / CARPETA_TRABAJO
     base = sanearNombre(pdf.stem, 80)
     buscable = nombreUnico(trabajo, base + "_ocr", ".pdf")
+    from ocr.memoria_ocr import rutaCache
+    from salida.escaneado import CacheOcr
+    try:
+        cache = CacheOcr(rutaCache()) if config.get("ocr_dentro_del_pdf", True) else None
+    except OSError:
+        cache = None
     paginas = procesarDocumento(pdf, buscable, config, log,
-                                progreso=progreso_paginas, cancelado=cancelado)
+                                progreso=progreso_paginas, cancelado=cancelado, cache=cache)
     datos_paginas = [p.a_dict() for p in paginas]
     with open(buscable.with_name(buscable.stem + "_resultados.json"), "w", encoding="utf-8") as fh:
         json.dump({"archivo_origen": str(pdf), "pdf_buscable": buscable.name,

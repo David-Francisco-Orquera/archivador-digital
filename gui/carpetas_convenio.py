@@ -18,7 +18,8 @@ from PySide6.QtWidgets import (
 
 from config.cargador import cargarConfig
 from gui.barra_archivos import BarrasArchivos
-from gui.herramientas_comun import guardar_json, leer_json, ruta_datos
+from ocr.memoria_ocr import rutaCache
+from gui.herramientas_comun import guardar_json, leer_json
 from salida import carpeta_convenio as cc
 
 PREFS = "carpetas_convenio.json"
@@ -81,7 +82,7 @@ class _Trabajo(QObject):
             for k, c in enumerate(convenios, start=1):
                 etiqueta = f"[{k}/{len(convenios)}] {c.name}: "
                 try:
-                    inv = cc.inventariar(c, cargarConfig(), cache_ruta=ruta_datos("cache_ocr_paquete.json"),
+                    inv = cc.inventariar(c, cargarConfig(), cache_ruta=str(rutaCache()),
                                          avance=lambda t, e=etiqueta: self.avance.emit(e + t),
                                          cancelado=self.parar.is_set, nuevos=self.nuevos,
                                          progreso=self.progreso.emit, saltar=self.saltar)

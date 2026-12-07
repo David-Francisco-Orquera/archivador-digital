@@ -14,7 +14,8 @@ from PySide6.QtWidgets import (
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from gui.herramientas_comun import guardar_json, leer_json, ruta_datos
+from ocr.memoria_ocr import rutaCache
+from gui.herramientas_comun import guardar_json, leer_json
 from salida.entrega import SUFIJO_INFORME
 from salida.escaneado import (ESTA, FALTA, INCOMPLETO, NO_COMPARABLE, REVISAR, juntarFaltantes,
                               ordenarEsperados, rangos, revisarEscaneado)
@@ -45,7 +46,7 @@ class _Trabajo(QObject):
     def ejecutar(self):
         try:
             r = revisarEscaneado(avance=self.avance.emit, cancelado=self.parar.is_set,
-                                 cache_ruta=ruta_datos("cache_ocr_escaneado.json"), **self.kwargs)
+                                 cache_ruta=str(rutaCache()), **self.kwargs)
             self.terminado.emit(r)
         except Exception as e:  # se muestra al usuario
             if type(e).__name__ == "CanceladoPorUsuario":

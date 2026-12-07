@@ -24,6 +24,7 @@
   },
   "salida": {
     "carpeta": "salida",
+    "ocr_dentro_del_pdf": "true = las hojas leidas con OCR quedan con su texto invisible dentro del PDF original (sin copia): ningun programa vuelve a pasar OCR. false = solo se guarda en datos\\cache_ocr.json",
     "calidad_jpeg": 80
   },
   "log": {
@@ -31,9 +32,11 @@
     "nivel": "INFO"
   },
   "psm_inicial": 3,
+  "ocr_dentro_del_pdf": true,
   "notas": {
     "limite_inclinacion_grados": "inclinacion maxima a corregir (los giros de 90/180/270 los corrige OSD aparte)",
     "rehacer_ocr_capa_invisible": "si un PDF ya trae una capa OCR invisible (p.ej. Adobe Scan) se vuelve a hacer OCR de mejor calidad",
+    "ocr_dentro_del_pdf": "true = las hojas leidas con OCR quedan con su texto invisible dentro del PDF original (sin copia): ningun programa vuelve a pasar OCR. false = solo se guarda en datos\\cache_ocr.json",
     "calidad_jpeg": "calidad de la imagen de las paginas escaneadas en el PDF de salida (60-95)",
     "verificar_rotacion": "si OSD propone girar la pagina, solo se gira si el OCR de la version girada es claramente mejor (evita poner de cabeza paginas correctas)"
   }
