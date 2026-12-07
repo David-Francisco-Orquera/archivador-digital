@@ -456,9 +456,29 @@ def tipoPropio(texto: str) -> tuple[str, str]:
         letras = [c for c in linea if c.isalpha()]
         mayus = bool(letras) and sum(c.isupper() for c in letras) / len(letras) >= 0.7
         resto = n[len(primera):].lstrip("_")
-        if mayus or re.match(r"(?:nr0|n0|n|num|numer0)_|\d", resto.replace("o", "0")):
+        if (mayus or re.match(r"(?:nr0|n0|n|num|numer0)_|\d", resto.replace("o", "0"))
+                or re.match(r"\W*\w+\s*:", linea)                       # «Comprobante: CE»
+                or re.match(r"de_(?:egreso|pago|retencion|ingreso)", resto)):
             return primera, linea
     return "", ""
+
+
+def tituloConNumero(texto: str) -> tuple[str, str] | None:
+    """(tipo, título) si la hoja empieza con su propio título; el título incluye las 2 líneas
+    siguientes solo cuando la línea del tipo no trae número («CONVENIO» / «33-PSM-2020»)."""
+    tipo, linea = tipoPropio(texto)
+    if not tipo:
+        return None
+    if re.search(r"\d", linea):
+        return tipo, linea
+    lineas = [x.strip() for x in (texto or "").splitlines() if x.strip()]
+    i = lineas.index(linea) if linea in lineas else 0
+    return tipo, " ".join(lineas[i:i + 3])
+
+
+def _tieneNumeroPropio(titulo: str) -> bool:
+    return any(re.search(r"\d", m.group(0)) and re.search(r"[A-Za-z]|\d[-/]\d", m.group(0))
+               for m in _RE_CODIGO.finditer(titulo)) or bool(_RE_NRO.search(titulo))
 
 
 def _tipoCompatible(a: str, b: str) -> bool:
@@ -484,9 +504,19 @@ def verificar(b: Busqueda, textos: list[str]) -> tuple[bool | None, str]:
     # Caso David (2026-12-07): el índice dice «Contrato 003-MCO-GADAM-2021» y la hoja es un
     # MEMORANDO que cita ese contrato arriba. Si la hoja tiene su propio título de otro tipo,
     # no es el documento (aunque lleve el número: «INFORME … CONTRATO Nº 003» no es el contrato).
-    propio = tipoPropio(primeras[0])[0] if primeras else ""
+    tit = tituloConNumero(primeras[0]) if primeras else None
+    propio = tit[0] if tit else ""
     if b.tipo and propio and not _tipoCompatible(propio, b.tipo):
         return False, que
+    # El número que pide el índice tiene que estar en el TÍTULO del documento. Un memorando
+    # «PCIS-2020-01251-M» que dice «Con Memorando SC-2020-00557-M…» no es el SC (caso David
+    # 2026-12-07), ni el «Oficio Nº 105-2021» es el «Proceso MCO-GADAMB-2021-002» que menciona.
+    if tit and b.codigos:
+        en_titulo = claveCodigo(tit[1])
+        if any(_buscar(k, en_titulo) for k in b.codigos):
+            return True, que
+        if _tieneNumeroPropio(tit[1]):
+            return False, que
     enc = claveCodigo(" ".join(encabezado(t) for t in primeras))
     if any(_buscar(k, enc) for k in fuertes):
         return True, que          # IMI-OC-2021-00254-M en el encabezado: es ese documento
@@ -554,3 +584,72 @@ def nombreDocumento(meta: dict, tipos_validos, texto: str = "") -> str:
     if tipo not in tipos_validos:
         tipo = "Documento"
     return f"{tipo} Nro. {numero}" if numero else tipo
+
+
+# ============================================ trabajo propio de David (no es respaldo de nada)
+_RE_PROPIO_NOMBRE = re.compile(
+    r"informe[\W_]*(?:de[\W_]*)?visita|reunion[\W_]*de[\W_]*trabajo|ayuda[\W_]*memoria|"
+    r"acta[\W_]*de[\W_]*reunion[\W_]*de[\W_]*liquidacion", re.IGNORECASE)
+_RE_PROPIO_TEXTO = re.compile(
+    r"reunion de trabajo para la liquidacion|informe de (?:la )?visita (?:tecnica|de campo|de "
+    r"verificacion|al convenio)|informe de visita|visita de verificacion del convenio",
+    re.IGNORECASE)
+
+
+def esTrabajoPropio(nombre: str, texto: str = "") -> bool:
+    """Informe de visita, reunión de trabajo de liquidación…: lo hace el técnico que cierra el
+    convenio. Sirve como respaldo de SÍ MISMO, nunca de los documentos que menciona
+    (caso David 2026-12-07: «Consultoría CDC-GADAMB-001-2020» salía de su informe de visita)."""
+    if _RE_PROPIO_NOMBRE.search(_sinTildes(nombre or "")):
+        return True
+    t = " ".join(_sinTildes(texto or "").lower().split())[:3000]
+    return bool(_RE_PROPIO_TEXTO.search(t))
+
+
+def pideTrabajoPropio(documento: str) -> bool:
+    """La fila del índice pide justamente un informe de visita / reunión: ahí sí vale."""
+    return bool(_RE_PROPIO_NOMBRE.search(_sinTildes(documento or "")) or
+                re.search(r"visita|reuni[oó]n de trabajo", documento or "", re.IGNORECASE))
+
+
+def comprobar(b: Busqueda, textos: list[str], paginas: list[int] | None
+              ) -> tuple[bool | None, str, list[int] | None, bool]:
+    """Como verificar(), pero mirando el documento ENTERO cuando las hojas halladas son un
+    pedazo (empiezan a media página). Devuelve (ok, qué es, hojas a entregar, ampliado):
+    - la hoja 5 de un contrato que empieza en la 3 → (True, …, [3..], True): va el contrato entero;
+    - la hoja 2 de un informe que solo cita el contrato → (False, «Informe…», [hojas del informe], True)."""
+    pags = list(paginas) if paginas else list(range(len(textos)))
+    if not pags or not textos:
+        return None, "", paginas, False
+    primero = textos[pags[0]] or ""
+    if len(primero.strip()) >= MIN_TEXTO_VERIFICAR and not pareceInicio(primero):
+        comp = documentoCompleto(textos, pags)
+        if comp:
+            hojas, que = comp
+            ok, que2 = verificar(b, [textos[i] for i in hojas[:2]])
+            return ok, que2 or que, hojas, True
+        ok, que = verificar(b, [textos[i] for i in pags[:2]])
+        return (None if ok else ok), que, paginas, False   # pedazo sin inicio: no se puede afirmar
+    ok, que = verificar(b, [textos[i] for i in pags[:2]])
+    return ok, que, paginas, False
+
+
+_RE_CIERRE = re.compile(
+    r"lo_certifico|para_constancia|en_fe_de_lo_cual|firman|suscriben|atentamente|"
+    r"sin_otro_particular|elaborado_por|revisado_por|aprobado_por|se_clausura|se_levanta_la_sesion|"
+    r"secretari[oa]_general|conformidad|firma_electronica|firmado_electronicamente|"
+    r"documento_firmado|cordialmente|saludos")
+TIPOS_CON_FIRMA = ("acta", "convenio", "contrato", "resolucion", "adenda")
+MAX_HOJAS_INCOMPLETO = 3
+
+
+def pareceIncompleto(b: Busqueda, textos: list[str]) -> bool:
+    """Un acta/convenio/contrato/resolución corto (≤3 hojas) cuya última hoja no tiene cierre ni
+    firmas (lo certifico, para constancia, atentamente…) está cortado. Caso David 2026-12-07:
+    «Acta Nro. 21-2020» de 1 hoja que termina a media frase en los considerandos."""
+    if b.tipo not in TIPOS_CON_FIRMA or not textos or len(textos) > MAX_HOJAS_INCOMPLETO:
+        return False
+    ultima = textos[-1] or ""
+    if len(ultima.strip()) < MIN_TEXTO_VERIFICAR:
+        return False                 # sin texto legible: no se sabe
+    return not _RE_CIERRE.search(textoNorm(ultima))
