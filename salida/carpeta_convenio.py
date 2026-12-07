@@ -124,12 +124,47 @@ class Inventario:
     propuesta: list = field(default_factory=list)      # acciones de proponerOrden (las muestra la pantalla)
     omitidos: list = field(default_factory=list)       # PDF que el usuario salto (no se leyeron)
     errores: dict = field(default_factory=dict)        # PDF que no se pudieron leer -> motivo (no van en omitidos)
+    vacias: list = field(default_factory=list)         # carpetas vacías (relativas) que se pueden quitar
 
     def donde(self, d: DocPaquete) -> str:
         return f"{d.pdf} pág. {d.pags}"
 
     def porId(self) -> dict[str, DocPaquete]:
         return {d.id: d for d in self.docs}
+
+
+def _esEstandar(rel: Path) -> bool:
+    """Las subcarpetas numeradas de David (00_CONTROL, 01_HABILITANTES...) no se quitan aunque estén vacías."""
+    return len(rel.parts) == 1 and bool(re.match(r"^\d{2}_", rel.parts[0]))
+
+
+MAX_HUELLA_OTROS = 300 * 1024 * 1024   # Word, Excel, fotos: más grandes que esto no se comparan
+
+
+def _otrosIdenticos(inv: "Inventario", cancelado=None) -> None:
+    """Word, Excel, fotos... idénticos byte a byte: sobra el que está más desordenado."""
+    por_tam: dict[tuple, list[str]] = {}
+    for nombre, tam, _ in inv.otros:
+        if 0 < tam <= MAX_HUELLA_OTROS:   # mismo tamaño y mismo tipo de archivo
+            por_tam.setdefault((tam, Path(nombre).suffix.lower()), []).append(nombre)
+    for (tam, _ext), nombres in por_tam.items():
+        if len(nombres) < 2:
+            continue
+        grupos: dict[str, list[str]] = {}
+        for n in nombres:
+            if cancelado and cancelado():
+                from ocr.procesador import CanceladoPorUsuario
+                raise CanceladoPorUsuario()
+            try:
+                grupos.setdefault(_huella(inv.carpeta / n), []).append(n)
+            except OSError:
+                continue
+        for iguales in grupos.values():
+            if len(iguales) < 2:
+                continue
+            iguales.sort(key=rango)
+            for n in iguales[1:]:
+                inv.repetidos.append(Repetido(n, iguales[0], "archivo idéntico", tam))
 
 
 def inventariar(carpeta: str | Path, config: dict, cache_ruta: str | Path | None = None,
@@ -149,6 +184,9 @@ def inventariar(carpeta: str | Path, config: dict, cache_ruta: str | Path | None
     pdfs: list[Path] = []
     for raiz, dirs, archivos in os.walk(carpeta):
         dirs[:] = sorted(d for d in dirs if d.lower() not in SALTAR_CARPETAS and not d.endswith(SUFIJO_CARPETA))
+        r = Path(raiz)
+        if r != carpeta and not dirs and not archivos and not _esEstandar(r.relative_to(carpeta)):
+            inv.vacias.append(str(r.relative_to(carpeta)))
         for nom in sorted(archivos):
             if nom.lower() in SALTAR_ARCHIVOS or nom.startswith("~$") or nom.startswith(REGISTRO_ORDEN[:7]):
                 continue
@@ -192,6 +230,7 @@ def inventariar(carpeta: str | Path, config: dict, cache_ruta: str | Path | None
         else:
             por_huella[h] = p
             unicos.append(p)
+    _otrosIdenticos(inv, cancelado)
     if not unicos:
         inv.checklist = armarChecklist([], reglas)
         return inv
@@ -426,6 +465,7 @@ def borrarCuarentena(carpeta: str | Path) -> int:
 
 # ---------------------------------------------------------------------- propuesta de orden
 SEPARAR, MOVER, COPIAR, CUARENTENA_ACCION, YA_ESTA = "Separar", "Mover", "Copiar", "Cuarentena", "Ya lo tienes"
+QUITAR_VACIA = "Quitar carpeta vacía"
 __all__ = ["rangos"]  # rangos se usa desde la pantalla
 _FOTOS = {".jpg", ".jpeg", ".png", ".heic", ".gif", ".bmp", ".tif", ".tiff", ".mp4", ".mov", ".3gp"}
 _CIERRE = re.compile(r"(?i)informe|indice|índice|entrega|liquidaci|cierre")
@@ -472,7 +512,7 @@ def _en(rel: str) -> str:
     return partes[0] if len(partes) > 1 and not rel.startswith(NUEVO) else ""
 
 
-def proponerOrden(inv: Inventario, financiero: bool = False) -> list[Accion]:
+def proponerOrden(inv: Inventario, financiero: bool = False, aprendido=None) -> list[Accion]:
     """Que hacer para que la carpeta quede como la ordena David. Nada se aplica sin que el
     usuario lo acepte. financiero: los PDF nuevos son un expediente de Financiero (el archivo
     entero va a 05_FINANCIERO, ademas de separar a 01 lo que no estaba)."""
@@ -535,7 +575,7 @@ def proponerOrden(inv: Inventario, financiero: bool = False) -> list[Accion]:
 
     # otros archivos sueltos (Word, Excel, fotos) fuera de las carpetas
     for nombre, _, _ in inv.otros:
-        if _en(nombre)[:3] in {"00_", "01_", "05_", "06_", "09_"}:
+        if _en(nombre)[:3] in {"00_", "01_", "05_", "06_", "09_"} or nombre in en_cuarentena:
             continue
         p = Path(nombre)
         if _MAESTRO.search(p.stem) and p.suffix.lower() in (".xlsx", ".xlsm", ".xls"):
@@ -544,13 +584,23 @@ def proponerOrden(inv: Inventario, financiero: bool = False) -> list[Accion]:
             destino, por = carpetaReal(c, "06"), "foto o video (campo)"
         elif _CIERRE.search(p.stem) and p.suffix.lower() in (".docx", ".doc", ".xlsx", ".xls", ".md"):
             destino, por = carpetaReal(c, "09"), "informe, índice o entrega"
+        elif aprendido is not None and aprendido.sugerirCarpeta(nombre)[0] in CARPETAS:
+            cod, k, acuerdo = aprendido.sugerirCarpeta(nombre)
+            destino = carpetaReal(c, cod)
+            por = f"aprendido: {k} archivos parecidos están en {destino} ({round(acuerdo * 100)} %)"
         else:
             continue
         acciones.append(Accion(MOVER, nombre, _libre(c, str(Path(destino) / p.name), usados), por))
+
+    # carpetas vacías (viejas o que quedaron así)
+    for rel in inv.vacias:
+        acciones.append(Accion(QUITAR_VACIA, rel, "", "carpeta vacía: no tiene nada adentro"))
+    if aprendido is not None:
+        aprendido.ajustar(acciones)
     return acciones
 
 
-def aplicarOrden(inv: Inventario, acciones: list[Accion]) -> dict:
+def aplicarOrden(inv: Inventario, acciones: list[Accion], aprendido=None) -> dict:
     """Aplica las acciones marcadas. Separar y Copiar crean archivos nuevos (el original no se
     toca); Mover y Cuarentena mueven. Todo queda en _ORDEN_registro.csv para deshacer."""
     import csv
@@ -563,10 +613,19 @@ def aplicarOrden(inv: Inventario, acciones: list[Accion]) -> dict:
     sesion = _dt.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     cuar = [a.repetido for a in acciones if a.marcada and a.tipo == CUARENTENA_ACCION and a.repetido]
     registro = []
+    movidos_de: set[Path] = set()
     for a in acciones:
         if not a.marcada or a.tipo in (CUARENTENA_ACCION, YA_ESTA):
             continue
         origen = Path(inv.rutas.get(a.origen) or c / a.origen)
+        if a.tipo == QUITAR_VACIA:
+            try:
+                origen.rmdir()   # solo si sigue vacía (rmdir no borra nada que tenga adentro)
+                registro.append([sesion, QUITAR_VACIA, str(origen), ""])
+                hechas.append(a)
+            except OSError as e:
+                fallas.append((a, f"{a.origen}: ya no está vacía o no se pudo quitar ({e.strerror or e})"))
+            continue
         destino = c / a.destino
         try:
             destino.parent.mkdir(parents=True, exist_ok=True)
@@ -581,11 +640,26 @@ def aplicarOrden(inv: Inventario, acciones: list[Accion]) -> dict:
                 shutil.copy2(origen, destino)
             elif a.tipo == MOVER:
                 shutil.move(str(origen), str(destino))
+                movidos_de.add(origen.parent)
             registro.append([sesion, a.tipo, str(origen), str(destino)])
             hechas.append(a)
         except Exception as e:  # se informa y se sigue con lo demas
             fallas.append((a, str(e)))
     movidos, fallidos, _ = moverRepetidos(inv, cuar) if cuar else ([], [], [])
+    movidos_de |= {(c / m).parent for m in movidos}
+    # carpetas que quedaron vacías al sacar sus archivos (nunca las numeradas ni la del convenio)
+    for d in sorted(movidos_de, key=lambda x: len(x.parts), reverse=True):
+        while d != c and c in d.parents and not _esEstandar(d.relative_to(c)):
+            try:
+                if any(d.iterdir()):
+                    break
+                d.rmdir()
+                registro.append([sesion, QUITAR_VACIA, str(d), ""])
+            except OSError:
+                break
+            d = d.parent
+    if aprendido is not None:
+        aprendido.registrarDecisiones([a for a in acciones if a.tipo != YA_ESTA])
     if registro:
         ruta = c / REGISTRO_ORDEN
         nuevo = not ruta.exists()
@@ -615,7 +689,9 @@ def deshacerUltimoOrden(carpeta: str | Path) -> tuple[int, list[str]]:
     n, fallas = 0, []
     for sesion, accion, origen, destino in reversed([x for x in filas if x[0] == ultima]):
         try:
-            if accion == MOVER:
+            if accion == QUITAR_VACIA:
+                Path(origen).mkdir(parents=True, exist_ok=True)
+            elif accion == MOVER:
                 if Path(origen).exists():
                     raise FileExistsError(f"ya hay otro archivo en {origen}")
                 Path(origen).parent.mkdir(parents=True, exist_ok=True)

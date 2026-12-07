@@ -130,6 +130,12 @@ ORDENAR CARPETA DEL CONVENIO (menu: Preparar)
   marcado al pulsar "Aplicar lo marcado"; "Deshacer el ultimo orden" lo revierte.
 - "Cruzar documentos nuevos": elija lo que llego; dice "ya lo tienes en..." o "no lo
   tenias, va en..." y lo guarda donde va (marque "expediente de Financiero" si lo es).
+- Tambien encuentra Word, Excel y fotos repetidos (identicos), propone quitar carpetas vacias
+  (y quita solas las que quedan vacias al ordenar) y APRENDE: donde guarda usted cada cosa en
+  los convenios ya ordenados, y lo que deja sin marcar (la proxima vez viene sin marcar).
+  Se guarda en datos\\orden_aprendido.json.
+- CARPETAS VIEJAS: elija la carpeta CONVENIOS entera, Revisar, y "Aplicar en todos los
+  convenios" hace lo marcado en todos a la vez (cada uno se puede deshacer).
 
 BARRAS DE AVANCE (Informe de cierre y Ordenar carpeta)
 - Mientras lee, muestra cuantos archivos van y las paginas del archivo actual.
