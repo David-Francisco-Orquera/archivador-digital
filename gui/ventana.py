@@ -3,8 +3,9 @@
 Pantallas: (1) Cargar archivos, (2) Progreso, (3) Revision (gui/revision.py),
 (4) Carpeta de entrega (gui/entrega.py), (5) Buscar en el indice (gui/buscador.py),
 (6) Quitar repetidos (gui/repetidos.py), (7) Revisar escaneado (gui/escaneado.py),
-(8) Configuracion. Pensada para personal administrativo: textos en español,
-botones grandes y sin terminos tecnicos. El procesamiento corre en un hilo
+(8) Paquete para informe de cierre (gui/paquete.py), (9) Ordenar carpetas de convenio,
+(10) Comprimir y dividir para Quipux (gui/quipux.py), (11) Configuracion.
+Pensada para personal administrativo: textos en español, botones grandes y sin terminos tecnicos. El procesamiento corre en un hilo
 aparte (gui/trabajador.py) para que la ventana no se congele.
 """
 from __future__ import annotations
@@ -22,8 +23,11 @@ from PySide6.QtWidgets import (
 
 from config.cargador import VALORES_DEFECTO, _copiaProfunda, cargarConfig, guardarConfig
 from gui.buscador import PantallaBuscador
+from gui.carpetas_convenio import PantallaCarpetas
 from gui.entrega import PantallaEntrega
 from gui.escaneado import PantallaEscaneado
+from gui.paquete import PantallaPaquete
+from gui.quipux import PantallaQuipux
 from gui.repetidos import PantallaRepetidos
 from gui.revision import PantallaRevision
 from gui.trabajador import TrabajadorLote
@@ -75,7 +79,8 @@ class VentanaPrincipal(QMainWindow):
         self.menu.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         for t in ("1. Cargar archivos", "2. Progreso", "3. Revisión", "4. Carpeta de entrega",
                   "5. Buscar en el índice", "6. Quitar repetidos", "7. Revisar escaneado",
-                  "8. Configuración"):
+                  "8. Informe de cierre", "9. Ordenar carpetas de convenio",
+                  "10. Comprimir y dividir para Quipux", "11. Configuración"):
             self.menu.addItem(t)
         self.paginas = QStackedWidget()
         self.paginas.addWidget(self._pantallaCargar())
@@ -89,6 +94,12 @@ class VentanaPrincipal(QMainWindow):
         self.paginas.addWidget(_conDesplazamiento(self.repetidos))
         self.escaneado = PantallaEscaneado()
         self.paginas.addWidget(self.escaneado)
+        self.paquete = PantallaPaquete()
+        self.paginas.addWidget(self.paquete)
+        self.carpetas = PantallaCarpetas()
+        self.paginas.addWidget(self.carpetas)
+        self.quipux = PantallaQuipux()
+        self.paginas.addWidget(_conDesplazamiento(self.quipux))
         self.paginas.addWidget(self._pantallaConfig())
         self.menu.currentRowChanged.connect(self.paginas.setCurrentIndex)
         self.menu.setCurrentRow(0)
@@ -491,11 +502,28 @@ class VentanaPrincipal(QMainWindow):
                                     "Espere a que termine (o pulse Detener en la pantalla 7).")
             e.ignore()
             return
+        if self.paquete.ocupado():
+            QMessageBox.information(self, "Armando el paquete",
+                                    "Espere a que termine (o pulse Detener en la pantalla 8).")
+            e.ignore()
+            return
+        if self.carpetas.ocupado():
+            QMessageBox.information(self, "Revisando carpetas",
+                                    "Espere a que termine (o pulse Detener en la pantalla 9).")
+            e.ignore()
+            return
         if self.entrega.ocupado():
             QMessageBox.information(self, "Copiando archivos",
                                     "Espere a que termine de crearse la carpeta de entrega.")
             e.ignore()
             return
+        if self.quipux.ocupado():
+            r = QMessageBox.question(self, "Comprimiendo para Quipux",
+                                     "¿Detener la compresión y salir? Los originales no se tocan.")
+            if r != QMessageBox.Yes:
+                e.ignore()
+                return
+            self.quipux.detener_y_esperar()
         if self._procesando():
             r = QMessageBox.question(self, "Hay un proceso en curso",
                                      "¿Cancelar el procesamiento y salir?")
@@ -516,6 +544,7 @@ QLabel#zona { border: 2px dashed #8EA9DB; border-radius: 10px; background: #F2F6
 QLabel#aviso { color: #B71C1C; font-weight: bold; }
 QLabel#resumen { font-size: 12pt; font-weight: bold; color: #1F3864; }
 QPushButton { padding: 6px 14px; }
+QPushButton:disabled { color: #A6A6A6; }
 QPushButton#principal { background: #305496; color: white; font-weight: bold; border-radius: 5px; }
 QPushButton#principal:disabled { background: #9DB0D3; }
 QListWidget { font-size: 12pt; }

@@ -8,6 +8,7 @@ on:
     branches: [main]
     paths:
       - "invitaciones/**"
+      - "actualizador_programas/**"
       - ".github/workflows/armar-invitaciones.yml"
   workflow_dispatch:
 
@@ -42,10 +43,13 @@ jobs:
       - name: Pruebas
         shell: pwsh
         run: |
-          python -X faulthandler -m pytest invitaciones/pruebas -q -p no:cacheprovider
+          python -X faulthandler -m pytest invitaciones/pruebas actualizador_programas/pruebas -q -p no:cacheprovider
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Armar paquete
+        env:
+          # llave de SOLO LECTURA del repo de descargas: va dentro del programa (se actualiza solo)
+          DESCARGAS_LECTURA: ${{ secrets.DESCARGAS_LECTURA }}
         run: python invitaciones/empaquetar.py
 
       - name: Probar el paquete (diagnostico sin Python)
@@ -63,14 +67,25 @@ jobs:
           7z a -tzip -mx=5 ..\..\GeneradorInvitaciones.zip GeneradorInvitaciones | Out-Null
           Set-Location ..\..
           "{0:N0} MB" -f ((Get-Item GeneradorInvitaciones.zip).Length / 1MB)
+          Copy-Item invitaciones\dist_usb\GeneradorInvitaciones\version.txt version.txt
 
       - name: Publicar en Releases
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          DESCARGAS_TOKEN: ${{ secrets.DESCARGAS_TOKEN }}
+          DESCARGAS_REPO: David-Francisco-Orquera/descargas
         run: |
           $fecha = (Get-Date).ToUniversalTime().AddHours(-5).ToString("yyyy-MM-dd HH:mm")
           $commit = "${{ github.sha }}".Substring(0, 7)
           $notas = "Generador de invitaciones, armado automatico del $fecha (hora de Ecuador), cambio $commit.`n`nDescargue GeneradorInvitaciones.zip, descomprimalo y abra GeneradorInvitaciones.exe. Para actualizar, copie la carpeta nueva ENCIMA de la anterior: su plantilla esta en Documentos y no se pierde."
           gh release delete generador-invitaciones --yes --cleanup-tag 2>$null
           gh release create generador-invitaciones GeneradorInvitaciones.zip --title "Generador de invitaciones - $fecha" --notes $notas --latest=false
+          # repo PRIVADO de descargas: de ahí se actualiza solo al abrir (el título = versión, lo lee el programa)
+          if ($env:DESCARGAS_TOKEN) {
+            $v = Get-Content version.txt
+            $env:GH_TOKEN = $env:DESCARGAS_TOKEN
+            gh release delete generador-invitaciones --repo $env:DESCARGAS_REPO --yes --cleanup-tag 2>$null
+            gh release create generador-invitaciones GeneradorInvitaciones.zip --repo $env:DESCARGAS_REPO --title "$v" --notes $notas --latest=false
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else { Write-Output "Sin DESCARGAS_TOKEN: solo se publicó en este repo." }

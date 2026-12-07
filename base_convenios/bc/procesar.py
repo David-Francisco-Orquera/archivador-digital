@@ -5,7 +5,7 @@ from pathlib import Path
 
 from . import campos, lectura
 
-VERSION_LECTOR = 1  # subir si cambia la forma de leer (así se vuelven a leer los archivos guardados)
+VERSION_LECTOR = 2  # subir si cambia la forma de leer (así se vuelven a leer los archivos guardados)
 
 
 def _hay(r: campos.Resultado) -> bool:
@@ -37,6 +37,8 @@ def procesar(ruta: str | Path) -> dict:
                     break
                 if doc.total_hojas <= ini + fin - 2:
                     break
+        # beneficiarios: la tabla de frentistas está en las hojas del medio, así que se lee todo el convenio
+        campos.contar_beneficiarios(doc.todo(), r, ocr=bool(doc.ocr_hojas))
         if doc.ocr_hojas:
             r.notas.append(f"leído de escaneado (OCR, hojas {', '.join(map(str, sorted(doc.ocr_hojas)))}): "
                            "revise la ortografía de los nombres")

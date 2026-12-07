@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import sys
 import traceback
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "actualizador_programas"))  # autoactualizar, caducidad
 
 
 def diagnostico() -> int:
@@ -76,6 +79,12 @@ def diagnostico() -> int:
 def main() -> int:
     if "--diagnostico" in sys.argv:
         return diagnostico()
+    # versión nueva al abrir (si hay) y caducidad sin aviso previo (David 2026-12-03)
+    import autoactualizar
+    from conv import ULTIMO_DIA
+    from caducidad import Caducidad, detener_si_vencio
+    autoactualizar.al_abrir()
+    detener_si_vencio(Caducidad("Generador de convenios", ULTIMO_DIA))
     from conv.rutas import configurar_log, configurar_tesseract
     log = configurar_log()
     try:
