@@ -1064,9 +1064,20 @@ class Ubicador:
             # tiene que SER ese documento (un acta, no unos comprobantes que traen su número)
             if ed.verificar(b, [textos[i] for i in u.paginas[:2]])[0] is False:
                 continue
+            nota_u = u.explicacion
+            # un pedazo de otro documento (el proceso mencionado en la hoja 2 de un informe):
+            # va el documento completo y se dice dónde se menciona
+            comp = ed.documentoCompleto(textos, u.paginas) if paginas else None
+            if comp:
+                paginas = comp[0] if len(comp[0]) < total else None
+                nota_u = (f"no tiene documento propio: se menciona en la hoja {u.paginas[0] + 1} de "
+                          f"«{comp[1] or 'otro documento'}» (va ese documento completo)")
+                d.revisar.append(f"se menciona dentro de «{comp[1] or 'otro documento'}», no es un "
+                                 "documento propio")
             fecha_doc = next((m.get("fecha") for pags, m in docs if pags and pags[0] == u.paginas[0]), "")
             d.ubicaciones.append({"archivo": p.name, "ruta": p, "paginas": paginas, "total": total,
-                                  "seguro": u.seguro, "nota": u.explicacion, "fecha_doc": fecha_doc or ""})
+                                  "seguro": u.seguro and not comp, "nota": nota_u,
+                                  "fecha_doc": fecha_doc or ""})
         if not d.fechas:   # el informe no da la fecha: la del documento hallado
             for x in d.ubicaciones:
                 try:

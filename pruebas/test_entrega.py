@@ -531,3 +531,31 @@ def test_no_entrega_hojas_que_no_son_el_documento(tmp_path):
                  grande + " (págs. 4-5 ok)", ""]])
     r = crearEntrega(idx, [origen], tmp_path / "E3")
     assert r["resultados"][0].estado != NO_COINCIDE
+
+
+def test_pedazo_de_otro_documento_va_completo_y_dice_por_que(tmp_path):
+    """Caso real de David (2026-12-07): «Proceso MCO-GADAMB-2021-002» salía como la hoja 2 de un
+    informe que solo lo menciona. Va el informe completo, con su nombre y el porqué."""
+    import pymupdf as fitz
+    from salida.entrega import EXTRAIDO_REVISAR
+    informe1 = ["GAD PARROQUIAL RURAL AMBUQUI", "INFORME TÉCNICO DE SEGUNDO DESEMBOLSO",
+                "Convenio Nro. 33-PSM-2020", "1.- ANTECEDENTES", "Mediante convenio se acordó la transferencia de "
+                "recursos del presupuesto participativo para obras viales en la parroquia."]
+    informe2 = ["Mejoramiento vial comunidades | $20,000.00", "altas",
+                "Con Oficio Nro. 062-2021 GAD AMBUQUI, presenta la Adjudicación de tres procesos de",
+                "contratación de obra:", "MCO-GADAMB-2021-002 Construcción de varias obras de infraestructura vial",
+                "3.- RECOMENDACION: se proceda a realizar la transferencia del segundo desembolso."]
+    hojas = [_oficio("1-OTRO-2021", "2 de abril de 2021"), informe1, informe2,
+             _oficio("2-OTRO-2021", "3 de abril de 2021")]
+    grande = "EXPEDIENTE.pdf"
+    origen = tmp_path / "o"
+    _expediente(origen / grande, hojas)
+    idx = tmp_path / "i.docx"
+    _docx(idx, [["10", "Proceso MCO-GADAMB-2021-002", "11/03/2021", grande + " (págs. 3)", ""]])
+    r = crearEntrega(idx, [origen], tmp_path / "E")
+    x = r["resultados"][0]
+    assert x.estado == EXTRAIDO_REVISAR, (x.estado, x.observacion)
+    assert "se menciona en la hoja 3" in x.observacion and "completo" in x.observacion
+    with fitz.open(x.destino) as d:
+        assert d.page_count == 2 and "SEGUNDO DESEMBOLSO" in d[0].get_text()
+    assert "cita Proceso MCO-GADAMB-2021-002" in x.destino.name, x.destino.name and "Informe" in x.destino.name

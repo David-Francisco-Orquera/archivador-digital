@@ -465,6 +465,46 @@ def verificar(b: Busqueda, textos: list[str]) -> tuple[bool | None, str]:
     return tipo_ok, que
 
 
+LINEAS_INICIO = 10      # un documento empieza con su tipo (OFICIO, INFORME, ACTA...) arriba
+MAX_HOJAS_DOCUMENTO = 40
+
+
+def pareceInicio(texto: str) -> bool:
+    """True si la hoja es la PRIMERA de un documento: en sus primeras líneas hay una que empieza
+    con un tipo (Oficio Nro., INFORME..., ACTA...). Una hoja que arranca a media tabla o a media
+    frase es la continuación de otro documento."""
+    lineas = [x.strip() for x in (texto or "").splitlines() if x.strip()][:LINEAS_INICIO]
+    for linea in lineas:
+        n = textoNorm(linea)
+        if any(n.startswith("_" + t) for t in TIPOS) or n.startswith(tuple("_" + t for t in _PLURALES)):
+            return True
+    return False
+
+
+def documentoCompleto(textos: list[str], paginas: list[int]) -> tuple[list[int], str] | None:
+    """Si las hojas halladas son un PEDAZO de otro documento (la primera no es inicio), devuelve
+    (todas las hojas de ese documento, qué documento es). None si ya empiezan bien o no se sabe.
+    Pedido de David (2026-12-07): el índice citaba «Proceso MCO-GADAMB-2021-002» y se sacaba
+    solo la hoja 2 de un informe que lo menciona."""
+    if not paginas or not textos:
+        return None
+    p0 = paginas[0]
+    if len((textos[p0] or "").strip()) < MIN_TEXTO_VERIFICAR or pareceInicio(textos[p0]):
+        return None
+    inicio = None
+    for i in range(p0 - 1, max(-1, p0 - MAX_HOJAS_DOCUMENTO), -1):
+        if pareceInicio(textos[i]):
+            inicio = i
+            break
+    if inicio is None:
+        return None
+    fin = paginas[-1]
+    while fin + 1 < len(textos) and fin + 1 - inicio < MAX_HOJAS_DOCUMENTO and \
+            not pareceInicio(textos[fin + 1]) and len((textos[fin + 1] or "").strip()) >= 30:
+        fin += 1
+    return list(range(inicio, fin + 1)), queEs(textos[inicio])
+
+
 def nombreDocumento(meta: dict, tipos_validos, texto: str = "") -> str:
     """'Oficio Nro. 105-2021' / titulo leido de la hoja / 'Documento'."""
     tipo = meta.get("tipo") or ""
