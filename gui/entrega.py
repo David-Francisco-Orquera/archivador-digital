@@ -181,9 +181,18 @@ class PantallaEntrega(QWidget):
         self.tabla.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.tabla.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.tabla.verticalHeader().setVisible(False)
+        self.tabla.setToolTip("Doble clic en una fila: se abre la revisión con vista previa.")
+        self.tabla.cellDoubleClicked.connect(lambda f, _c: self._vistaPrevia(f))
+        self._filas: list = []
         v.addWidget(self.tabla, 1)
 
         fila5 = QHBoxLayout()
+        self.b_vista = _boton("Revisar con vista previa", principal=True)
+        self.b_vista.setToolTip("Ventana grande: lista del índice + las hojas de cada archivo "
+                                "entregado, con «Mostrar en carpeta» y «Copiar observación».")
+        self.b_vista.setEnabled(False)
+        self.b_vista.clicked.connect(lambda: self._vistaPrevia(self.tabla.currentRow()))
+        fila5.addWidget(self.b_vista)
         fila5.addStretch()
         self.b_carpeta = _boton("Abrir carpeta de entrega")
         self.b_informe = _boton("Abrir informe")
@@ -403,6 +412,7 @@ class PantallaEntrega(QWidget):
         nuevos = {id(x) for x in (prog or {}).get("hallados_ahora", [])}
         filas = sorted(r["resultados"], key=lambda x: (ESTADOS_ORDEN[x.estado],
                                                         x.destino.name if x.destino else ""))
+        self._filas = filas
         for x in filas:
             i = self.tabla.rowCount()
             self.tabla.insertRow(i)
@@ -422,6 +432,19 @@ class PantallaEntrega(QWidget):
                 self.tabla.setItem(i, c, it)
         self.b_carpeta.setEnabled(True)
         self.b_informe.setEnabled(True)
+        self.b_vista.setEnabled(bool(filas))
+
+    def _vistaPrevia(self, fila: int = 0):
+        """Revisión rápida con vista previa (pedido de David, 2026-12-07)."""
+        if not self._filas:
+            return
+        from gui.vista_entrega import VistaEntrega
+        dlg = VistaEntrega(self._filas, COLOR, Path(self.ultimo["carpeta"]) if self.ultimo else None,
+                           self)
+        if 0 <= fila < len(self._filas):
+            dlg.lista.setCurrentCell(fila, 1)
+        dlg.showMaximized()
+        dlg.exec()
 
     def _carpetaEntrega(self) -> Path | None:
         padre, nombre = self.e_destino.text().strip(), self.e_nombre.text().strip()
@@ -455,6 +478,8 @@ class PantallaEntrega(QWidget):
                          "archivos en las carpetas de la lista, y pulse «Actualizar carpeta de "
                          "entrega»: se busca de nuevo y le digo cuáles aparecieron.")
         self.tabla.setRowCount(0)
+        self._filas = []
+        self.b_vista.setEnabled(False)
         for f in antes["faltan"]:
             i = self.tabla.rowCount()
             self.tabla.insertRow(i)

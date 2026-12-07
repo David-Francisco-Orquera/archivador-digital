@@ -531,3 +531,51 @@ def test_no_entrega_hojas_que_no_son_el_documento(tmp_path):
                  grande + " (págs. 4-5 ok)", ""]])
     r = crearEntrega(idx, [origen], tmp_path / "E3")
     assert r["resultados"][0].estado != NO_COINCIDE
+
+
+def test_pedazo_de_otro_documento_va_completo_y_dice_por_que(tmp_path):
+    """Caso real de David (2026-12-07): «Proceso MCO-GADAMB-2021-002» salía como la hoja 2 de un
+    informe que solo lo menciona. Va el informe completo, con su nombre y el porqué."""
+    import pymupdf as fitz
+    from salida.entrega import EXTRAIDO_REVISAR
+    informe1 = ["GAD PARROQUIAL RURAL AMBUQUI", "INFORME TÉCNICO DE SEGUNDO DESEMBOLSO",
+                "Convenio Nro. 33-PSM-2020", "1.- ANTECEDENTES", "Mediante convenio se acordó la transferencia de "
+                "recursos del presupuesto participativo para obras viales en la parroquia."]
+    informe2 = ["Mejoramiento vial comunidades | $20,000.00", "altas",
+                "Con Oficio Nro. 062-2021 GAD AMBUQUI, presenta la Adjudicación de tres procesos de",
+                "contratación de obra:", "MCO-GADAMB-2021-002 Construcción de varias obras de infraestructura vial",
+                "3.- RECOMENDACION: se proceda a realizar la transferencia del segundo desembolso."]
+    hojas = [_oficio("1-OTRO-2021", "2 de abril de 2021"), informe1, informe2,
+             _oficio("2-OTRO-2021", "3 de abril de 2021")]
+    grande = "EXPEDIENTE.pdf"
+    origen = tmp_path / "o"
+    _expediente(origen / grande, hojas)
+    idx = tmp_path / "i.docx"
+    _docx(idx, [["10", "Proceso MCO-GADAMB-2021-002", "11/03/2021", grande + " (págs. 3)", ""]])
+    r = crearEntrega(idx, [origen], tmp_path / "E")
+    x = r["resultados"][0]
+    assert x.estado == EXTRAIDO_REVISAR, (x.estado, x.observacion)
+    assert "se menciona en la hoja 3" in x.observacion and "completo" in x.observacion
+    with fitz.open(x.destino) as d:
+        assert d.page_count == 2 and "SEGUNDO DESEMBOLSO" in d[0].get_text()
+    assert "cita Proceso MCO-GADAMB-2021-002" in x.destino.name, x.destino.name and "Informe" in x.destino.name
+
+
+def test_memorando_que_cita_el_contrato_no_es_el_contrato():
+    """Caso David 2026-12-07: el índice dice «Contrato 003-MCO-GADAM-2021» y salía un memorando
+    que cita ese contrato arriba. Su propio título dice Memorando: no es el contrato."""
+    from salida import extraer_documento as ed
+    memo = ("GOBIERNO\nAUTONOMO\nDESCENTRALIZADO\nMemorando Nro. IMI-OC-2021-01135-M\n"
+            "Ibarra, 10 de junio de 2021\nSe informa que el contratista incumple la Cláusula "
+            "Undécima del contrato N* 003-MCO-GADAM-2021, ya que en sus literales " + "x " * 60)
+    b = ed.preparar("Contrato Nro. 003-MCO-GADAM-2021", None)
+    ok, que = ed.verificar(b, [memo])
+    assert ok is False and "Memorando" in que
+    contrato = ("GOBIERNO AUTONOMO\nCONTRATO Nro. 003-MCO-GADAM-2021\nCOMPARECIENTES\n"
+                "Comparecen a la celebración del presente contrato " + "x " * 60)
+    assert ed.verificar(b, [contrato])[0] is True
+    # un informe del administrador del contrato SÍ es lo que pide un índice que dice «Informe»
+    inf = ("INFORME No 1 ADMINISTRADOR CONTRATO Nº 003-MCO-GADAM-2021\n" + "x " * 60)
+    assert ed.verificar(ed.preparar("Informe Nro. 1 administrador contrato 003-MCO-GADAM-2021",
+                                    None), [inf])[0] is True
+    assert ed.verificar(b, [inf])[0] is False   # índice dice Contrato: el informe no lo es

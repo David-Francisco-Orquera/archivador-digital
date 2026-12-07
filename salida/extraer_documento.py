@@ -434,6 +434,37 @@ def queEs(texto: str) -> str:
     return ""
 
 
+# tipos que, si encabezan la hoja, dicen sin duda qué documento es
+TIPOS_PROPIOS = ("oficio", "memorando", "acta", "contrato", "convenio", "informe", "resolucion",
+                 "factura", "comprobante", "certificacion", "certificado", "poliza", "adenda",
+                 "liquidacion", "planilla")
+_COMPATIBLES = ({"certificacion", "certificado"}, {"poliza", "garantia"}, {"contrato", "adenda"},
+                {"comprobante", "factura", "reporte"}, {"planilla", "liquidacion"})
+
+
+def tipoPropio(texto: str) -> tuple[str, str]:
+    """(tipo, línea) del documento según su PROPIO título: 'Memorando Nro. IMI-OC-…' arriba ->
+    ('memorando', esa línea). ('', '') si no hay un título claro en las primeras líneas.
+    Solo cuenta una línea que empieza con el tipo y sigue con Nro./No./número, o que va toda
+    en mayúsculas (título), para no confundir con frases del cuerpo."""
+    lineas = [x.strip() for x in (texto or "").splitlines() if x.strip()][:LINEAS_INICIO]
+    for linea in lineas:
+        n = textoNorm(linea).strip("_")
+        primera = n.split("_")[0]
+        if primera not in TIPOS_PROPIOS:
+            continue
+        letras = [c for c in linea if c.isalpha()]
+        mayus = bool(letras) and sum(c.isupper() for c in letras) / len(letras) >= 0.7
+        resto = n[len(primera):].lstrip("_")
+        if mayus or re.match(r"(?:nr0|n0|n|num|numer0)_|\d", resto.replace("o", "0")):
+            return primera, linea
+    return "", ""
+
+
+def _tipoCompatible(a: str, b: str) -> bool:
+    return a == b or any(a in g and b in g for g in _COMPATIBLES)
+
+
 def verificar(b: Busqueda, textos: list[str]) -> tuple[bool | None, str]:
     """¿Las hojas elegidas (sus 2 primeras) son el documento que cita el índice?
     True = sí (su número, o su tipo en el encabezado); False = NO (es otra cosa);
@@ -450,6 +481,12 @@ def verificar(b: Busqueda, textos: list[str]) -> tuple[bool | None, str]:
                any(("_" + w) in cabeza for w in _SINONIMOS.get(b.tipo, (b.tipo,))))
     cod = claveCodigo(" ".join(primeras))
     fuertes = [k for k in b.codigos if not esDebil(k)]
+    # Caso David (2026-12-07): el índice dice «Contrato 003-MCO-GADAM-2021» y la hoja es un
+    # MEMORANDO que cita ese contrato arriba. Si la hoja tiene su propio título de otro tipo,
+    # no es el documento (aunque lleve el número: «INFORME … CONTRATO Nº 003» no es el contrato).
+    propio = tipoPropio(primeras[0])[0] if primeras else ""
+    if b.tipo and propio and not _tipoCompatible(propio, b.tipo):
+        return False, que
     enc = claveCodigo(" ".join(encabezado(t) for t in primeras))
     if any(_buscar(k, enc) for k in fuertes):
         return True, que          # IMI-OC-2021-00254-M en el encabezado: es ese documento
@@ -463,6 +500,46 @@ def verificar(b: Busqueda, textos: list[str]) -> tuple[bool | None, str]:
     if tipo_ok is None:
         return None, que
     return tipo_ok, que
+
+
+LINEAS_INICIO = 10      # un documento empieza con su tipo (OFICIO, INFORME, ACTA...) arriba
+MAX_HOJAS_DOCUMENTO = 40
+
+
+def pareceInicio(texto: str) -> bool:
+    """True si la hoja es la PRIMERA de un documento: en sus primeras líneas hay una que empieza
+    con un tipo (Oficio Nro., INFORME..., ACTA...). Una hoja que arranca a media tabla o a media
+    frase es la continuación de otro documento."""
+    lineas = [x.strip() for x in (texto or "").splitlines() if x.strip()][:LINEAS_INICIO]
+    for linea in lineas:
+        n = textoNorm(linea)
+        if any(n.startswith("_" + t) for t in TIPOS) or n.startswith(tuple("_" + t for t in _PLURALES)):
+            return True
+    return False
+
+
+def documentoCompleto(textos: list[str], paginas: list[int]) -> tuple[list[int], str] | None:
+    """Si las hojas halladas son un PEDAZO de otro documento (la primera no es inicio), devuelve
+    (todas las hojas de ese documento, qué documento es). None si ya empiezan bien o no se sabe.
+    Pedido de David (2026-12-07): el índice citaba «Proceso MCO-GADAMB-2021-002» y se sacaba
+    solo la hoja 2 de un informe que lo menciona."""
+    if not paginas or not textos:
+        return None
+    p0 = paginas[0]
+    if len((textos[p0] or "").strip()) < MIN_TEXTO_VERIFICAR or pareceInicio(textos[p0]):
+        return None
+    inicio = None
+    for i in range(p0 - 1, max(-1, p0 - MAX_HOJAS_DOCUMENTO), -1):
+        if pareceInicio(textos[i]):
+            inicio = i
+            break
+    if inicio is None:
+        return None
+    fin = paginas[-1]
+    while fin + 1 < len(textos) and fin + 1 - inicio < MAX_HOJAS_DOCUMENTO and \
+            not pareceInicio(textos[fin + 1]) and len((textos[fin + 1] or "").strip()) >= 30:
+        fin += 1
+    return list(range(inicio, fin + 1)), queEs(textos[inicio])
 
 
 def nombreDocumento(meta: dict, tipos_validos, texto: str = "") -> str:

@@ -816,7 +816,7 @@ def _decidirPdf(ent: EntradaIndice, ped: Pedido, origen: Path, buscador: "Buscad
 
 
 def _verificarPiezas(ent: EntradaIndice, piezas: list, faltan: list, buscador: "Buscador",
-                     lector: LectorGrandes, convenio: str) -> list:
+                     lector: LectorGrandes, convenio: str, nombres: dict | None = None) -> list:
     """Revisa que cada PDF (u hojas) que se va a entregar sea de verdad el documento de la fila:
     su número, o su tipo en el encabezado («Acta…» tiene que decir ACTA). Si no lo es, busca el
     documento correcto por su contenido en todas las carpetas; si no aparece, NO lo entrega y lo
@@ -836,6 +836,22 @@ def _verificarPiezas(ent: EntradaIndice, piezas: list, faltan: list, buscador: "
         leido = lector.hojas(origen, hojas)
         ok, que = ed.verificar(b, leido[0]) if leido else (None, "")
         if ok is not False:
+            # un PEDAZO de otro documento (la hoja 2 de un informe que solo menciona el proceso):
+            # se entrega ese documento completo y se dice por qué está ahí
+            if paginas and leido and len((leido[0][0] or "").strip()) >= ed.MIN_TEXTO_VERIFICAR \
+                    and not ed.pareceInicio(leido[0][0]):
+                todo = lector.documentos(origen)
+                comp = ed.documentoCompleto(todo[0], paginas) if isinstance(todo, tuple) else None
+                if comp:
+                    hojas2, que2 = comp
+                    cual = f"«{que2}»" if que2 else "otro documento"
+                    obs = (f"«{ent.documento}» no tiene un documento propio aquí: se menciona en la hoja "
+                           f"{paginas[0] + 1} de {cual}. Se entregó ese documento completo (hojas "
+                           f"{ed.rangoTexto(hojas2)} de «{origen.name}») para que se vea dónde y por qué "
+                           f"se cita. {obs}").strip()
+                    if nombres is not None and que2:
+                        nombres[(origen, tuple(hojas2))] = f"{que2} - cita {ent.documento}"
+                    paginas, estado = hojas2, EXTRAIDO_REVISAR
             buenas.append((ped, origen, estado, obs, paginas))
             continue
         donde = (f"las hojas {ed.rangoTexto(paginas)} de «{origen.name}»" if paginas
@@ -1132,7 +1148,8 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
             piezas.append((ped, origen, estado, obs, paginas))
 
         # lo que se va a entregar tiene que SER el documento del índice (pedido de David 2026-12-07)
-        piezas = _verificarPiezas(ent, piezas, faltan, buscador, lector, convenio)
+        nombres_reales: dict = {}
+        piezas = _verificarPiezas(ent, piezas, faltan, buscador, lector, convenio, nombres_reales)
 
         # filas que nombran varios documentos: cada uno por separado con su nombre
         finales: list[tuple] = []   # (pedido, origen, estado, obs, paginas, nombre_doc, fecha)
@@ -1160,7 +1177,8 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                 nombre = nombreLegible(pre, Path(nombreSeguro(nom_doc) + ".pdf"), f_doc)
             elif paginas is not None:
                 # con el nombre del documento tal como esta en el indice
-                base = Path(nombreSeguro(ent.documento or origen.stem) + ".pdf")
+                base = Path(nombreSeguro(nombres_reales.get((origen, tuple(paginas)))
+                                         or ent.documento or origen.stem) + ".pdf")
                 nombre = nombreLegible(pre, base, ent.fecha or _fechaDelArchivo(ent, origen))
             else:
                 nombre = nombreLegible(pre, Path(_nombreSerio(ent, origen, len(finales), lector)
