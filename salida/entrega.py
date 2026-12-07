@@ -708,6 +708,21 @@ _RE_PROCESO = re.compile(r"^\s*procesos?\b(?!\s+de\s+pago)", re.IGNORECASE)
 _CARPETAS_SALIDA = re.compile(r"^(ENTREGA_|_REPETIDOS|_REEMPLAZADOS_|\.~)", re.IGNORECASE)
 
 
+def _noHallado(ent: EntradaIndice, convenio: str) -> str:
+    """Explica qué se buscó, para que el usuario sepa qué buscar él."""
+    from salida import extraer_documento as ed
+    b = ed.preparar(ent.documento, ent.fecha, excluir=[convenio])
+    que = [b.mostrar(k) for k in b.codigos + b.numeros]
+    if not que:
+        return ("El índice no nombra un archivo ni da un número para buscarlo (p. ej. una "
+                "consulta en un portal): no hay nada que copiar.")
+    tipo = b.tipo.capitalize() if b.tipo else "documento"
+    return (f"El índice no nombra un archivo. Se buscó dentro de TODOS los PDF de las carpetas "
+            f"un {tipo} con {' / '.join(que)} en su encabezado y no apareció: puede que no esté "
+            "escaneado o que el número se lea mal. Si lo tiene, póngalo en la carpeta de entrega "
+            "y pulse «Actualizar carpeta»: se ubica y se renombra solo.")
+
+
 def _porContenido(ent: EntradaIndice, buscador: "Buscador", lector: LectorGrandes, convenio: str,
                   ya_usados: set[Path], excluir: Path | None = None, min_hojas: int = 0):
     """Busca el documento de la fila por lo que DICE (número en el encabezado, fecha, tipo)
@@ -729,7 +744,7 @@ def _porContenido(ent: EntradaIndice, buscador: "Buscador", lector: LectorGrande
                 1 if ent.fecha and _fechaDelNombre(p.name) == ent.fecha else 2,
                 p in ya_usados, buscador.orden[p])
 
-    patrones = [re.compile(rf"_(?:nr0|n0|n)_*0*{n}_") for n in b.numeros]
+    patrones = [re.compile(ed.patronNumero(n, b.tipo)) for n in b.numeros]
     vistos: set[str] = set()
     for p in sorted(pdfs, key=prioridad):
         try:
@@ -1303,9 +1318,16 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                         o += " Otros con nombre parecido: " + ", ".join(x.name for x in por_doc[1:4]) + "."
                     copias.append((ped, por_doc[0], "Copiado - revisar", o))
                     continue
+                # sin archivo pero con número (Oficio Nro. 130…): se busca DENTRO de los PDF
+                h2 = _porContenido(ent, buscador, lector, convenio, usados_origen)
+                if h2:
+                    p_h, hojas_h, seguro_h, obs_h = h2
+                    por_contenido.append((ped, p_h, (EXTRAIDO if seguro_h else EXTRAIDO_REVISAR)
+                                          if hojas_h else "Copiado - revisar",
+                                          "El índice no nombra un archivo. " + obs_h, hojas_h))
+                    continue
                 faltan.append(Resultado(ent, ped, "No encontrado",
-                                        observacion="El índice no nombra un archivo (p. ej. una "
-                                                    "consulta en un portal): no hay nada que copiar."))
+                                        observacion=_noHallado(ent, convenio)))
                 continue
             cands, tipo = buscador.candidatos(ped)
             obs = []

@@ -767,3 +767,26 @@ def test_puesto_a_mano_se_renombra_y_fechas_con_formato(tmp_path, monkeypatch):
     assert tieneFormato(of.destino.name) and "a mano" in of.observacion
     assert not (E / "escaneo 0001.pdf").exists()
     assert all(tieneFormato(p.name) for p in E.iterdir() if p.name[0].isdigit() and not p.name.startswith("00"))
+
+
+def test_fila_sin_archivo_con_numero_se_busca_dentro_de_los_pdf(tmp_path):
+    """Caso David 2026-12-07 (33-PSM-2020 fila 51): «Oficio Nro. 130 GAD AMBUQUÍ 2023 (certificó
+    que mantiene USD 53.837,37 …)» sin archivo en el índice salía «No encontrado» sin buscar."""
+    from salida.entrega import crearEntrega
+    otros = [_oficio(f"{i}-OTRO-2023", f"{i + 2} de mayo de 2023") for i in range(3)]
+    gad = ["GOBIERNO AUTÓNOMO DESCENTRALIZADO PARROQUIAL RURAL DE AMBUQUÍ",
+           "Oficio N° 0130-GADPRA-2023", "Ambuquí, 15 de mayo de 2023", "Señor Alcalde",
+           "Presente.-", "Certifico que en la partida 7501050 se mantiene un saldo de",
+           "USD 53.837,37 para la obra del convenio.", "Atentamente,", "Presidente del GAD"]
+    _expediente(tmp_path / "o" / "EXPEDIENTE GAD.pdf", otros + [gad] + otros)
+    idx = tmp_path / "i.docx"
+    _docx(idx, [["51", "Oficio Nro. 130 GAD AMBUQUÍ 2023 (certificó que mantiene USD 53.837,37 "
+                 "en la partida 7501050)", "", "Expediente del GAD parroquial", ""],
+                ["52", "Oficio Nro. 999 GAD AMBUQUÍ 2023", "", "Expediente del GAD parroquial", ""]])
+    r = crearEntrega(idx, [tmp_path / "o"], tmp_path / "E")["resultados"]
+    x = next(y for y in r if y.entrada.numero == "51")
+    assert x.destino and x.destino.exists(), x.observacion
+    assert fitz.open(x.destino).page_count == 1
+    assert "53.837,37" in fitz.open(x.destino)[0].get_text()
+    y = next(y for y in r if y.entrada.numero == "52")
+    assert y.estado == "No encontrado" and "Nro. 999" in y.observacion
