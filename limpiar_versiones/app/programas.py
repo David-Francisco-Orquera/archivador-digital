@@ -25,6 +25,10 @@ PROGRAMAS: list[dict] = [
      "etiqueta": "envio-whatsapp", "zip": r"^envio_?whatsapp.*\.zip$"},
     {"id": "limpiar-versiones", "nombre": "Limpiar versiones viejas", "exe": "LimpiarVersiones.exe",
      "etiqueta": "limpiar-versiones", "zip": r"^limpiar_?versiones.*\.zip$"},
+    {"id": "matriz-ordenanzas", "nombre": "Matriz de ordenanzas", "exe": "MatrizOrdenanzas.exe",
+     "etiqueta": "matriz-ordenanzas", "zip": r"^matriz_?ordenanzas.*\.zip$"},
+    {"id": "explorador-sitios", "nombre": "Explorador de sitios", "exe": "ExploradorSitios.exe",
+     "etiqueta": "explorador-sitios", "zip": r"^explorador_?sitios.*\.zip$"},
     # Programas sueltos de antes, que ya están DENTRO del Archivador (pantallas 5 y 6)
     {"id": "buscador-indice", "nombre": "Buscador de índice (suelto)", "marcas": ["Abrir Buscador.bat"],
      "zip": r"^buscador_?indice.*\.zip$",
