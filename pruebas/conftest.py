@@ -7,6 +7,12 @@ import pytest
 def _datos_temporales(tmp_path, monkeypatch):
     from gui import herramientas_comun
     monkeypatch.setattr(herramientas_comun, "carpeta_base", lambda: tmp_path / "_base")
+    from ocr import memoria_ocr
+    datos = tmp_path / "_base" / "datos"
+    monkeypatch.setattr(memoria_ocr, "carpetaDatos",
+                        lambda: (datos.mkdir(parents=True, exist_ok=True), datos)[1])
+    # los PDF de ejemplo del repositorio no se modifican (test_memoria_ocr lo activa aparte)
+    monkeypatch.setenv("ARCHIVADOR_PRUEBAS_SIN_OCR_EN_ORIGINAL", "1")
 
 
 

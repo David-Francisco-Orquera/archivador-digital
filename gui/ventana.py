@@ -1,10 +1,11 @@
 """Ventana principal del Archivador (Fase 5).
 
-Pantallas: (1) Cargar archivos, (2) Progreso, (3) Revision (gui/revision.py),
-(4) Carpeta de entrega (gui/entrega.py), (5) Buscar en el indice (gui/buscador.py),
-(6) Quitar repetidos (gui/repetidos.py), (7) Revisar escaneado (gui/escaneado.py),
-(8) Paquete para informe de cierre (gui/paquete.py), (9) Ordenar carpetas de convenio,
-(10) Comprimir y dividir para Quipux (gui/quipux.py), (11) Configuracion.
+Pantallas en el orden del cierre (ver MENU): Inicio (gui/inicio.py: convenio + que falta);
+PREPARAR: Ordenar carpeta (gui/carpetas_convenio.py), Quitar repetidos (gui/repetidos.py),
+Separar y nombrar escaneados (Cargar, Progreso, Revision: gui/revision.py); ANALIZAR: Informe
+de cierre (gui/paquete.py); ENTREGAR: Indice y carpeta de entrega (gui/entrega.py), Revisar
+escaneado (gui/escaneado.py), Quipux (gui/quipux.py); HERRAMIENTAS: Buscar en el indice
+(gui/buscador.py), Configuracion. Se navega con irA("clave").
 Pensada para personal administrativo: textos en español, botones grandes y sin terminos tecnicos. El procesamiento corre en un hilo
 aparte (gui/trabajador.py) para que la ventana no se congele.
 """
@@ -12,11 +13,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, QUrl
+from PySide6.QtCore import QSize, Qt, QThread, QUrl
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
-    QHeaderView, QLabel, QLineEdit, QListWidget, QMainWindow, QMessageBox, QPlainTextEdit,
+    QAbstractItemView, QCheckBox, QFileDialog, QFormLayout, QFrame, QGroupBox, QHBoxLayout,
+    QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
     QProgressBar, QPushButton, QScrollArea, QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
 )
@@ -26,6 +27,7 @@ from gui.buscador import PantallaBuscador
 from gui.carpetas_convenio import PantallaCarpetas
 from gui.entrega import PantallaEntrega
 from gui.escaneado import PantallaEscaneado
+from gui.inicio import PantallaInicio
 from gui.paquete import PantallaPaquete
 from gui.quipux import PantallaQuipux
 from gui.repetidos import PantallaRepetidos
@@ -39,6 +41,33 @@ COLOR_ESTADO = {
     "requiere revisión": "#EF6C00", "error": "#C62828", "cancelado": "#6D4C41",
     "OK": "#2E7D32",
 }
+
+
+# Menú en el orden en que se trabaja un cierre (pedido de David 2026-12-07):
+# (texto, clave de la pantalla o None = título de etapa, ayuda al pasar el mouse)
+MENU = (
+    ("🏠  Inicio (convenio)", "inicio",
+     "Elija el convenio una vez: el resto de pantallas se llenan solas y aquí ve qué falta."),
+    ("1. PREPARAR LA CARPETA", None, ""),
+    ("Ordenar carpeta del convenio", "carpetas",
+     "Inventario de la carpeta: qué hay, qué falta, repetidos, y a qué subcarpeta va cada archivo."),
+    ("Quitar repetidos", "repetidos", "Archivos iguales a cuarentena (se pueden devolver)."),
+    ("Separar y nombrar PDF", "cargar",
+     "Corta un PDF escaneado grande en documentos y les pone tipo, número y fecha."),
+    ("      ↳ Progreso", "progreso", "Avance de la separación en curso."),
+    ("      ↳ Revisar nombres", "revision", "Corrija tipo, número, fecha y páginas de lo separado."),
+    ("2. ANALIZAR E INFORME", None, ""),
+    ("Informe de cierre", "paquete",
+     "Paquete para Claude, Excel REGISTRO MAESTRO y luego el informe Word."),
+    ("3. ENTREGAR", None, ""),
+    ("Índice y carpeta entrega", "entrega",
+     "Índice desde el informe final y carpeta ENTREGA con los documentos numerados."),
+    ("Revisar escaneado", "escaneado", "Compara lo impreso y escaneado con la carpeta de entrega."),
+    ("Partes para Quipux", "quipux", "Partes de menos de 10 MB para subir a Quipux."),
+    ("HERRAMIENTAS", None, ""),
+    ("Buscar en el índice", "buscador", "Ubica en las carpetas cada documento de un índice."),
+    ("Configuración", "config", "Opciones del OCR y del programa."),
+)
 
 
 def _abrir(ruta: Path) -> None:
@@ -75,41 +104,137 @@ class VentanaPrincipal(QMainWindow):
         self.ultimo_lote: Path | None = None
 
         self.menu = QListWidget()
-        self.menu.setFixedWidth(235)
+        self.menu.setObjectName("menu")
+        self.menu.setFixedWidth(250)
         self.menu.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        for t in ("1. Cargar archivos", "2. Progreso", "3. Revisión", "4. Carpeta de entrega",
-                  "5. Buscar en el índice", "6. Quitar repetidos", "7. Revisar escaneado",
-                  "8. Informe de cierre", "9. Ordenar carpetas de convenio",
-                  "10. Comprimir y dividir para Quipux", "11. Configuración"):
-            self.menu.addItem(t)
         self.paginas = QStackedWidget()
-        self.paginas.addWidget(self._pantallaCargar())
-        self.paginas.addWidget(self._pantallaProgreso())
-        self.paginas.addWidget(self._pantallaResultados())
+        self.inicio = PantallaInicio()
         self.entrega = PantallaEntrega()
-        self.paginas.addWidget(self.entrega)
         self.buscador = PantallaBuscador()
-        self.paginas.addWidget(_conDesplazamiento(self.buscador))
         self.repetidos = PantallaRepetidos()
-        self.paginas.addWidget(_conDesplazamiento(self.repetidos))
         self.escaneado = PantallaEscaneado()
-        self.paginas.addWidget(self.escaneado)
         self.paquete = PantallaPaquete()
-        self.paginas.addWidget(self.paquete)
         self.carpetas = PantallaCarpetas()
-        self.paginas.addWidget(self.carpetas)
         self.quipux = PantallaQuipux()
-        self.paginas.addWidget(_conDesplazamiento(self.quipux))
-        self.paginas.addWidget(self._pantallaConfig())
-        self.menu.currentRowChanged.connect(self.paginas.setCurrentIndex)
-        self.menu.setCurrentRow(0)
+        # pantallas por clave (el orden del menú lo da MENU, no el orden de creación)
+        pantallas = {
+            "inicio": self.inicio, "cargar": self._pantallaCargar(),
+            "progreso": self._pantallaProgreso(), "revision": self._pantallaResultados(),
+            "entrega": self.entrega, "buscador": _conDesplazamiento(self.buscador),
+            "repetidos": _conDesplazamiento(self.repetidos), "escaneado": self.escaneado,
+            "paquete": self.paquete, "carpetas": self.carpetas,
+            "quipux": _conDesplazamiento(self.quipux), "config": self._pantallaConfig(),
+        }
+        self._indice: dict[str, int] = {}
+        self._fila: dict[str, int] = {}
+        for clave, w in pantallas.items():
+            self._indice[clave] = self.paginas.addWidget(w)
+        for texto, clave, ayuda in MENU:
+            it = QListWidgetItem(texto)
+            if clave is None:   # título de etapa: no se elige
+                it.setFlags(Qt.NoItemFlags)
+                f = it.font()
+                f.setBold(True)
+                f.setPointSize(9)
+                it.setFont(f)
+                it.setForeground(QColor("#0D47A1"))
+                it.setSizeHint(QSize(0, 30))
+            else:
+                it.setData(Qt.UserRole, clave)
+                self._fila[clave] = self.menu.count()
+            if ayuda:
+                it.setToolTip(ayuda)
+            self.menu.addItem(it)
+        self.menu.currentItemChanged.connect(self._alElegirMenu)
+        self.inicio.irA.connect(self.irA)
+        self.inicio.convenioCambiado.connect(lambda c: self._usarConvenio(c, forzar=True))
+
+        # barra de arriba: el convenio con el que se trabaja, siempre a la vista
+        barra = QFrame()
+        barra.setObjectName("barra_convenio")
+        hb = QHBoxLayout(barra)
+        hb.setContentsMargins(8, 4, 8, 4)
+        self.lbl_convenio = QLabel("")
+        hb.addWidget(self.lbl_convenio, 1)
+        b_cambiar = QPushButton("Cambiar convenio / ver qué falta")
+        b_cambiar.clicked.connect(lambda: self.irA("inicio"))
+        hb.addWidget(b_cambiar)
+        derecha = QWidget()
+        vd = QVBoxLayout(derecha)
+        vd.setContentsMargins(0, 0, 0, 0)
+        vd.addWidget(barra)
+        vd.addWidget(self.paginas, 1)
 
         central = QWidget()
         capa = QHBoxLayout(central)
         capa.addWidget(self.menu)
-        capa.addWidget(self.paginas, 1)
+        capa.addWidget(derecha, 1)
         self.setCentralWidget(central)
+        self.irA("inicio")
+        if self.inicio.carpeta():
+            self._usarConvenio(self.inicio.carpeta(), forzar=False)
+        else:
+            self._mostrarConvenio()
         self.statusBar().showMessage("Listo. Arrastre PDFs o carpetas a la ventana.")
+
+    # ================================================================ navegación
+    def irA(self, clave: str) -> None:
+        """Muestra la pantalla `clave` (y marca su fila en el menú)."""
+        if clave not in self._indice:
+            return
+        fila = self._fila.get(clave)
+        if fila is not None and self.menu.currentRow() != fila:
+            self.menu.setCurrentRow(fila)   # llama a _alElegirMenu
+        else:
+            self._mostrarPantalla(clave)
+
+    def _alElegirMenu(self, actual, _anterior=None):
+        if actual is None:
+            return
+        clave = actual.data(Qt.UserRole)
+        if clave:
+            self._mostrarPantalla(clave)
+
+    def _mostrarPantalla(self, clave: str) -> None:
+        if clave == "inicio":
+            self.inicio.refrescar()   # puede haber cambiado algo en otra pantalla
+        self.paginas.setCurrentIndex(self._indice[clave])
+
+    def pantallaActual(self) -> str:
+        i = self.paginas.currentIndex()
+        return next((c for c, n in self._indice.items() if n == i), "")
+
+    def _mostrarConvenio(self) -> None:
+        e = self.inicio.estado
+        if e is None:
+            self.lbl_convenio.setText("<b>Sin convenio elegido.</b> Elíjalo en Inicio y las pantallas "
+                                      "se llenan solas.")
+        else:
+            nro = e.numero or e.carpeta.name
+            self.lbl_convenio.setText(f"Trabajando en: <b>{nro}</b> "
+                                      f"<span style='color:#555'>({e.carpeta})</span> — "
+                                      f"{e.hechos} de {e.total} pasos hechos")
+
+    def _usarConvenio(self, carpeta: str, forzar: bool) -> None:
+        """Lleva el convenio elegido a cada pantalla. forzar=True cuando usted lo cambia en
+        Inicio (se reemplazan las carpetas del convenio anterior); al abrir el programa solo se
+        llenan los campos vacíos."""
+        estado = self.inicio.estado
+        for pantalla in (self.carpetas, self.paquete, self.entrega, self.escaneado, self.quipux,
+                         self.buscador, self.repetidos):
+            usar = getattr(pantalla, "usarConvenio", None)
+            ocupado = getattr(pantalla, "ocupado", None)
+            if usar is None or (callable(ocupado) and ocupado()):
+                continue
+            try:
+                usar(carpeta, estado, forzar)
+            except Exception as e:   # una pantalla nunca debe impedir abrir el programa
+                from gui.herramientas_comun import log_error
+                log_error(f"usarConvenio {type(pantalla).__name__}: {type(e).__name__}: {e}")
+        self._mostrarConvenio()
+        if forzar and estado is not None:
+            self.statusBar().showMessage(f"Convenio {estado.numero or estado.carpeta.name}: "
+                                         "las pantallas ya tienen sus carpetas.")
 
     # ================================================================ 1. Cargar
     def _pantallaCargar(self) -> QWidget:
@@ -166,7 +291,7 @@ class VentanaPrincipal(QMainWindow):
     def dropEvent(self, e):
         rutas = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
         self._agregar(rutas)
-        self.menu.setCurrentRow(0)
+        self.irA("cargar")
 
     def _elegirPdfs(self):
         rutas, _ = QFileDialog.getOpenFileNames(self, "Elegir PDF", "", "Documentos PDF (*.pdf)")
@@ -245,7 +370,7 @@ class VentanaPrincipal(QMainWindow):
         self.b_abrir_lote.clicked.connect(lambda: self.ultimo_lote and _abrir(self.ultimo_lote))
         self.b_abrir_indice.clicked.connect(
             lambda: self.ultimo_lote and _abrir(self.ultimo_lote / "indice.xlsx"))
-        self.b_ver.clicked.connect(lambda: self.menu.setCurrentRow(2))
+        self.b_ver.clicked.connect(lambda: self.irA("revision"))
         fila.addWidget(self.b_cancelar)
         fila.addStretch()
         for b in (self.b_abrir_lote, self.b_abrir_indice, self.b_ver):
@@ -273,7 +398,7 @@ class VentanaPrincipal(QMainWindow):
             b.setEnabled(False)
         self.b_procesar.setEnabled(False)
         self.b_cancelar.setEnabled(True)
-        self.menu.setCurrentRow(1)
+        self.irA("progreso")
 
         self.hilo = QThread(self)
         self.trabajador = TrabajadorLote(archivos, cargarConfig(),
@@ -550,6 +675,9 @@ QPushButton#principal:disabled { background: #9DB0D3; }
 QListWidget { font-size: 12pt; }
 QListWidget::item { padding: 12px 8px; }
 QListWidget::item:selected { background: #305496; color: white; }
+QListWidget#menu::item { padding: 7px 8px; }
+QFrame#barra_convenio { background: #F1F8E9; border: 1px solid #C5E1A5; border-radius: 5px; }
+QLabel#ayuda_inicio { background: #FFFDE7; border: 1px solid #FFF59D; border-radius: 5px; padding: 6px; }
 """
 
 

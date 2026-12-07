@@ -49,7 +49,7 @@ PARECIDO_DUDOSO = 0.20    # entre esto y el seguro: pagina dudosa (para revisar)
 PESO_NUMERO = 2.5         # numeros (oficio, montos, cedulas) distinguen oficios de la misma plantilla
 BONO_VECINA = 0.15        # si la pagina siguiente/anterior tambien coincide, se suma esto x su parecido
 OCR_EXPECTED_PAGINAS = 3  # paginas sin texto de un documento esperado: se leen las 3 primeras
-MAX_CACHE = 5000
+MAX_CACHE = 30000
 
 ESTA, INCOMPLETO, REVISAR, FALTA, NO_COMPARABLE = (
     "Está", "Incompleto", "Revisar", "Falta", "Revisar a mano")
@@ -233,7 +233,7 @@ class CacheOcr:
 
 def textoPaginas(ruta: Path, config: dict, cache: CacheOcr, avance=None, cancelado=None,
                  solo: list[int] | None = None, etiqueta: str = "",
-                 progreso=None) -> list[tuple[str, float]]:
+                 progreso=None, escribir_original: bool = True) -> list[tuple[str, float]]:
     """Texto de cada pagina de un PDF: el texto digital si lo tiene, si no OCR (con cache).
     El OCR corre en varios hilos a la vez (Tesseract es un programa aparte).
     `solo`: indices de pagina a leer con OCR si no tienen texto (las demas quedan vacias).
@@ -256,6 +256,7 @@ def textoPaginas(ruta: Path, config: dict, cache: CacheOcr, avance=None, cancela
         progreso(0, total)
         salida: list[tuple[str, float] | None] = [None] * total
         pendientes: list[tuple[int, str]] = []
+        nuevas: dict[int, tuple[str, float]] = {}   # OCR hecho ahora o traído de la memoria
         for i in range(total):
             pag = doc[i]
             texto_dig = pag.get_text("text") or ""
@@ -269,6 +270,7 @@ def textoPaginas(ruta: Path, config: dict, cache: CacheOcr, avance=None, cancela
                 guardado = cache.get(clave)
                 if guardado is not None:
                     salida[i] = (guardado.get("t", ""), guardado.get("c", 0.0))
+                    nuevas[i] = salida[i]
                 else:
                     pendientes.append((i, clave))
         listas = total - len(pendientes)
@@ -308,11 +310,17 @@ def textoPaginas(ruta: Path, config: dict, cache: CacheOcr, avance=None, cancela
                     for (i, clave), (texto, conf) in zip(lote, resultados):
                         salida[i] = (texto, conf)
                         cache.put(clave, {"t": texto, "c": conf})
+                        nuevas[i] = (texto, conf)
                     hechas += len(lote)
                     progreso(listas + hechas, total)
                     if hechas % (n_hilos * 3) < n_hilos:
                         cache.guardar()
             cache.guardar()
+    if nuevas and escribir_original:
+        # OCR una sola vez: el texto queda dentro del propio PDF (con el archivo ya cerrado)
+        from ocr.memoria_ocr import guardarEnOriginal
+        if guardarEnOriginal(ruta, nuevas, cache, config):
+            avance(f"{etiqueta}texto guardado dentro del PDF (ya no necesita OCR)")
     return salida
 
 

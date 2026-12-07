@@ -18,24 +18,29 @@ from PySide6.QtWidgets import (
 
 from config.cargador import cargarConfig
 from gui.barra_archivos import BarrasArchivos
-from gui.herramientas_comun import guardar_json, leer_json, ruta_datos
+from ocr.memoria_ocr import rutaCache
+from gui.herramientas_comun import ponerTexto
+from gui.herramientas_comun import guardar_json, leer_json
 from salida import carpeta_convenio as cc
 
 PREFS = "carpetas_convenio.json"
 RESUMEN_GENERAL = "RESUMEN_CONVENIOS.xlsx"
 COLOR = {cc.YA_ESTA: "#2E7D32", cc.CUARENTENA_ACCION: "#C62828", cc.SEPARAR: "#1565C0",
-         cc.COPIAR: "#1565C0", cc.MOVER: "#6A1B9A"}
+         cc.COPIAR: "#1565C0", cc.MOVER: "#6A1B9A", cc.QUITAR_VACIA: "#757575"}
 
 
 GRUPO_SELECCION = "Las filas seleccionadas"
 GRUPOS = ["Todo", "Cuarentena (todos los repetidos)", "Cuarentena: solo archivos idénticos",
-          "Cuarentena: solo «mismo contenido»", "Separar", "Mover", "Copiar", GRUPO_SELECCION]
+          "Cuarentena: solo «mismo contenido»", "Separar", "Mover", "Copiar", cc.QUITAR_VACIA,
+          "Lo aprendido", GRUPO_SELECCION]
 
 
 def enGrupo(a, grupo: str) -> bool:
     """Si la accion de la propuesta entra en el grupo elegido en «Marcar en grupo»."""
     if grupo == "Todo":
         return True
+    if grupo == "Lo aprendido":
+        return "aprendido" in a.motivo or "antes lo" in a.motivo
     if grupo.startswith("Cuarentena"):
         if a.tipo != cc.CUARENTENA_ACCION:
             return False
@@ -77,11 +82,13 @@ class _Trabajo(QObject):
             if not convenios:
                 raise ValueError("No encontré carpetas de convenio (nombres tipo 33-PSM-2020_AMBUQUI) en lo "
                                  "elegido. Elija la carpeta de un convenio o la carpeta CONVENIOS.")
+            from salida.orden_aprendido import Aprendido
+            aprendido = Aprendido()
             resultados, avisos = [], []
             for k, c in enumerate(convenios, start=1):
                 etiqueta = f"[{k}/{len(convenios)}] {c.name}: "
                 try:
-                    inv = cc.inventariar(c, cargarConfig(), cache_ruta=ruta_datos("cache_ocr_paquete.json"),
+                    inv = cc.inventariar(c, cargarConfig(), cache_ruta=str(rutaCache()),
                                          avance=lambda t, e=etiqueta: self.avance.emit(e + t),
                                          cancelado=self.parar.is_set, nuevos=self.nuevos,
                                          progreso=self.progreso.emit, saltar=self.saltar)
@@ -90,13 +97,17 @@ class _Trabajo(QObject):
                         raise
                     avisos.append(f"{c.name}: no se pudo revisar ({str(e) or type(e).__name__})")
                     continue
-                inv.propuesta = cc.proponerOrden(inv, financiero=self.financiero)
                 if not self.nuevos:      # con documentos nuevos el inventario se actualiza al aplicar
+                    aprendido.aprenderUbicaciones(inv.pdfs + [n for n, _, _ in inv.otros], inv.convenio)
                     try:
                         cc.escribirInventario(inv)
                     except PermissionError:
                         avisos.append(f"{inv.convenio}: el inventario Excel está abierto, no se actualizó")
                 resultados.append(inv)
+            # la propuesta va después de revisar TODOS: así usa lo aprendido de todos los convenios
+            aprendido.guardar()
+            for inv in resultados:
+                inv.propuesta = cc.proponerOrden(inv, financiero=self.financiero, aprendido=aprendido)
             general = None
             if len(resultados) > 1:
                 try:
@@ -126,8 +137,10 @@ class PantallaCarpetas(QWidget):
             "(Excel de inventario en 00_CONTROL), y propone cómo dejarla ordenada: todos los documentos en "
             "01_HABILITANTES (separados de los escaneados grandes), el Excel maestro en 00_CONTROL, fotos en "
             "06_CAMPO, informes e índices en 09_INFORME_CIERRE y lo repetido a cuarentena. Con «Cruzar "
-            "documentos nuevos» compara lo que llegó con lo que ya tiene. Solo se hace lo que usted marque, "
-            "y se puede deshacer.")
+            "documentos nuevos» compara lo que llegó con lo que ya tiene. También quita carpetas vacías, encuentra "
+            "Word/Excel/fotos repetidos y APRENDE: dónde guarda usted cada cosa y lo que deja sin marcar. Para "
+            "carpetas viejas, revise CONVENIOS entera y use «Aplicar en todos los convenios». Solo se hace lo que "
+            "usted marque, y se puede deshacer.")
         ayuda.setWordWrap(True)
         v.addWidget(ayuda)
 
@@ -213,16 +226,20 @@ class PantallaCarpetas(QWidget):
         self.b_excel = _boton("Abrir inventario Excel")
         self.b_abrir = _boton("Abrir carpeta")
         self.b_aplicar = _boton("Aplicar lo marcado", principal=True)
+        self.b_todos = _boton("Aplicar en todos los convenios…")
+        self.b_todos.setToolTip("Para carpetas viejas: aplica lo marcado en todos los convenios revisados a la vez")
         self.b_deshacer = _boton("Deshacer el último orden")
         self.b_devolver = _boton("Devolver la cuarentena")
         self.b_borrar = _boton("Borrar la cuarentena para siempre…")
-        for x in (self.b_excel, self.b_abrir, self.b_aplicar, self.b_deshacer, self.b_devolver, self.b_borrar):
+        for x in (self.b_excel, self.b_abrir, self.b_aplicar, self.b_todos, self.b_deshacer, self.b_devolver,
+                  self.b_borrar):
             x.setEnabled(False)
             fila2.addWidget(x)
         self.b_excel.clicked.connect(lambda: self._actual() and self._actual().excel
                                      and self._abrir(self._actual().excel))
         self.b_abrir.clicked.connect(lambda: self._actual() and self._abrir(self._actual().carpeta))
         self.b_aplicar.clicked.connect(self._aplicar)
+        self.b_todos.clicked.connect(self._aplicarTodos)
         self.b_deshacer.clicked.connect(self._deshacer)
         self.b_devolver.clicked.connect(self._devolver)
         self.b_borrar.clicked.connect(self._borrar)
@@ -246,6 +263,10 @@ class PantallaCarpetas(QWidget):
                                              self.e_carpeta.text().strip() or str(Path.home()))
         if r:
             self.e_carpeta.setText(r)
+
+    def usarConvenio(self, carpeta: str, estado=None, forzar: bool = False):
+        """Convenio elegido en Inicio."""
+        ponerTexto(self.e_carpeta, carpeta, forzar)
 
     def ocupado(self) -> bool:
         return self.hilo is not None and self.hilo.isRunning()
@@ -420,6 +441,8 @@ class PantallaCarpetas(QWidget):
             b.setEnabled(any(a.tipo != cc.YA_ESTA for a in acciones))
         self._contarMarcadas()
         self.b_aplicar.setEnabled(any(a.tipo != cc.YA_ESTA for a in acciones))
+        self.b_todos.setEnabled(len(self.inventarios) > 1 and any(
+            a.tipo != cc.YA_ESTA for x in self.inventarios for a in getattr(x, "propuesta", [])))
         self.b_deshacer.setEnabled(bool(inv and cc.hayOrdenParaDeshacer(inv.carpeta)))
         self.b_devolver.setEnabled(hay_cuar)
         self.b_borrar.setEnabled(hay_cuar)
@@ -452,27 +475,76 @@ class PantallaCarpetas(QWidget):
         self.lbl_marcadas.setText(f"{n} de {total} marcadas" if total else "")
 
     # ------------------------------------------------------------------ aplicar / deshacer
-    def _aplicar(self):
-        inv = self._actual()
-        if not inv:
+    def _leerMarcas(self, inv) -> None:
+        """Pasa a las acciones lo que usted marcó en la tabla (solo del convenio que se ve)."""
+        if inv is not self._actual():
             return
-        acciones = getattr(inv, "propuesta", [])
-        for i, a in enumerate(acciones):
+        for i, a in enumerate(getattr(inv, "propuesta", [])):
             it = self.t_prop.item(i, 0)
-            a.marcada = bool(it.flags() & Qt.ItemIsUserCheckable) and it.checkState() == Qt.Checked
+            if it is not None:
+                a.marcada = bool(it.flags() & Qt.ItemIsUserCheckable) and it.checkState() == Qt.Checked
+
+    def _aplicarInv(self, inv) -> dict | None:
+        from salida.orden_aprendido import Aprendido
+        acciones = getattr(inv, "propuesta", [])
         if not any(a.marcada and a.tipo != cc.YA_ESTA for a in acciones):
-            return
-        r = cc.aplicarOrden(inv, acciones)
+            return None
+        r = cc.aplicarOrden(inv, acciones, aprendido=Aprendido())
         hechas = {id(a) for a in r["hechas"]}
         quitados = set(r["cuarentena"])
         inv.propuesta = [a for a in acciones if id(a) not in hechas and a.origen not in quitados
                          and not (a.tipo == cc.CUARENTENA_ACCION and a.marcada and not r["fallas"])]
         inv.repetidos = [x for x in inv.repetidos if x.quitar not in quitados]
-        msg = (f"Hecho: {len(r['hechas'])} archivo(s) ordenados y {len(r['cuarentena'])} a cuarentena. "
+        return r
+
+    def _aplicar(self):
+        inv = self._actual()
+        if not inv:
+            return
+        self._leerMarcas(inv)
+        r = self._aplicarInv(inv)
+        if r is None:
+            return
+        msg = (f"Hecho: {len(r['hechas'])} cosa(s) ordenadas y {len(r['cuarentena'])} archivo(s) a cuarentena. "
                "Se puede deshacer. Pulse Revisar para actualizar el inventario.")
         if r["fallas"]:
             msg += " No se pudo: " + "; ".join(m for _, m in r["fallas"][:4])
         self.lbl.setText(msg)
+        self._llenarConvenios(self.t_conv.currentRow())
+
+    def _aplicarTodos(self):
+        """Carpetas viejas: aplica lo marcado en TODOS los convenios revisados de una vez."""
+        actual = self._actual()
+        if actual is not None:
+            self._leerMarcas(actual)
+        conv = [inv for inv in self.inventarios
+                if any(a.marcada and a.tipo != cc.YA_ESTA for a in getattr(inv, "propuesta", []))]
+        if not conv:
+            return
+        cuenta: dict[str, int] = {}
+        for inv in conv:
+            for a in inv.propuesta:
+                if a.marcada and a.tipo != cc.YA_ESTA:
+                    cuenta[a.tipo] = cuenta.get(a.tipo, 0) + 1
+        detalle = "\n".join(f"  • {t}: {n}" for t, n in sorted(cuenta.items()))
+        if QMessageBox.question(
+                self, "Aplicar en todos los convenios",
+                f"Se aplicará lo marcado en {len(conv)} convenio(s):\n{detalle}\n\n"
+                "En los convenios que no abrió se usa lo que viene marcado por defecto. Nada se borra: "
+                "lo repetido va a la cuarentena de cada convenio y cada convenio se puede deshacer.\n\n¿Aplicar?"
+        ) != QMessageBox.Yes:
+            return
+        hechas = cuar = 0
+        fallas: list[str] = []
+        for inv in conv:
+            r = self._aplicarInv(inv)
+            if r:
+                hechas += len(r["hechas"])
+                cuar += len(r["cuarentena"])
+                fallas += [f"{inv.convenio}: {m}" for _, m in r["fallas"]]
+        self.lbl.setText(f"Hecho en {len(conv)} convenio(s): {hechas} cosa(s) ordenadas y {cuar} archivo(s) a "
+                         "cuarentena. Pulse Revisar para actualizar los inventarios."
+                         + (" No se pudo: " + "; ".join(fallas[:4]) if fallas else ""))
         self._llenarConvenios(self.t_conv.currentRow())
 
     def _deshacer(self):

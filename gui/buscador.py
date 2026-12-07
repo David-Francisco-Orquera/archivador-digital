@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+from gui.herramientas_comun import ponerCarpetas, ponerTexto, rutaPaso
 from gui.herramientas_comun import (ListaCarpetas, Puente, abrir, boton, guardar_json, leer_json,
                                     log_error, mandar_a_imprimir, mostrar_en_carpeta, ruta_datos)
 from herramientas import buscador_motor as motor
@@ -166,6 +167,14 @@ class PantallaBuscador(QWidget):
         self._mostrarDescartados()
 
     # ------------------------------------------------------------ preferencias
+    def usarConvenio(self, carpeta: str, estado=None, forzar: bool = False):
+        """Convenio elegido en Inicio: su índice y su carpeta."""
+        cambio = ponerCarpetas(self.carpetas, carpeta, forzar)
+        antes = self.e_indice.text()
+        ponerTexto(self.e_indice, rutaPaso(estado, "indice"), forzar)
+        if cambio or antes != self.e_indice.text():
+            self._carpetasCambiaron()
+
     def ocupado(self) -> bool:
         return self._ocupado
 

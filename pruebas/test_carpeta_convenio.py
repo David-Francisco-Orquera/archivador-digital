@@ -23,7 +23,7 @@ def _convenio(raiz):
     # un archivo cuyo contenido ya esta en otra carpeta (otro PDF, mismo texto)
     _pdf(c / "DOCUMENTACION" / "convenio escaneado.pdf", [CONVENIO[0] + "\nRecibido 25/08/2020", CONVENIO[1]])
     (c / "00_CONTROL").mkdir()
-    (c / "LINEA_DE_TIEMPO.docx").write_bytes(b"x")
+    (c / "LINEA_DE_TIEMPO.docx").write_bytes(b"linea de tiempo")
     return c
 
 
@@ -180,10 +180,10 @@ def test_propuesta_de_orden(tmp_path):
                                          deshacerUltimoOrden, hayOrdenParaDeshacer, proponerOrden)
     c = _convenio(tmp_path)
     _pdf(c / "05_FINANCIERO" / "expediente email.pdf", [COMPROBANTE_TXT, CERTIFICACION])
-    (c / "33-PSM-2020_00_REGISTRO-MAESTRO_v3.xlsx").write_bytes(b"x")
-    (c / "foto obra.jpg").write_bytes(b"x")
-    (c / "INFORME_CIERRE_v2.docx").write_bytes(b"x")
-    (c / "notas varias.txt").write_bytes(b"x")
+    (c / "33-PSM-2020_00_REGISTRO-MAESTRO_v3.xlsx").write_bytes(b"maestro")
+    (c / "foto obra.jpg").write_bytes(b"foto")
+    (c / "INFORME_CIERRE_v2.docx").write_bytes(b"informe")
+    (c / "notas varias.txt").write_bytes(b"notas")
     inv = inventariar(c, {})
     acc = proponerOrden(inv)
     por = {(a.tipo, a.origen): a for a in acc}
@@ -236,3 +236,84 @@ def test_cruzar_lo_nuevo(tmp_path):
     r = aplicarOrden(inv, acc)
     assert not r["fallas"] and (c / entero[0].destino).is_file() and (c / nuevo[0].destino).is_file()
     assert (llega / "expediente financiero.pdf").is_file()                     # lo que llego no se mueve
+
+
+# ---------------------------------------------------------------- fase 4 (2026-12-07)
+def test_word_excel_fotos_identicos_y_carpetas_vacias(tmp_path):
+    from salida.carpeta_convenio import (CUARENTENA_ACCION, QUITAR_VACIA, aplicarOrden, deshacerUltimoOrden,
+                                         proponerOrden)
+    c = _convenio(tmp_path)
+    (c / "06_CAMPO").mkdir()
+    (c / "06_CAMPO" / "visita 1.jpg").write_bytes(b"foto de la visita")
+    (c / "FOTOS VIEJAS").mkdir()
+    (c / "FOTOS VIEJAS" / "IMG_001.jpg").write_bytes(b"foto de la visita")     # la misma foto
+    (c / "VIEJA VACIA" / "sub").mkdir(parents=True)                          # carpetas vacías
+    inv = inventariar(c, {})
+    rep = {x.quitar: x for x in inv.repetidos}
+    assert os.path.join("FOTOS VIEJAS", "IMG_001.jpg") in rep
+    assert rep[os.path.join("FOTOS VIEJAS", "IMG_001.jpg")].conservar == os.path.join("06_CAMPO", "visita 1.jpg")
+    assert os.path.join("VIEJA VACIA", "sub") in inv.vacias
+    assert "00_CONTROL" not in inv.vacias                                      # las numeradas no se quitan
+    acc = proponerOrden(inv)
+    assert any(a.tipo == QUITAR_VACIA and a.origen == os.path.join("VIEJA VACIA", "sub") for a in acc)
+    foto = [a for a in acc if a.tipo == CUARENTENA_ACCION and "IMG_001" in a.origen]
+    assert foto and foto[0].marcada
+    r = aplicarOrden(inv, acc)
+    assert not r["fallas"], r["fallas"]
+    assert not (c / "FOTOS VIEJAS").exists()            # quedó vacía al ir la foto a cuarentena
+    assert not (c / "VIEJA VACIA" / "sub").exists()
+    assert (c / "00_CONTROL").is_dir()
+    deshacerUltimoOrden(c)
+    assert (c / "VIEJA VACIA" / "sub").is_dir() and (c / "FOTOS VIEJAS").is_dir()
+
+
+def test_aprende_donde_va_cada_cosa_y_lo_que_usted_decide(tmp_path):
+    from salida.carpeta_convenio import MOVER, aplicarOrden, proponerOrden
+    from salida.orden_aprendido import Aprendido
+    apr = Aprendido(tmp_path / "aprendido.json")
+    # convenios ya ordenados: las actas de visita están en 06_CAMPO
+    apr.aprenderUbicaciones([f"06_CAMPO/acta de visita {i}.docx" for i in range(4)] + ["01_HABILITANTES/x.pdf"],
+                            "1-PSM-2020")
+    apr.aprenderUbicaciones([f"06_CAMPO/acta de visita {i}.docx" for i in range(4)], "1-PSM-2020")  # no infla
+    assert apr.sugerirCarpeta("ACTA DE VISITA 7.docx")[:2] == ("06", 4)
+    assert apr.sugerirCarpeta("acta de visita.pdf")[0] == ""                   # otro tipo de archivo
+    c = _convenio(tmp_path)
+    (c / "Acta de visita final.docx").write_bytes(b"acta")
+    inv = inventariar(c, {})
+    acc = proponerOrden(inv, aprendido=apr)
+    m = [a for a in acc if a.tipo == MOVER and "Acta de visita" in a.origen]
+    assert m and m[0].destino.startswith("06_CAMPO") and "aprendido" in m[0].motivo and m[0].marcada
+    # usted la deja sin marcar -> la próxima vez viene sin marcar
+    m[0].marcada = False
+    for a in acc:
+        if a is not m[0]:
+            a.marcada = False
+    aplicarOrden(inv, acc, aprendido=apr)
+    apr2 = Aprendido(tmp_path / "aprendido.json")
+    acc2 = proponerOrden(inventariar(c, {}), aprendido=apr2)
+    m2 = [a for a in acc2 if a.tipo == MOVER and "Acta de visita" in a.origen]
+    assert m2 and not m2[0].marcada and "antes lo dejó sin marcar" in m2[0].motivo
+
+
+def test_pantalla_aplicar_en_todos(tmp_path, monkeypatch):
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication, QMessageBox
+    QApplication.instance() or QApplication([])
+    import gui.carpetas_convenio as gc
+    monkeypatch.setattr(gc, "guardar_json", lambda *a, **k: None)
+    monkeypatch.setattr(gc, "leer_json", lambda *a, **k: {})
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+    a = _convenio(tmp_path / "CONVENIOS")
+    b = _convenio(tmp_path / "CONVENIOS" / "otra").rename(tmp_path / "CONVENIOS" / "29-PSM-2020_X")
+    p = gc.PantallaCarpetas()
+    res = []
+    t = gc._Trabajo(str(tmp_path / "CONVENIOS"))
+    t.terminado.connect(res.append)
+    t.ejecutar()
+    p._alTerminar(res[0])
+    assert p.b_todos.isEnabled()
+    p._aplicarTodos()
+    # la copia idéntica (marcada por defecto) se fue a cuarentena en LOS DOS convenios
+    assert not (a / "certificacion - copia.pdf").exists()
+    assert not (b / "certificacion - copia.pdf").exists()
+    assert "2 convenio(s)" in p.lbl.text()
