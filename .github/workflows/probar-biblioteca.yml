@@ -1,0 +1,118 @@
+# Prueba la biblioteca de piezas en Windows (incluye el actualizador de doble clic de verdad).
+# No arma ni publica nada.
+name: Probar biblioteca
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "biblioteca/**"
+      - ".github/workflows/probar-biblioteca.yml"
+  pull_request:
+    paths:
+      - "biblioteca/**"
+      - ".github/workflows/probar-biblioteca.yml"
+  workflow_dispatch:
+
+jobs:
+  probar:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requisitos_armado.txt
+      - name: Instalar librerias de Python
+        run: python -m pip install -r requisitos_armado.txt
+      - name: Pruebas de la biblioteca y del programa modelo
+        shell: pwsh
+        run: |
+          python -X faulthandler -m pytest biblioteca/pruebas biblioteca/plantilla_programa/pruebas -q -p no:cacheprovider -rs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Armar el programa modelo (sin consola) y probar su diagnostico
+        shell: pwsh
+        run: |
+          python biblioteca/plantilla_programa/empaquetar.py
+          $app = "biblioteca\plantilla_programa\dist_usb\ProgramaModelo"
+          $p = Start-Process "$app\ProgramaModelo.exe" -ArgumentList "--diagnostico", "--silencioso" -Wait -PassThru
+          Get-Content "$app\logs\diagnostico.txt"
+          if ($p.ExitCode -ne 0) { exit 1 }
+          Start-Sleep 2
+          if (Get-Process -Name ProgramaModelo -ErrorAction SilentlyContinue) { Write-Error "El .exe quedo abierto"; exit 1 }
+          Get-ChildItem $app -Name
+
+  # Prueba de punta a punta con el repo PRIVADO de descargas: publica el programa modelo con la llave
+  # de escritura (DESCARGAS_TOKEN) y lo actualiza bajandolo con la llave de solo lectura (DESCARGAS_LECTURA).
+  descargas:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+      QT_QPA_PLATFORM: offscreen
+      DESCARGAS_REPO: David-Francisco-Orquera/descargas
+      ETIQUETA: programa-modelo
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requisitos_armado.txt
+      - name: Revisar que existan los secretos
+        shell: pwsh
+        env:
+          T1: ${{ secrets.DESCARGAS_TOKEN }}
+          T2: ${{ secrets.DESCARGAS_LECTURA }}
+        run: |
+          if (-not $env:T1) { Write-Error "Falta el secreto DESCARGAS_TOKEN"; exit 1 }
+          if (-not $env:T2) { Write-Error "Falta el secreto DESCARGAS_LECTURA"; exit 1 }
+          "Secretos presentes."
+      - name: Instalar librerias de Python
+        run: python -m pip install -r requisitos_armado.txt
+      - name: Armar el programa modelo con la llave de lectura
+        env:
+          DESCARGAS_LECTURA: ${{ secrets.DESCARGAS_LECTURA }}
+        run: python biblioteca/plantilla_programa/empaquetar.py
+      - name: Publicar en el repo de descargas (llave de escritura)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.DESCARGAS_TOKEN }}
+        run: |
+          $app = "biblioteca\plantilla_programa\dist_usb\ProgramaModelo"
+          $v = Get-Content "$app\version.txt"
+          Set-Location biblioteca\plantilla_programa\dist_usb
+          7z a -tzip -mx=5 ..\..\..\ProgramaModelo.zip ProgramaModelo | Out-Null
+          Set-Location ..\..\..
+          gh release delete $env:ETIQUETA --repo $env:DESCARGAS_REPO --yes --cleanup-tag 2>$null
+          gh release create $env:ETIQUETA ProgramaModelo.zip --repo $env:DESCARGAS_REPO --title "$v" --notes "Programa modelo (prueba del actualizador)." --latest=false
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Copia vieja que se actualiza sola (llave de lectura)
+        shell: pwsh
+        run: |
+          $viejo = "$env:RUNNER_TEMP\instalado\ProgramaModelo"
+          New-Item -ItemType Directory $viejo -Force | Out-Null
+          Copy-Item "biblioteca\plantilla_programa\dist_usb\ProgramaModelo\*" $viejo -Recurse -Force
+          Set-Content "$viejo\version.txt" "0.1"
+          Set-Content "$viejo\_internal\sobra.txt" "viejo"
+          New-Item -ItemType Directory "$viejo\datos" -Force | Out-Null
+          Set-Content "$viejo\datos\mio.txt" "no tocar"
+          # 1) el programa ve que hay version nueva
+          $env:CARPETA_VIEJA = $viejo
+          python -c "import os,sys; sys.path.insert(0,'biblioteca'); from pathlib import Path; from piezas import rutas, actualizacion; rutas.carpeta_programa=lambda: Path(os.environ['CARPETA_VIEJA']); n=actualizacion.hay_version_nueva(); print('version nueva:', n); sys.exit(0 if n else 1)"
+          if ($LASTEXITCODE -ne 0) { Write-Error "No encontro la version nueva con la llave de lectura"; exit 1 }
+          # 2) el actualizador la baja e instala
+          powershell -NoProfile -ExecutionPolicy Bypass -File biblioteca\actualizador\actualizar.ps1 -Carpeta $viejo -Silencioso -NoAbrir
+          if ($LASTEXITCODE -ne 0) { Get-Content "$env:TEMP\actualizar_ProgramaModeloexe.log"; exit 1 }
+          $v = Get-Content "$viejo\version.txt"
+          "Version instalada: $v"
+          if ($v -eq "0.1") { Write-Error "No se cambio la version"; exit 1 }
+          if ((Get-Content "$viejo\datos\mio.txt") -ne "no tocar") { Write-Error "Toco los datos"; exit 1 }
+          if (Test-Path "$viejo\_internal\sobra.txt") { Write-Error "Quedo un archivo viejo"; exit 1 }
+          if (Test-Path "$viejo\_anterior") { Write-Error "Quedo la carpeta _anterior"; exit 1 }
+          "ACTUALIZADOR OK con el repo privado."
