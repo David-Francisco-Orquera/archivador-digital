@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 AQUI = Path(__file__).resolve().parent
+RAIZ_REPO = AQUI.parent
 TRABAJO = AQUI / "build_usb"
 DESTINO = AQUI / "dist_usb"
 APP = DESTINO / "GeneradorInvitaciones"
@@ -47,8 +48,9 @@ Los campos entre llaves se llenan solos:
   {{PERTENECE}} {{CALLES}} {{DIA}} {{HORA}} {{LUGAR}} {{FIRMA_NOMBRE}} {{FIRMA_CARGO}} {{PARROQUIA}}
 
 ACTUALIZAR
-Cierre el programa y copie la carpeta nueva encima de la anterior. Su plantilla y
-sus datos están en Documentos y no se pierden.
+Se actualiza solo: cada vez que lo abre revisa si hay una versión nueva y, si la hay, la baja, se
+cierra y se vuelve a abrir ya actualizado. Sin internet sigue con la que tiene. Su plantilla y sus datos están en Documentos y no se pierden.
+También puede hacer doble clic en actualizar.bat.
 """
 
 
@@ -72,9 +74,15 @@ def main() -> int:
             "--collect-data", "docx"]
     for m in EXCLUIR:
         args += ["--exclude-module", m]
+    # versión nueva al abrir + caducidad (actualizador_programas/, copia de la biblioteca)
+    args += ["--paths", str(RAIZ_REPO / "actualizador_programas"),
+             "--hidden-import", "autoactualizar", "--hidden-import", "caducidad"]
     PyInstaller.__main__.run(args)
     (APP / "logs").mkdir(exist_ok=True)
     (APP / "LEEME.txt").write_text(LEEME, encoding="utf-8-sig")
+    sys.path.insert(0, str(RAIZ_REPO / "actualizador_programas"))
+    import autoactualizar
+    print("versión:", autoactualizar.agregar_al_paquete(APP, "Generador de invitaciones", "GeneradorInvitaciones", "generador-invitaciones", []))
     (APP / "Diagnostico.bat").write_text(
         '@echo off\r\ncd /d "%~dp0"\r\nstart "" GeneradorInvitaciones.exe --diagnostico\r\n', encoding="ascii")
     total = sum(f.stat().st_size for f in APP.rglob("*") if f.is_file())

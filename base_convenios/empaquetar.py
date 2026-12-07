@@ -49,8 +49,9 @@ DÓNDE QUEDA LO SUYO
 Documentos\\Base de convenios: la lista, lo corregido a mano y los Excel guardados.
 
 ACTUALIZAR
-Cierre el programa y copie la carpeta nueva encima de la anterior (o en otro lugar): lo suyo está
-en Documentos y no se pierde.
+Se actualiza solo: cada vez que lo abre revisa si hay una versión nueva y, si la hay, la baja, se
+cierra y se vuelve a abrir ya actualizado. Sin internet sigue con la que tiene. Lo suyo está en Documentos y no se pierde.
+También puede hacer doble clic en actualizar.bat.
 """
 
 
@@ -72,6 +73,9 @@ def main() -> int:
             "--hidden-import", "comtypes.client", "--hidden-import", "comtypes.automation"]
     for m in EXCLUIR:
         args += ["--exclude-module", m]
+    # versión nueva al abrir + caducidad (actualizador_programas/, copia de la biblioteca)
+    args += ["--paths", str(RAIZ_REPO / "actualizador_programas"),
+             "--hidden-import", "autoactualizar", "--hidden-import", "caducidad"]
     PyInstaller.__main__.run(args)
 
     tess_origen = RAIZ_REPO / "tesseract_portable"
@@ -93,6 +97,9 @@ def main() -> int:
 
     (APP / "logs").mkdir(exist_ok=True)
     (APP / "LEEME.txt").write_text(LEEME, encoding="utf-8-sig")
+    sys.path.insert(0, str(RAIZ_REPO / "actualizador_programas"))
+    import autoactualizar
+    print("versión:", autoactualizar.agregar_al_paquete(APP, "Base de convenios", "BaseConvenios", "base-convenios", []))
     (APP / "Diagnostico.bat").write_text(
         '@echo off\r\ncd /d "%~dp0"\r\nstart "" BaseConvenios.exe --diagnostico\r\n', encoding="ascii")
     total = sum(f.stat().st_size for f in APP.rglob("*") if f.is_file())

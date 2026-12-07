@@ -17,6 +17,8 @@
 !/segmentacion/
 !/utilidades/
 !/herramientas/
+!/actualizador/
+!/actualizador_programas/
 
 # "salida" tiene codigo (.py) y tambien lotes con documentos reales: solo el codigo
 !/salida/

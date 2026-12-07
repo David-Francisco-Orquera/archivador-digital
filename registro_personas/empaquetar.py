@@ -56,9 +56,10 @@ DONDE QUEDA CADA COSA
 - datos\\respaldos\\       respaldo automático antes de cada importación
 - logs\\                   registros y diagnóstico
 
-ACTUALIZAR A UNA VERSIÓN NUEVA
-Cierre el programa y copie la carpeta nueva ENCIMA de la suya ("Reemplazar"). La versión nueva no
-trae carpeta datos, así que su base se conserva.
+ACTUALIZAR
+Se actualiza solo: cada vez que lo abre revisa si hay una versión nueva y, si la hay, la baja, se
+cierra y se vuelve a abrir ya actualizado. Sin internet sigue con la que tiene. La carpeta datos (su base) se conserva.
+También puede hacer doble clic en actualizar.bat.
 """
 
 
@@ -83,6 +84,9 @@ def main() -> int:
             "--add-data", f"{AQUI / 'datos_iniciales' / 'barrios_ibarra.json'}{sep}datos_iniciales"]
     for m in EXCLUIR:
         args += ["--exclude-module", m]
+    # versión nueva al abrir + caducidad (actualizador_programas/, copia de la biblioteca)
+    args += ["--paths", str(RAIZ_REPO / "actualizador_programas"),
+             "--hidden-import", "autoactualizar", "--hidden-import", "caducidad"]
     PyInstaller.__main__.run(args)
 
     tess_origen = RAIZ_REPO / "tesseract_portable"
@@ -104,6 +108,9 @@ def main() -> int:
     for vacia in ("logs",):
         (APP / vacia).mkdir(exist_ok=True)
     (APP / "LEEME.txt").write_text(LEEME, encoding="utf-8-sig")
+    sys.path.insert(0, str(RAIZ_REPO / "actualizador_programas"))
+    import autoactualizar
+    print("versión:", autoactualizar.agregar_al_paquete(APP, "Registro de Personas", "RegistroPersonas", "registro-personas", []))
     (APP / "Diagnostico.bat").write_text(
         '@echo off\r\ncd /d "%~dp0"\r\nstart "" RegistroPersonas.exe --diagnostico\r\n', encoding="ascii")
     total = sum(f.stat().st_size for f in APP.rglob("*") if f.is_file())
