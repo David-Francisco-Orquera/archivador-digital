@@ -212,3 +212,15 @@ def test_un_documento_un_archivo():
     Ubicador._elegirUna(d)
     assert celdaArchivo(d) == "AUTORIZACION INICIO DE CONTRATO.pdf (2 pp.)"
     assert [u["archivo"] for u in d.otras_copias] == ["acta.pdf", "estudio_definitivo.pdf"]
+
+
+def test_proceso_junto_al_contrato_no_es_fila_aparte():
+    """Caso David 2026-12-07: tabla «PROCESO / CONTRATO» → «MCO-GADAMB-2021-003 / Contrato
+    002-MCO-GADAM-2021». El proceso es el código del contrato, no otro documento."""
+    from salida.indice_informe import Parrafo
+    p = Parrafo("4.1", "MCO-GADAMB-2021-003 / Contrato 002-MCO-GADAM-2021 | Peñaherrera, Chaupi "
+                       "Guarangui | Ing. José Julián Aguirre Quilca | 50.709,30", 4,
+                "CONDICIONES GENERALES DE EJECUCIÓN", es_tabla=True)
+    nombres = [d.descripcion() for d in detectarDocumentos([p], {"convenio": "33-PSM-2020"})]
+    assert any("Contrato 002-MCO-GADAM-2021" in n for n in nombres), nombres
+    assert not any(n.startswith("Proceso") for n in nombres), nombres
