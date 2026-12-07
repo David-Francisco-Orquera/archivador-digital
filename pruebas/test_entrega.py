@@ -559,3 +559,23 @@ def test_pedazo_de_otro_documento_va_completo_y_dice_por_que(tmp_path):
     with fitz.open(x.destino) as d:
         assert d.page_count == 2 and "SEGUNDO DESEMBOLSO" in d[0].get_text()
     assert "cita Proceso MCO-GADAMB-2021-002" in x.destino.name, x.destino.name and "Informe" in x.destino.name
+
+
+def test_memorando_que_cita_el_contrato_no_es_el_contrato():
+    """Caso David 2026-12-07: el índice dice «Contrato 003-MCO-GADAM-2021» y salía un memorando
+    que cita ese contrato arriba. Su propio título dice Memorando: no es el contrato."""
+    from salida import extraer_documento as ed
+    memo = ("GOBIERNO\nAUTONOMO\nDESCENTRALIZADO\nMemorando Nro. IMI-OC-2021-01135-M\n"
+            "Ibarra, 10 de junio de 2021\nSe informa que el contratista incumple la Cláusula "
+            "Undécima del contrato N* 003-MCO-GADAM-2021, ya que en sus literales " + "x " * 60)
+    b = ed.preparar("Contrato Nro. 003-MCO-GADAM-2021", None)
+    ok, que = ed.verificar(b, [memo])
+    assert ok is False and "Memorando" in que
+    contrato = ("GOBIERNO AUTONOMO\nCONTRATO Nro. 003-MCO-GADAM-2021\nCOMPARECIENTES\n"
+                "Comparecen a la celebración del presente contrato " + "x " * 60)
+    assert ed.verificar(b, [contrato])[0] is True
+    # un informe del administrador del contrato SÍ es lo que pide un índice que dice «Informe»
+    inf = ("INFORME No 1 ADMINISTRADOR CONTRATO Nº 003-MCO-GADAM-2021\n" + "x " * 60)
+    assert ed.verificar(ed.preparar("Informe Nro. 1 administrador contrato 003-MCO-GADAM-2021",
+                                    None), [inf])[0] is True
+    assert ed.verificar(b, [inf])[0] is False   # índice dice Contrato: el informe no lo es
