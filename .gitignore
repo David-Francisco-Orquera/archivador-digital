@@ -87,3 +87,9 @@ __pycache__/
 /biblioteca/**/build*/
 /biblioteca/**/dist*/
 /biblioteca/**/logs/
+
+# Programa aparte "Envio WhatsApp": solo el codigo (nunca listas de contactos reales ni tokens)
+!/envio_whatsapp/
+/envio_whatsapp/build*/
+/envio_whatsapp/dist*/
+/envio_whatsapp/logs/
