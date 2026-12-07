@@ -34,8 +34,11 @@ FISICO = "Físico - falta escanear"
 EXTRAIDO = "Extraído"
 EXTRAIDO_REVISAR = "Extraído - revisar"
 NO_ADENTRO = "No hallado dentro del PDF"
-ESTADOS_ORDEN = {"No encontrado": 0, NO_ADENTRO: 1, FISICO: 2, "Copiado - revisar": 3,
+NO_COINCIDE = "No es el documento"   # las hojas halladas son otra cosa (p. ej. comprobantes en vez del acta)
+ESTADOS_ORDEN = {"No encontrado": 0, NO_COINCIDE: 1, NO_ADENTRO: 1, FISICO: 2, "Copiado - revisar": 3,
                  EXTRAIDO_REVISAR: 4, "Copiado": 5, EXTRAIDO: 6}
+# en la nota del índice, "ok" junto a las hojas ("págs. 38-42 ok") = el usuario ya lo revisó
+_RE_OK_USUARIO = re.compile(r"\b(?:ok|revisado|verificado)\b", re.IGNORECASE)
 
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _RE_EXT = re.compile(r"\.(" + "|".join(EXTENSIONES) + r")$", re.IGNORECASE)
@@ -812,6 +815,51 @@ def _decidirPdf(ent: EntradaIndice, ped: Pedido, origen: Path, buscador: "Buscad
     return ("paginas" if u.seguro else "paginas?"), u.paginas, obs
 
 
+def _verificarPiezas(ent: EntradaIndice, piezas: list, faltan: list, buscador: "Buscador",
+                     lector: LectorGrandes, convenio: str) -> list:
+    """Revisa que cada PDF (u hojas) que se va a entregar sea de verdad el documento de la fila:
+    su número, o su tipo en el encabezado («Acta…» tiene que decir ACTA). Si no lo es, busca el
+    documento correcto por su contenido en todas las carpetas; si no aparece, NO lo entrega y lo
+    anota como «No es el documento» con lo que en realidad era."""
+    from salida import extraer_documento as ed
+    if ed.esGrupo(ent.documento):
+        return piezas            # filas de varios documentos: cada uno se nombra por lo que es
+    b = ed.preparar(ent.documento, ent.fecha, excluir=[convenio])
+    buenas = []
+    for ped, origen, estado, obs, paginas in piezas:
+        if origen.suffix.lower() != ".pdf" or _RE_OK_USUARIO.search(ped.nota or ""):
+            buenas.append((ped, origen, estado, obs, paginas))
+            continue
+        hojas = list(paginas[:2]) if paginas else [0, 1]
+        n = _paginas(origen, buscador.npags) or 0
+        hojas = [h for h in hojas if h < n] or [0]
+        leido = lector.hojas(origen, hojas)
+        ok, que = ed.verificar(b, leido[0]) if leido else (None, "")
+        if ok is not False:
+            buenas.append((ped, origen, estado, obs, paginas))
+            continue
+        donde = (f"las hojas {ed.rangoTexto(paginas)} de «{origen.name}»" if paginas
+                 else f"«{origen.name}»")
+        es = f"«{que}»" if que else "otro documento"
+        # ¿está el correcto en otro lado?
+        alt = _porContenido(ent, buscador, lector, convenio, set())
+        if alt is not None:
+            p2, h2, seguro2, obs2 = alt
+            leido2 = lector.hojas(p2, list(h2[:2]) if h2 else [0])
+            ok2 = ed.verificar(b, leido2[0])[0] if leido2 else None
+            if ok2 is not False and (p2, tuple(h2 or ())) != (origen, tuple(paginas or ())):
+                buenas.append((ped, p2, EXTRAIDO_REVISAR if h2 else "Copiado - revisar",
+                               f"{donde} no era este documento (era {es}). {obs2}", h2))
+                continue
+        faltan.append(Resultado(
+            ent, ped, NO_COINCIDE, origen,
+            observacion=(f"{donde[:1].upper() + donde[1:]} no es «{ent.documento}»: parece {es}. "
+                         "No se entregó para no poner un documento equivocado. Busque el documento "
+                         "correcto y póngalo en las carpetas; si sí es ese, escriba «ok» junto al "
+                         "archivo o las hojas en el índice. " + obs).strip()))
+    return buenas
+
+
 # ============================================================ entrega
 def _orden(entrada: EntradaIndice) -> date:
     if entrada.fecha:
@@ -1083,6 +1131,9 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
             vistos.add(clave)
             piezas.append((ped, origen, estado, obs, paginas))
 
+        # lo que se va a entregar tiene que SER el documento del índice (pedido de David 2026-12-07)
+        piezas = _verificarPiezas(ent, piezas, faltan, buscador, lector, convenio)
+
         # filas que nombran varios documentos: cada uno por separado con su nombre
         finales: list[tuple] = []   # (pedido, origen, estado, obs, paginas, nombre_doc, fecha)
         for ped, origen, estado, obs, paginas in piezas:
@@ -1169,6 +1220,7 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
         "Hojas con texto buscable (OCR guardado)": capas,
         "No encontrados": sum(r.estado == "No encontrado" for r in resultados),
         "No hallados dentro del PDF": sum(r.estado == NO_ADENTRO for r in resultados),
+        "No eran el documento (no se entregaron)": sum(r.estado == NO_COINCIDE for r in resultados),
         "Físicos (falta escanear)": sum(r.estado == FISICO for r in resultados),
         **({"Informe final": str(informe_final),
             "Citados en el informe (marcados en el PDF)": sum(bool(r.citado) for r in resultados)}
@@ -1301,7 +1353,7 @@ def escribirIndicePdf(destino: Path, resultados: list[Resultado], convenio: str,
 
 
 # ============================================================ completar de a poco
-FALTA = ("No encontrado", NO_ADENTRO, FISICO)
+FALTA = ("No encontrado", NO_ADENTRO, NO_COINCIDE, FISICO)
 
 
 def _firma(p: Path) -> tuple[str, int, int]:
@@ -1410,7 +1462,8 @@ def escribirInforme(ruta: Path, resultados: list[Resultado], resumen: dict,
         ws.cell(1, i).font = Font(bold=True, color="FFFFFF")
         ws.cell(1, i).fill = PatternFill("solid", fgColor="305496")
     colores = {"Copiado": "E2EFDA", "Copiado - revisar": "FFF2CC", "No encontrado": "F8CBAD",
-               FISICO: "DDEBF7", EXTRAIDO: "E2EFDA", EXTRAIDO_REVISAR: "FFF2CC", NO_ADENTRO: "F8CBAD"}
+               FISICO: "DDEBF7", EXTRAIDO: "E2EFDA", EXTRAIDO_REVISAR: "FFF2CC", NO_ADENTRO: "F8CBAD",
+               NO_COINCIDE: "F8CBAD"}
     for r in sorted(resultados, key=lambda r: (ESTADOS_ORDEN[r.estado],
                                                r.destino.name if r.destino else "")):
         ws.append([r.entrada.numero, r.entrada.documento, r.entrada.fecha_texto, r.pedido.nombre,

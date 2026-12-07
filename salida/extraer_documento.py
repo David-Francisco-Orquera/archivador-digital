@@ -143,7 +143,17 @@ class Candidato:
     codigos_hallados: set[str] = field(default_factory=set)
 
 
+def esDebil(clave: str) -> bool:
+    """'001-2022' (solo número y año) aparece por casualidad en cualquier hoja (fechas, cuentas,
+    '0001/2022'...): solo vale si va justo después de «Nro.», «No.», «N°»."""
+    partes = [x for x in clave.strip("_").split("_") if x]
+    return (len(partes) == 2 and all(x.isdigit() for x in partes)
+            and any(len(x) == 4 and x[:2] in ("19", "20") for x in partes))
+
+
 def _buscar(clave: str, texto: str) -> bool:
+    if esDebil(clave):
+        return re.search(rf"_(?:nr0|n0|n|num|numer0)_*{re.escape(clave.strip('_'))}_", texto) is not None
     return clave in texto
 
 
@@ -220,7 +230,7 @@ def ubicar(b: Busqueda, textos: list[str], documentos: list[tuple[list[int], dic
         # aparece el numero en el encabezado de una hoja intermedia
         for i, p in enumerate(paginas[1:], start=1):
             enc = claveCodigo(encabezado(textos[p]))
-            if any(k in enc for k in b.codigos):
+            if any(_buscar(k, enc) for k in b.codigos):
                 c = _puntuar(b, paginas[i:], textos, None)
                 c.motivos.append("empieza en una hoja intermedia")
                 candidatos.append(c)
@@ -395,6 +405,64 @@ def tituloDe(texto: str) -> str:
         titulo = " ".join(palabras)
         return titulo[:1].upper() + titulo[1:]
     return ""
+
+
+# palabras que confirman el tipo en el encabezado (un Reporte SPI no dice "reporte")
+_SINONIMOS = {
+    "reporte": ("reporte", "spi", "banco_central", "transferencia"),
+    "garantia": ("garantia", "poliza"), "poliza": ("poliza", "garantia"),
+    "certificacion": ("certificacion", "certificado"), "certificado": ("certificado", "certificacion"),
+    "impresion": ("impresion", "consulta", "sercop", "compras_publicas"),
+    "registro": ("registro", "asistencia"),
+}
+LINEAS_VERIFICAR = 25      # lineas del inicio de cada hoja donde tiene que verse el tipo
+MIN_TEXTO_VERIFICAR = 80   # menos texto que esto: la hoja no se puede verificar (no se descarta)
+
+
+def queEs(texto: str) -> str:
+    """Qué documento parece la hoja, para explicarlo ('Comprobante de egreso', 'Oficio Nro. 105')."""
+    t = tituloDe(texto)
+    if t:
+        return t
+    for linea in [x.strip() for x in (texto or "").splitlines() if x.strip()][:LINEAS_VERIFICAR]:
+        n = textoNorm(linea)
+        for tipo in TIPOS:
+            if n.startswith("_" + tipo):
+                limpio = re.sub(r"[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9 .,/-]+", " ", linea)
+                limpio = " ".join(limpio.split())[:70]
+                return limpio[:1].upper() + limpio[1:]
+    return ""
+
+
+def verificar(b: Busqueda, textos: list[str]) -> tuple[bool | None, str]:
+    """¿Las hojas elegidas (sus 2 primeras) son el documento que cita el índice?
+    True = sí (su número, o su tipo en el encabezado); False = NO (es otra cosa);
+    None = no se puede saber (sin texto legible, o el índice no dice tipo ni número).
+    Devuelve también qué parece ser la primera hoja, para explicarlo.
+    Pedido de David (2026-12-07): si el informe dice «Acta», al abrir el enlace tiene que verse
+    un acta, no unos comprobantes de pago."""
+    primeras = [t or "" for t in textos[:2]]
+    que = queEs(primeras[0]) if primeras else ""
+    if not any(len(t.strip()) >= MIN_TEXTO_VERIFICAR for t in primeras):
+        return None, que
+    cabeza = textoNorm(" ".join("\n".join(t.splitlines()[:LINEAS_VERIFICAR]) for t in primeras))
+    tipo_ok = (None if not b.tipo else
+               any(("_" + w) in cabeza for w in _SINONIMOS.get(b.tipo, (b.tipo,))))
+    cod = claveCodigo(" ".join(primeras))
+    fuertes = [k for k in b.codigos if not esDebil(k)]
+    enc = claveCodigo(" ".join(encabezado(t) for t in primeras))
+    if any(_buscar(k, enc) for k in fuertes):
+        return True, que          # IMI-OC-2021-00254-M en el encabezado: es ese documento
+    if any(_buscar(k, cod) for k in fuertes) and tipo_ok is not False:
+        return True, que          # más abajo, pero el tipo coincide (o no se sabe)
+    # "Nro. 001-2022" lo tienen el acta, el oficio y el informe de ese año: también el tipo
+    numero = (any(_buscar(k, cod) for k in b.codigos if esDebil(k)) or
+              any(re.search(rf"_(?:nr0|n0|n|num|numer0)_*{n}_", enc) for n in b.numeros))
+    if numero and tipo_ok is not False:
+        return True, que
+    if tipo_ok is None:
+        return None, que
+    return tipo_ok, que
 
 
 def nombreDocumento(meta: dict, tipos_validos, texto: str = "") -> str:

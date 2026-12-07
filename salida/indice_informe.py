@@ -1061,6 +1061,9 @@ class Ubicador:
                 continue      # el archivo es OTRO documento que solo cita a este
             if any(x["ruta"] == p and x["paginas"] == paginas for x in d.ubicaciones):
                 continue
+            # tiene que SER ese documento (un acta, no unos comprobantes que traen su número)
+            if ed.verificar(b, [textos[i] for i in u.paginas[:2]])[0] is False:
+                continue
             fecha_doc = next((m.get("fecha") for pags, m in docs if pags and pags[0] == u.paginas[0]), "")
             d.ubicaciones.append({"archivo": p.name, "ruta": p, "paginas": paginas, "total": total,
                                   "seguro": u.seguro, "nota": u.explicacion, "fecha_doc": fecha_doc or ""})
