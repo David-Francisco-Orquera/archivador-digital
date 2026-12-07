@@ -110,9 +110,9 @@ def test_documentos_citados(tmp_path):
     c = docs["Certificación presupuestaria Nro. 000531"]
     assert c.fecha == date(2020, 8, 20) and "231.000,00" in c.montos
     assert docs["Convenio Nro. 77-PSM-2020"].fecha == date(2020, 8, 24)
-    # enumeraciones "-002, -003 y -004" -> tres procesos
-    for n in ("002", "003", "004"):
-        assert f"Proceso MCO-GADAMB-2021-{n}" in docs
+    # un proceso no es un documento: «se adjudicaron tres procesos…» lo respalda el Oficio
+    assert not any(k.startswith("Proceso") for k in docs)
+    assert "Oficio Nro. 062-2021" in docs
     # "(Oficio Nro. 196-2021)" no se lleva la fecha del modificatorio
     assert docs["Oficio Nro. 196-2021"].fecha is None
     assert docs["Convenio Modificatorio 1"].fecha == date(2021, 4, 23)

@@ -704,6 +704,7 @@ def _nombreSerio(ent: EntradaIndice, origen: Path, archivos_fila: int,
     return ed.nombreSeguro(ent.documento)
 
 
+_RE_PROCESO = re.compile(r"^\s*procesos?\b(?!\s+de\s+pago)", re.IGNORECASE)
 _CARPETAS_SALIDA = re.compile(r"^(ENTREGA_|_REPETIDOS|_REEMPLAZADOS_|\.~)", re.IGNORECASE)
 
 
@@ -1252,6 +1253,16 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
     numero = 0  # solo cuentan los documentos que si se copian (sin huecos)
     for pos, (_, ent) in enumerate(orden, start=1):
         avance(f"Documento {pos} de {len(orden)}: {ent.documento[:60]}")
+        if _RE_PROCESO.match(ent.documento or ""):
+            # índice viejo con filas «Proceso …»: un proceso no es un documento (David 2026-12-07)
+            for ped in ent.pedidos or [Pedido("")]:
+                resultados.append(Resultado(
+                    ent, ped, NO_COINCIDE, observacion=(
+                        "Un proceso de contratación no es un documento: lo respalda su contrato "
+                        "(que lleva el número del proceso) o el oficio que informa la adjudicación. "
+                        "No se entregó nada para esta fila; vuelva a crear el índice desde el "
+                        "informe (la versión nueva ya no pone filas de procesos).")))
+            continue
         escaneado = ent.soporte == "fisico" and incluir_escaneos_fisicos and any(
             _RE_EXT.search(p.nombre) and buscador.candidatos(p)[0] for p in ent.pedidos)
         hallado = None
