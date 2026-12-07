@@ -455,13 +455,20 @@ def tipoPropio(texto: str) -> tuple[str, str]:
         n = textoNorm(linea).strip("_")
         primera = n.split("_")[0]
         if primera not in TIPOS_PROPIOS:
-            continue
+            # OCR pegado: «Pólizade Seguro de Fianzas Nro.», «ACTADE ENTREGA»
+            pegado = next((t for t in TIPOS_PROPIOS if primera.startswith(t)
+                           and primera[len(t):] in ("de", "del", "nro", "no", "n")), "")
+            if not pegado:
+                continue
+            n = pegado + "_" + n[len(pegado):]
+            primera = pegado
         letras = [c for c in linea if c.isalpha()]
         mayus = bool(letras) and sum(c.isupper() for c in letras) / len(letras) >= 0.7
         resto = n[len(primera):].lstrip("_")
         if (mayus or re.match(r"(?:nr0|n0|n|num|numer0)_|\d", resto.replace("o", "0"))
                 or re.match(r"\W*\w+\s*:", linea)                       # «Comprobante: CE»
-                or re.match(r"de_(?:egreso|pago|retencion|ingreso)", resto)):
+                or re.match(r"de_(?:egreso|pago|retencion|ingreso)", resto)
+                or (len(linea) <= 70 and re.search(r"\bN(?:ro|o|º|°)\.?\s*:?\s*(?:\d|$)", linea))):
             return primera, linea
     return "", ""
 
@@ -703,3 +710,20 @@ def hojasQueFaltan(textos: list[str]) -> tuple[list[int], int]:
 def esPedazo(texto: str) -> bool:
     """Hoja con texto que no empieza con un título (va a media página de otro documento)."""
     return len((texto or "").strip()) >= MIN_TEXTO_VERIFICAR and not pareceInicio(texto)
+
+
+
+def esPrimeraHoja(texto: str) -> bool:
+    """Primera hoja de un oficio/memorando de Quipux: trae PARA:/ASUNTO: arriba. Las siguientes
+    repiten el encabezado («Memorando No. X») pero no tienen ASUNTO."""
+    cabeza = textoNorm("\n".join([x for x in (texto or "").splitlines() if x.strip()][:30]))
+    return "_asunto_" in cabeza or "_para_" in cabeza
+
+
+def esContinuacion(b: Busqueda, texto: str) -> bool:
+    """Hoja 2, 3… del MISMO documento suelta en otro archivo: su encabezado repite el número
+    (en el título) y no es una primera hoja."""
+    tit = tituloConNumero(texto)
+    if not tit or not b.codigos or esPrimeraHoja(texto):
+        return False
+    return any(_buscar(k, claveCodigo(tit[1])) for k in b.codigos)

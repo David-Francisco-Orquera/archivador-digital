@@ -678,3 +678,61 @@ def test_no_se_entrega_desde_la_cuarentena_de_repetidos(tmp_path):
     (tmp_path / "01_HABILITANTES").mkdir()
     (tmp_path / "01_HABILITANTES" / "b.pdf").write_bytes(b"%PDF")
     assert [p.name for p in listarArchivos([tmp_path])] == ["b.pdf"]
+
+
+def test_tercera_revision_de_david_33_psm_2020():
+    from salida import extraer_documento as ed
+    relleno = " texto del documento con varias palabras" * 6
+    # póliza con OCR pegado («Pólizade»): es una póliza, no «el proceso»
+    pol = ("Pólizade Seguro de Fianzas Nro. :\n51539\nEndoso:\n0\nSECTOR PUBLICO\n"
+           "Proceso MCO-GADAMB-2021-004 garantía de fiel cumplimiento" + relleno)
+    ok, que = ed.verificar(ed.preparar("Proceso MCO-GADAMB-2021-004", None), [pol])
+    assert ok is False and "liza" in que
+    # hoja 2 de un memorando de Quipux escaneada aparte
+    b = ed.preparar("Memorando PCIS-2020-01251-M", None)
+    h1 = ("ADMINISTRACIÓN 2019 - 2023\nMemorando No. PCIS-2020-01251-M\nPARA: Directora\n"
+          "ASUNTO: Solicitud de transferencia" + relleno + "\n1/2")
+    h2 = ("ADMINISTRACIÓN 2019 - 2023\nMemorando No. PCIS-2020-01251-M\nCon Memorando Nro. "
+          "SC-2020-00557-M se entregan los convenios" + relleno + "\nAtentamente")
+    assert ed.esPrimeraHoja(h1) and not ed.esContinuacion(b, h1)
+    assert ed.esContinuacion(b, h2)
+
+
+def test_memorando_partido_en_dos_archivos_se_une(tmp_path):
+    import pymupdf as fitz
+    from salida.entrega import crearEntrega
+    hab = tmp_path / "o" / "01_HABILITANTES"
+    _expediente(hab / "2020-08-20_Memorando_PCIS-2020-01251-M.pdf",
+                [["Memorando No. PCIS-2020-01251-M", "PARA: Directora Financiera",
+                  "ASUNTO: Solicitud de Transferencia de Recursos del 30% del Convenio",
+                  "FECHA: Ibarra, 02 de septiembre de 2020",
+                  "Por medio del presente me dirijo a usted para solicitar la transferencia.",
+                  "1/2"]])
+    _expediente(hab / "2020-08-31_Memorando_PCIS-2020-01251-M_(2).pdf",
+                [["Memorando No. PCIS-2020-01251-M",
+                  "Con Memorando Nro. SC-2020-00557-M Secretaría General entrega los convenios.",
+                  "Con estos antecedentes solicito la transferencia del 30% del monto total.",
+                  "Atentamente,", "2/2"],
+                 ["CONTROL DE DOCUMENTOS", "CONVENIOS", "FUNCIONARIO RESPONSABLE NOMBRE CARGO"]])
+    idx = tmp_path / "i.docx"
+    _docx(idx, [["19", "Memorando PCIS-2020-01251-M", "02/09/2020",
+                 "2020-08-20_Memorando_PCIS-2020-01251-M.pdf", ""]])
+    x = crearEntrega(idx, [tmp_path / "o"], tmp_path / "E")["resultados"][0]
+    assert "UNIÓ" in x.observacion, x.observacion
+    with fitz.open(x.destino) as d:
+        assert d.page_count == 2 and "ASUNTO" in d[0].get_text() and "Atentamente" in d[1].get_text()
+
+
+def test_proceso_se_nombra_por_lo_que_es(tmp_path):
+    from salida.entrega import crearEntrega
+    hab = tmp_path / "o" / "01_HABILITANTES"
+    _expediente(hab / "SIN_FECHA_Acta_SIN_NUMERO_(18).pdf",
+                [["GOBIERNO AUTÓNOMO DESCENTRALIZADO", "ACTA DE CIERRE DE RECEPCIÓN DE OFERTAS "
+                  "DEL PROCESO MCO-GADAMB-2021-003,", "En la parroquia de Ambuquí se procede al "
+                  "cierre de recepción de ofertas del proceso indicado.", "Para constancia firman."]])
+    idx = tmp_path / "i.docx"
+    _docx(idx, [["37", "Proceso MCO-GADAMB-2021-003", "12/03/2021",
+                 "SIN_FECHA_Acta_SIN_NUMERO_(18).pdf", ""]])
+    x = crearEntrega(idx, [tmp_path / "o"], tmp_path / "E")["resultados"][0]
+    assert "cierre de recepci" in x.destino.name.lower(), x.destino.name
+    assert "no es un documento en sí" in x.observacion

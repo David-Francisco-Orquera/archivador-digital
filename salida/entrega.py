@@ -858,6 +858,60 @@ def _hojasFaltantesEn(b, faltan: list[int], total: int, buscador: "Buscador",
     return hallado
 
 
+def _continuacionesEn(b, buscador: "Buscador", lector: "LectorGrandes", excluir: Path
+                      ) -> list[tuple[Path, int]]:
+    """Hojas 2, 3… del mismo documento sueltas en OTROS archivos (mismo número en el título y
+    sin ASUNTO). Caso David 2026-12-07: Memorando PCIS-2020-01251-M, hoja 1 en un archivo y
+    hoja 2 en otro de 01_HABILITANTES."""
+    from salida import extraer_documento as ed
+    fuertes = [k for k in b.codigos if not ed.esDebil(k)]
+    if not fuertes:
+        return []
+    hallado: list[tuple[Path, int]] = []
+    vistos: set[str] = set()
+    for _, p in buscador.por_ext.get("pdf", []):
+        if p == excluir or any(_CARPETAS_SALIDA.match(x) for x in p.parent.parts):
+            continue
+        if not any(k in lector.claveTodo(p) for k in fuertes):
+            continue
+        leido = lector.documentos(p)
+        if not isinstance(leido, tuple):
+            continue
+        for i, t in enumerate(leido[0]):
+            if ed.esContinuacion(b, t):
+                clave = " ".join((t or "").split())[:400]
+                if clave not in vistos:        # la misma hoja escaneada dos veces: una sola
+                    vistos.add(clave)
+                    hallado.append((p, i))
+        if len(hallado) >= 5:
+            break
+    # por la paginación «2/2» si se lee; si no, como se hallaron
+    def orden(x):
+        t = lector.documentos(x[0])[0][x[1]]
+        pg = ed.paginacion(t)
+        return pg[0] if pg else 99
+    return sorted(hallado, key=orden)
+
+
+def _unirHojas(origen: Path, rango: list[int], extras: list[tuple[Path, int]]) -> Path | None:
+    """PDF temporal con las hojas `rango` de origen + las hojas sueltas de otros archivos."""
+    import tempfile
+    try:
+        import pymupdf as fitz
+        salida = Path(tempfile.mkdtemp(prefix="archivador_unir_")) / origen.name
+        with fitz.open() as nuevo:
+            with fitz.open(str(origen)) as d:
+                for h in rango:
+                    nuevo.insert_pdf(d, from_page=h, to_page=h)
+            for p, h in extras:
+                with fitz.open(str(p)) as d:
+                    nuevo.insert_pdf(d, from_page=h, to_page=h)
+            nuevo.save(str(salida), garbage=3, deflate=True)
+        return salida
+    except Exception:
+        return None
+
+
 MAX_HOJAS_LEER_TODO = 300   # hasta aquí se lee el PDF entero para ver el documento completo
 
 
@@ -906,8 +960,26 @@ def _verificarPiezas(ent: EntradaIndice, piezas: list, faltan: list, buscador: "
             if ok and isinstance(todo, tuple) and todo[0]:
                 rango = pags2 if pags2 else list(range(len(todo[0])))
                 if ed.pareceIncompleto(b, [todo[0][i] for i in rango]):
+                    # 1) las hojas que faltan están sueltas en otro archivo (hoja 2 del memorando
+                    #    escaneada aparte): se unen en un solo PDF
+                    extras = _continuacionesEn(b, buscador, lector, origen)
+                    if extras:
+                        unido = _unirHojas(origen, rango, extras)
+                        if unido is not None:
+                            de = "; ".join(f"hoja {h + 1} de «{p.name}»" for p, h in extras)
+                            buenas.append((ped, unido, "Copiado - revisar",
+                                           f"«{origen.name}» estaba incompleto: se UNIÓ con {de} "
+                                           f"(la continuación del mismo documento). Revise el "
+                                           f"orden de las hojas. {obs}".strip(), None))
+                            continue
                     alt = _porContenido(ent, buscador, lector, convenio, set(), excluir=origen,
                                         min_hojas=len(rango) + 1)
+                    if alt is not None and ed.esPrimeraHoja(todo[0][rango[0]]):
+                        # la copia "completa" tiene que empezar en la primera hoja (con ASUNTO)
+                        l2 = lector.documentos(alt[0])
+                        h0 = (alt[1] or [0])[0]
+                        if isinstance(l2, tuple) and l2[0] and not ed.esPrimeraHoja(l2[0][h0]):
+                            alt = None
                     if alt is not None:
                         p2, h2, _s, obs2 = alt
                         buenas.append((ped, p2, EXTRAIDO_REVISAR if h2 else "Copiado - revisar",
@@ -930,6 +1002,15 @@ def _verificarPiezas(ent: EntradaIndice, piezas: list, faltan: list, buscador: "
                                "cierre ni firmas. No se halló una copia completa en las carpetas: "
                                "búsquela (Secretaría / expediente) y póngala en las carpetas. "
                                + obs).strip()
+            if not b.tipo and ok and que and nombres is not None:
+                # «Proceso MCO-…» no es un documento: el archivo se llama por lo que ES
+                # (Acta de cierre de recepción de ofertas del proceso…), no «Proceso …»
+                nombres[(origen, tuple((pags2 if ampliado else paginas) or ()))] = que
+                obs = (f"«{ent.documento}» no es un documento en sí: se entregó «{que}», que "
+                       f"lleva ese número en su título. Revise si es lo que quiere citar el "
+                       f"informe. {obs}").strip()
+                if estado in ("Copiado", EXTRAIDO):
+                    estado = "Copiado - revisar" if not paginas else EXTRAIDO_REVISAR
             if ampliado and pags2 != paginas:
                 obs = (f"Las hojas halladas empezaban a media página: se entregó el documento "
                        f"completo (hojas {ed.rangoTexto(pags2)} de «{origen.name}»). {obs}").strip()
@@ -1272,6 +1353,11 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                 base = Path(nombreSeguro(nombres_reales.get((origen, tuple(paginas)))
                                          or ent.documento or origen.stem) + ".pdf")
                 nombre = nombreLegible(pre, base, ent.fecha or _fechaDelArchivo(ent, origen))
+            elif nombres_reales.get((origen, ())):
+                # archivo entero que NO es lo que dice el índice (Proceso → Acta de cierre…)
+                nombre = nombreLegible(pre, Path(nombreSeguro(nombres_reales[(origen, ())])
+                                                 + origen.suffix.lower()),
+                                       _fechaDelArchivo(ent, origen))
             else:
                 nombre = nombreLegible(pre, Path(_nombreSerio(ent, origen, len(finales), lector)
                                                  + origen.suffix.lower()),
