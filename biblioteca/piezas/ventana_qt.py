@@ -193,16 +193,13 @@ def pedir_clave_si_hace_falta(lic, padre=None) -> bool:
 
 
 def revisar_caducidad(cad, padre=None) -> bool:
-    """False si el programa ya caducó (después de mostrar el aviso). Los últimos días solo avisa."""
+    """False si el programa ya caducó (después de mostrar el aviso). Mientras esté vigente no dice nada."""
     if cad is None:
         return True
     est = cad.estado()
-    texto = cad.mensaje(est)
     if not est["vigente"]:
-        QMessageBox.critical(padre, "Programa vencido", texto)
+        QMessageBox.critical(padre, "Programa vencido", cad.mensaje(est))
         return False
-    if texto:
-        QMessageBox.information(padre, "Aviso", texto)
     return True
 
 
@@ -220,15 +217,24 @@ def _vigilar_caducidad(cad, ventana) -> None:
     ventana._timer_caducidad.start(30 * 60 * 1000)
 
 
-def arrancar(clase_ventana, diagnostico=None, licencia=None, nombre: str | None = None, caducidad=None) -> int:
-    """main() de todos los programas: --diagnostico [--silencioso], idioma español, estilo Fusion,
-    errores en ventana y en el log, caducidad, licencia, y salida completa (sin procesos colgados).
-    El diagnóstico (datos ficticios) corre aunque el programa haya caducado."""
+def arrancar(clase_ventana, diagnostico=None, licencia=None, nombre: str | None = None, caducidad=None,
+             actualizar: bool = True) -> int:
+    """main() de todos los programas: --diagnostico [--silencioso], versión nueva al abrir, idioma español,
+    estilo Fusion, errores en ventana y en el log, caducidad, licencia, y salida completa (sin procesos colgados).
+    El diagnóstico (datos ficticios) corre aunque el programa haya caducado. Si hay versión nueva se
+    actualiza ANTES de revisar la caducidad: así una versión vencida se cambia sola por la nueva."""
     if nombre:
         rutas.NOMBRE = nombre
     if "--diagnostico" in sys.argv and diagnostico is not None:
         cierre.salida_final(diagnostico("--silencioso" in sys.argv))
     log_ = rutas.configurar_log()
+    if actualizar:
+        from . import actualizacion
+        try:
+            if actualizacion.actualizar_al_abrir():
+                cierre.salida_final(0)
+        except Exception:  # noqa: BLE001 - nunca impedir que el programa abra
+            log_.exception("buscar versión nueva al abrir")
     QLocale.setDefault(QLocale(QLocale.Language.Spanish, QLocale.Country.Ecuador))
     QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True)
     app = QApplication(sys.argv)
