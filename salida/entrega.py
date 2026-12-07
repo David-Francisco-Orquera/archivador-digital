@@ -360,6 +360,7 @@ class Buscador:
         self.orden = {p: i for i, p in enumerate(archivos)}
         self.huellas: dict = {}
         self.npags: dict = {}
+        self.manuales: set[Path] = set()   # puestos a mano en la carpeta de entrega
 
     def candidatos(self, pedido: Pedido) -> tuple[list[Path], str]:
         """(rutas distintas en contenido, tipo de coincidencia: exacta|tolerante|parecida|'')"""
@@ -716,11 +717,14 @@ def _porContenido(ent: EntradaIndice, buscador: "Buscador", lector: LectorGrande
     if not (b.codigos or b.numeros):
         return None   # solo con tipo y fecha, en todas las carpetas, se confundiria
     pdfs = [p for _, p in buscador.por_ext.get("pdf", [])
-            if not any(_CARPETAS_SALIDA.match(x) for x in p.parent.parts)]
+            if p in buscador.manuales or not any(_CARPETAS_SALIDA.match(x) for x in p.parent.parts)]
+
+    def prioridad0(p: Path):
+        return 0 if p in buscador.manuales else 1   # lo que el usuario puso a mano, primero
 
     def prioridad(p: Path):
         k = ed.claveCodigo(p.stem)
-        return (0 if any(c in k for c in b.codigos) else
+        return (prioridad0(p), 0 if any(c in k for c in b.codigos) else
                 1 if ent.fecha and _fechaDelNombre(p.name) == ent.fecha else 2,
                 p in ya_usados, buscador.orden[p])
 
@@ -841,7 +845,8 @@ def _hojasFaltantesEn(b, faltan: list[int], total: int, buscador: "Buscador",
         return []
     hallado: list[str] = []
     for _, p in buscador.por_ext.get("pdf", []):
-        if p == excluir or any(_CARPETAS_SALIDA.match(x) for x in p.parent.parts):
+        if p == excluir or (p not in buscador.manuales and
+                            any(_CARPETAS_SALIDA.match(x) for x in p.parent.parts)):
             continue
         if not any(k in lector.claveTodo(p) for k in fuertes):
             continue
@@ -870,7 +875,8 @@ def _continuacionesEn(b, buscador: "Buscador", lector: "LectorGrandes", excluir:
     hallado: list[tuple[Path, int]] = []
     vistos: set[str] = set()
     for _, p in buscador.por_ext.get("pdf", []):
-        if p == excluir or any(_CARPETAS_SALIDA.match(x) for x in p.parent.parts):
+        if p == excluir or (p not in buscador.manuales and
+                            any(_CARPETAS_SALIDA.match(x) for x in p.parent.parts)):
             continue
         if not any(k in lector.claveTodo(p) for k in fuertes):
             continue
@@ -1085,13 +1091,17 @@ def _fechaDelArchivo(entrada: EntradaIndice, archivo: Path) -> date | None:
     return propia
 
 
-def nombreLegible(prefijo: str, archivo: Path, fecha: date | None) -> str:
+def nombreLegible(prefijo: str, archivo: Path, fecha: date | None, sin_fecha: bool = False) -> str:
     """'01 - 23 dic 2020 - Acta sin número.pdf': sin la fecha vieja del inicio,
-    sin guiones bajos y con la fecha escrita para leerla de un vistazo."""
+    sin guiones bajos y con la fecha escrita para leerla de un vistazo. Con `sin_fecha`, un
+    documento sin fecha dice «sin fecha» en su lugar (todos los nombres con el mismo formato:
+    N.º - fecha - documento; pedido de David 2026-12-07)."""
     resto = _RE_FECHA_INICIO.sub("", archivo.stem)
     resto = " ".join(resto.replace("_", " ").split())
     resto = re.sub(r"\bSIN N[UÚ]MERO\b", "sin número", resto, flags=re.IGNORECASE)
-    partes = [prefijo] + ([fechaLegible(fecha)] if fecha else []) + ([resto] if resto else [])
+    resto = re.sub(r"\s*\bsin fecha\b\s*", " ", resto, flags=re.IGNORECASE).strip() if sin_fecha else resto
+    marca = [fechaLegible(fecha)] if fecha else (["sin fecha"] if sin_fecha else [])
+    partes = [prefijo] + marca + ([resto] if resto else [])
     return " - ".join(partes) + archivo.suffix.lower()
 
 
@@ -1111,6 +1121,46 @@ def nombreSugerido(convenio: str, padre: str | Path | None = None) -> str:
 
 
 _RE_ARCHIVO_ENTREGA = re.compile(r"^(\d+(-\d+)? - |00_INDICE_|0+_)")
+
+
+def _fechaLeida(origen: Path, paginas, lector: "LectorGrandes", obs: str) -> tuple[date | None, str]:
+    """Fecha leída de la primera hoja del documento (facturas: «Fecha de emisión» o la de
+    autorización del SRI) cuando ni el índice ni el nombre del archivo la dan."""
+    if origen.suffix.lower() != ".pdf":
+        return None, obs
+    try:
+        leido = lector.hojas(origen, [(paginas or [0])[0]])
+        texto = leido[0][0] if leido else ""
+        if not texto.strip():
+            return None, obs
+        from extraccion.metadatos import ExtractorMetadatos
+        v = ExtractorMetadatos().extraerFecha(texto).get("valor")
+        f = date.fromisoformat(v) if v else None
+    except Exception:
+        return None, obs
+    if not f or not (2000 <= f.year <= date.today().year):
+        return None, obs
+    return f, (f"Fecha {fechaLegible(f)} leída del propio documento (el índice no la da). "
+               + obs).strip()
+
+
+_RE_FORMATO_ENTREGA = re.compile(
+    r"^\d{2,}(?:-\d+)? - (?:\d{2} (?:ene|feb|mar|abr|may|jun|jul|ago|sep|oct|nov|dic) \d{4}|"
+    r"sin fecha) - .+\.\w+$")
+
+
+def tieneFormato(nombre: str) -> bool:
+    """«NN - dd mmm aaaa - Documento.pdf» o «NN - sin fecha - Documento.pdf»."""
+    return bool(_RE_FORMATO_ENTREGA.match(nombre))
+
+
+def archivosManuales(carpeta: Path) -> list[Path]:
+    """Documentos que el usuario puso a mano en la carpeta de entrega (no los hizo el programa)."""
+    if not carpeta.is_dir():
+        return []
+    return sorted(p for p in carpeta.iterdir()
+                  if p.is_file() and _RE_EXT.search(p.name) and not p.name.startswith(("~$", "."))
+                  and not esArchivoDeEntrega(p.name) and not _RE_INFORME_NOMBRE.search(_sinTildes(p.stem)))
 
 
 def esArchivoDeEntrega(nombre: str) -> bool:
@@ -1173,10 +1223,15 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
     antes = revisionAnterior(carpeta_final) if actualizar else None
     avance("Buscando archivos en las carpetas elegidas…")
     archivos = listarArchivos(carpetas, excluir=[carpeta_final, destino])
+    # archivos que el usuario puso A MANO en la carpeta de entrega (encontró, escaneó o bajó un
+    # documento que faltaba): se ubican en su fila y quedan con el nombre correcto
+    manuales = archivosManuales(carpeta_final) if actualizar else []
+    archivos = manuales + archivos
     # el informe final, sus versiones e índices no son respaldo: no se copian ni se buscan adentro
     archivos, informes = quitarInformes(archivos, Path(informe_final) if informe_final else None,
                                         cache_ruta)
     buscador = Buscador(archivos)
+    buscador.manuales = set(manuales)
     lector = LectorGrandes(config, cache_ruta, avance)
     marcador = _Marcador(informe_final, convenio, config, avance) if informe_final else None
     # cuantas filas del indice citan cada archivo (si varias citan el mismo, es un expediente)
@@ -1251,6 +1306,14 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                     por_contenido.append((ped, p_h, (EXTRAIDO if seguro_h else EXTRAIDO_REVISAR)
                                           if hojas_h else "Copiado - revisar",
                                           "No hay ningún archivo con ese nombre. " + obs_h, hojas_h))
+                    continue
+                a_mano = [x for x in buscador.porDocumento(ent.documento) if x in buscador.manuales
+                          and x not in usados_origen]
+                if a_mano:
+                    por_contenido.append((ped, a_mano[0], "Copiado - revisar",
+                                          f"Puesto a mano en la carpeta de entrega como "
+                                          f"«{a_mano[0].name}»; su nombre coincide con el documento.",
+                                          None))
                     continue
                 faltan.append(Resultado(ent, ped, "No encontrado",
                                         observacion="No hay ningún archivo con ese nombre "
@@ -1352,16 +1415,20 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                 # con el nombre del documento tal como esta en el indice
                 base = Path(nombreSeguro(nombres_reales.get((origen, tuple(paginas)))
                                          or ent.documento or origen.stem) + ".pdf")
-                nombre = nombreLegible(pre, base, ent.fecha or _fechaDelArchivo(ent, origen))
-            elif nombres_reales.get((origen, ())):
-                # archivo entero que NO es lo que dice el índice (Proceso → Acta de cierre…)
-                nombre = nombreLegible(pre, Path(nombreSeguro(nombres_reales[(origen, ())])
-                                                 + origen.suffix.lower()),
-                                       _fechaDelArchivo(ent, origen))
+                f_n = ent.fecha or _fechaDelArchivo(ent, origen)
+                if not f_n:
+                    f_n, obs = _fechaLeida(origen, paginas, lector, obs)
+                nombre = nombreLegible(pre, base, f_n, sin_fecha=True)
             else:
-                nombre = nombreLegible(pre, Path(_nombreSerio(ent, origen, len(finales), lector)
-                                                 + origen.suffix.lower()),
-                                       _fechaDelArchivo(ent, origen))
+                if nombres_reales.get((origen, ())):
+                    # archivo entero que NO es lo que dice el índice (Proceso → Acta de cierre…)
+                    base = Path(nombreSeguro(nombres_reales[(origen, ())]) + origen.suffix.lower())
+                else:
+                    base = Path(_nombreSerio(ent, origen, len(finales), lector) + origen.suffix.lower())
+                f_n = _fechaDelArchivo(ent, origen)
+                if not f_n:
+                    f_n, obs = _fechaLeida(origen, None, lector, obs)
+                nombre = nombreLegible(pre, base, f_n, sin_fecha=True)
             extra = 2
             while nombre.lower() in usados:
                 base = Path(nombre)
@@ -1401,6 +1468,31 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
             indice_pdf = carpeta_final / sinc["nombres"].get(indice_pdf.name, indice_pdf.name)
         destino = carpeta_final
 
+    # lo puesto a mano que ya quedó con su nombre correcto: el original sale de la carpeta
+    # (Papelera o _REEMPLAZADOS_), para que no quede el documento dos veces
+    renombrados, sueltos = [], []
+    if manuales:
+        from salida.actualizar_carpeta import _retirar
+        momento = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+        usados_m = {r.origen: r for r in resultados if r.origen in buscador.manuales and r.destino}
+        for m in manuales:
+            r = usados_m.get(m)
+            if r is not None and m.exists() and m != r.destino and r.destino.exists():
+                try:
+                    _retirar(m, destino, momento)
+                    renombrados.append(f"«{m.name}» → «{r.destino.name}»")
+                    r.observacion = (f"Lo puso a mano como «{m.name}»: se le cambió el nombre al "
+                                     f"de la fila {r.entrada.numero} del índice. {r.observacion}").strip()
+                except OSError:
+                    pass
+            elif r is None:
+                sueltos.append(m.name)
+    # todos los archivos de la carpeta con el mismo formato: «N.º - fecha - documento»
+    sin_formato = sorted(p.name for p in destino.iterdir()
+                         if p.is_file() and _RE_EXT.search(p.name) and esArchivoDeEntrega(p.name)
+                         and not p.name.startswith(("00_INDICE_", "0_", "00_"))
+                         and not tieneFormato(p.name))
+
     informe = Path(str(destino) + SUFIJO_INFORME)
     progreso = compararConAnterior(antes, resultados, carpetas, archivos)
     resumen = {
@@ -1424,6 +1516,11 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
         "Índice en PDF (clic para abrir cada documento)": indice_pdf.name if indice_pdf else
         "No se pudo crear",
         **({"Carpeta existente": actualizada} if actualizada else {}),
+        **({"Puestos a mano y renombrados": "; ".join(renombrados)} if renombrados else {}),
+        **({"Puestos a mano que no son de ninguna fila del índice": "; ".join(sueltos)}
+           if sueltos else {}),
+        "Nombres con formato «N.º - fecha - documento»": (
+            "todos" if not sin_formato else "faltan: " + "; ".join(sin_formato)),
         "Estado del índice": textoAvance(progreso),
         **({"Revisión anterior": antes["fecha"],
             "Encontrados ahora (antes faltaban)": "; ".join(

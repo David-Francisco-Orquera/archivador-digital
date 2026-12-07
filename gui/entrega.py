@@ -401,6 +401,14 @@ class PantallaEntrega(QWidget):
                     "amarillo lo que cita el informe final." if s.get("Informe final") else "")
                  + (f" Índice con enlaces: «{r['indice_pdf'].name}» (clic en un documento y se "
                     "abre)." if r.get("indice_pdf") else ""))
+        if s.get("Puestos a mano y renombrados"):
+            texto += (f" Lo que usted puso a mano quedó con su nombre correcto: "
+                      f"{s['Puestos a mano y renombrados']}.")
+        if s.get("Puestos a mano que no son de ninguna fila del índice"):
+            texto += (" Puestos a mano que no corresponden a ninguna fila (no se tocaron): "
+                      f"{s['Puestos a mano que no son de ninguna fila del índice']}.")
+        if str(s.get("Nombres con formato «N.º - fecha - documento»", "todos")) != "todos":
+            texto += f" Nombres sin el formato: {s['Nombres con formato «N.º - fecha - documento»']}."
         if (s["No encontrados"] or s["Copiados para revisar"] or s["Físicos (falta escanear)"]
                 or s["Extraídos para revisar"] or s["No hallados dentro del PDF"]):
             texto += " Vea el informe."
