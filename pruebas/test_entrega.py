@@ -220,7 +220,8 @@ def test_extrae_solo_el_documento_del_pdf_grande(tmp_path):
              + relleno(3)[:1]                                                            # 11
              + [["ACTA DE ENTREGA RECEPCIÓN", "Ibarra, 5 de mayo de 2021",               # 12-13
                  "En la parroquia Ambuquí se reúnen las partes para la entrega de la obra.",
-                 "Texto del acta con varias palabras para que la hoja tenga contenido real."]] * 2)
+                 "Texto del acta con varias palabras para que la hoja tenga contenido real.",
+                 "Para constancia firman las partes."]] * 2)
     grande = "1401 GAD PARROQUIAL RURAL AMBUQUI 33-PSM-2020.pdf"
     origen = tmp_path / "o"
     _expediente(origen / grande, hojas)
@@ -579,3 +580,67 @@ def test_memorando_que_cita_el_contrato_no_es_el_contrato():
     assert ed.verificar(ed.preparar("Informe Nro. 1 administrador contrato 003-MCO-GADAM-2021",
                                     None), [inf])[0] is True
     assert ed.verificar(b, [inf])[0] is False   # índice dice Contrato: el informe no lo es
+
+
+def test_seis_casos_de_david_33_psm_2020():
+    """Revisión de David (2026-12-07) de la entrega del 33-PSM-2020."""
+    from salida import extraer_documento as ed
+    relleno = " texto del documento con varias palabras" * 6
+    # 5) memorando PCIS que en su primera línea cita el memorando SC: no es el SC
+    memo = ("ADMINISTRACIÓN 2019 - 2023\nMemorando No. PCIS-2020-01251-M\nCon Memorando Nro. "
+            "SC-2020-00557-M 31 de Agosto del 2020 Secretaria General hace la entrega" + relleno)
+    assert ed.verificar(ed.preparar("Memorando SC-2020-00557-M", None), [memo])[0] is False
+    assert ed.verificar(ed.preparar("Memorando PCIS-2020-01251-M", None), [memo])[0] is True
+    # 3) oficio que nombra el proceso: el número de su título es otro
+    of = ("GAD PARROQUIAL\nOficio Nº 105-2021 GAD. AMBUQUI\nAmbuquí, 11 de marzo del 2021\n"
+          "CONTRATISTA PROCESO: MCO-GADAMB-2021-002" + relleno)
+    assert ed.verificar(ed.preparar("Proceso MCO-GADAMB-2021-002", None), [of])[0] is False
+    assert ed.verificar(ed.preparar("Oficio Nro. 105-2021", None), [of])[0] is True
+    # 2) comprobante de egreso que dice «ANTICIPO DEL CONVENIO NO. 33-PSM-2020»
+    ce = ("GOBIERNO AUTONOMO SAN MIGUEL DE IBARRA\nC EGRES0/2020/1401\nComprobante: CE\n"
+          "Detalle del Comprobante: ANTICIPO DEL CONVENIO NO. 33-PSM-2020" + relleno)
+    conv = ed.preparar("Convenio Nro. 33-PSM-2020", None)
+    assert ed.verificar(conv, [ce])[0] is False
+    assert ed.verificar(conv, ["ADMINISTRACIÓN\nCONVENIO 33-PSM-2020\nCONVENIO DE TRANSFERENCIA"
+                               + relleno])[0] is True
+    # 6) hoja a media página de un informe que menciona el contrato: no es el contrato
+    inf = ["INFORME DE TERCER DESEMBOLSO\nConvenio 33-PSM-2020" + relleno,
+           "28 de mayo del 2021, mediante oficio, terminación de los trabajos del contrato Nro. "
+           "002-MCO-GADAM-2021, se informa al Sr. Juan García" + relleno]
+    ok, que, hojas, ampliado = ed.comprobar(ed.preparar("Contrato 002-MCO-GADAM-2021", None), inf, [1])
+    assert ok is False and ampliado and hojas == [0, 1] and "Informe" in que
+    # sin el inicio a la vista tampoco se puede afirmar que sea el contrato
+    assert ed.comprobar(ed.preparar("Contrato 002-MCO-GADAM-2021", None), inf[1:], [0])[0] is not True
+    # 1) su propio informe de visita no es respaldo de la consultoría que menciona
+    assert ed.esTrabajoPropio("Informe_Visita_Convenio_33-PSM-2020_Ambuqui-signed.pdf")
+    assert ed.esTrabajoPropio("x.pdf", "REUNIÓN DE TRABAJO PARA LA LIQUIDACIÓN DEL CONVENIO NRO. 33")
+    assert not ed.esTrabajoPropio("2020-08-20_Acta_21-2020.pdf", "ACTA NRO. 21-2020")
+    assert ed.pideTrabajoPropio("Informe de visita al convenio 33-PSM-2020")
+    # 4) acta de una hoja que se corta en los considerandos
+    acta = ed.preparar("Acta Nro. 21-2020", None)
+    assert ed.pareceIncompleto(acta, ["ACTA NRO. 21-2020\nCONSIDERANDO:\nQue," + relleno])
+    assert not ed.pareceIncompleto(acta, ["ACTA NRO. 21-2020" + relleno + "\nLo certifico."])
+
+
+def test_acta_incompleta_busca_copia_completa(tmp_path):
+    from salida.entrega import crearEntrega
+    corta = tmp_path / "o" / "01_HABILITANTES" / "2020-08-20_Acta_21-2020.pdf"
+    _expediente(corta, [["ACTA NRO. 21-2020", "SESION ORDINARIA 19, 20 DE AGOSTO DEL 2020",
+                         "CONSIDERANDO:", "Que, la Constitución de la República establece la "
+                         "distribución de recursos entre los gobiernos autónomos descentralizados"]])
+    larga = tmp_path / "o" / "05_FINANCIERO" / "EXPEDIENTE.pdf"
+    _expediente(larga, [_oficio("1-OTRO-2021", "2 de abril de 2021"),
+                        ["ACTA NRO. 21-2020", "SESION ORDINARIA 19, 20 DE AGOSTO DEL 2020",
+                         "CONSIDERANDO:", "Que, la Constitución de la República establece la "
+                         "distribución de recursos entre los gobiernos autónomos descentralizados"],
+                        ["RESUELVE:", "Dar por conocida el Acta de Acuerdo suscrita entre el GAD "
+                         "Municipal y el GAD Parroquial de Ambuquí para la transferencia.",
+                         "Lo certifico.", "SECRETARIO GENERAL"],
+                        _oficio("2-OTRO-2021", "3 de abril de 2021")])
+    idx = tmp_path / "i.docx"
+    _docx(idx, [["9", "Acta Nro. 21-2020", "20/08/2020", corta.name, ""]])
+    x = crearEntrega(idx, [tmp_path / "o"], tmp_path / "E")["resultados"][0]
+    assert "incompleto" in x.observacion and "EXPEDIENTE.pdf" in x.observacion, x.observacion
+    import pymupdf as fitz
+    with fitz.open(x.destino) as d:
+        assert d.page_count == 2 and "Lo certifico" in d[1].get_text()

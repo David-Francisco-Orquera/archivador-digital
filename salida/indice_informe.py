@@ -1022,6 +1022,7 @@ class Ubicador:
             return
         patrones = [re.compile(rf"_(?:nr0|n0|n)_*0*{n}_") for n in b.numeros]
         vistos: set[str] = set()
+        citas: list[str] = []       # documentos que solo lo MENCIONAN (para explicarlo)
         for p in sorted(self.pdfs, key=self._orden):
             if len(d.ubicaciones) >= maximo:
                 break
@@ -1061,19 +1062,24 @@ class Ubicador:
                 continue      # el archivo es OTRO documento que solo cita a este
             if any(x["ruta"] == p and x["paginas"] == paginas for x in d.ubicaciones):
                 continue
-            # tiene que SER ese documento (un acta, no unos comprobantes que traen su número)
-            if ed.verificar(b, [textos[i] for i in u.paginas[:2]])[0] is False:
+            # su propio informe de visita / reunión menciona el documento, no lo es
+            if ed.esTrabajoPropio(p.name, textos[u.paginas[0]]) and \
+                    not ed.pideTrabajoPropio(texto):
+                continue
+            # tiene que SER ese documento (un acta, no unos comprobantes que traen su número;
+            # el número en su título, no un memorando que lo cita)
+            ok, que, hojas, ampliado = ed.comprobar(b, textos, u.paginas)
+            if ok is False:
+                if que and not b.tipo:
+                    citas.append(f"«{que}» ({p.name}, {textoPaginas(hojas or u.paginas, total)})")
                 continue
             nota_u = u.explicacion
-            # un pedazo de otro documento (el proceso mencionado en la hoja 2 de un informe):
-            # va el documento completo y se dice dónde se menciona
-            comp = ed.documentoCompleto(textos, u.paginas) if paginas else None
-            if comp:
-                paginas = comp[0] if len(comp[0]) < total else None
-                nota_u = (f"no tiene documento propio: se menciona en la hoja {u.paginas[0] + 1} de "
-                          f"«{comp[1] or 'otro documento'}» (va ese documento completo)")
-                d.revisar.append(f"se menciona dentro de «{comp[1] or 'otro documento'}», no es un "
-                                 "documento propio")
+            comp = None
+            if ampliado and hojas:
+                comp = hojas
+                paginas = hojas if len(hojas) < total else None
+                nota_u += "; las hojas halladas eran parte de un documento más largo: va completo"
+                d.revisar.append("se tomó el documento completo: revise que sea el correcto")
             fecha_doc = next((m.get("fecha") for pags, m in docs if pags and pags[0] == u.paginas[0]), "")
             d.ubicaciones.append({"archivo": p.name, "ruta": p, "paginas": paginas, "total": total,
                                   "seguro": u.seguro and not comp, "nota": nota_u,
@@ -1089,7 +1095,9 @@ class Ubicador:
                     d.fecha_del_documento = True
                     break
         self._elegirUna(d)
-        if not d.ubicaciones:
+        if not d.ubicaciones and citas:
+            d.revisar.append("no tiene documento propio; solo se menciona en " + "; ".join(citas[:3]))
+        elif not d.ubicaciones:
             d.revisar.append("no se encontró en las carpetas revisadas")
         elif not any(x["seguro"] for x in d.ubicaciones):
             d.revisar.append("ubicación dudosa: confirme el archivo y las hojas")

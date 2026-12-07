@@ -706,7 +706,7 @@ _CARPETAS_SALIDA = re.compile(r"^(ENTREGA_|_REPETIDOS|_REEMPLAZADOS_|\.~)", re.I
 
 
 def _porContenido(ent: EntradaIndice, buscador: "Buscador", lector: LectorGrandes, convenio: str,
-                  ya_usados: set[Path]):
+                  ya_usados: set[Path], excluir: Path | None = None, min_hojas: int = 0):
     """Busca el documento de la fila por lo que DICE (número en el encabezado, fecha, tipo)
     en todos los PDF de las carpetas, aunque el archivo tenga otro nombre (p. ej. lo
     escaneado y separado por el Archivador). Devuelve (pdf, hojas|None, seguro, obs) o None."""
@@ -730,7 +730,7 @@ def _porContenido(ent: EntradaIndice, buscador: "Buscador", lector: LectorGrande
             h = _huella(p, buscador.huellas)
         except OSError:
             continue
-        if h in vistos:
+        if h in vistos or p == excluir:
             continue
         vistos.add(h)
         todo = lector.claveTodo(p)
@@ -743,6 +743,18 @@ def _porContenido(ent: EntradaIndice, buscador: "Buscador", lector: LectorGrande
         u = ed.ubicar(b, textos, docs)
         if u is None:
             continue
+        if ed.esTrabajoPropio(p.name, textos[u.paginas[0]] if textos else "") and \
+                not ed.pideTrabajoPropio(ent.documento):
+            continue        # su propio informe de visita menciona el documento, no lo es
+        ok, _que, hojas, ampliado = ed.comprobar(b, textos, u.paginas)
+        if ok is not True:
+            continue        # tiene que SER ese documento, no otro que lo cita
+        if ampliado:
+            u.paginas = hojas
+            u.explicacion += "; se tomó el documento completo"
+        if len(u.paginas) < min_hojas or (min_hojas and ed.pareceIncompleto(
+                b, [textos[i] for i in u.paginas])):
+            continue        # se busca una copia COMPLETA
         n = len(textos)
         if len(u.paginas) >= n:
             return p, None, u.seguro, (f"Se halló por su contenido en «{p.name}» "
@@ -815,12 +827,16 @@ def _decidirPdf(ent: EntradaIndice, ped: Pedido, origen: Path, buscador: "Buscad
     return ("paginas" if u.seguro else "paginas?"), u.paginas, obs
 
 
+MAX_HOJAS_LEER_TODO = 300   # hasta aquí se lee el PDF entero para ver el documento completo
+
+
 def _verificarPiezas(ent: EntradaIndice, piezas: list, faltan: list, buscador: "Buscador",
                      lector: LectorGrandes, convenio: str, nombres: dict | None = None) -> list:
     """Revisa que cada PDF (u hojas) que se va a entregar sea de verdad el documento de la fila:
-    su número, o su tipo en el encabezado («Acta…» tiene que decir ACTA). Si no lo es, busca el
+    su número en el TÍTULO, o su tipo («Acta…» tiene que decir ACTA). Si no lo es, busca el
     documento correcto por su contenido en todas las carpetas; si no aparece, NO lo entrega y lo
-    anota como «No es el documento» con lo que en realidad era."""
+    anota como «No es el documento» con lo que en realidad era. Filas sin tipo de documento
+    («Proceso MCO-…») sin documento propio: va el documento que lo cita, nombrado por lo que es."""
     from salida import extraer_documento as ed
     if ed.esGrupo(ent.documento):
         return piezas            # filas de varios documentos: cada uno se nombra por lo que es
@@ -830,28 +846,51 @@ def _verificarPiezas(ent: EntradaIndice, piezas: list, faltan: list, buscador: "
         if origen.suffix.lower() != ".pdf" or _RE_OK_USUARIO.search(ped.nota or ""):
             buenas.append((ped, origen, estado, obs, paginas))
             continue
-        hojas = list(paginas[:2]) if paginas else [0, 1]
+        ok, que, pags2, ampliado = None, "", paginas, False
         n = _paginas(origen, buscador.npags) or 0
-        hojas = [h for h in hojas if h < n] or [0]
-        leido = lector.hojas(origen, hojas)
-        ok, que = ed.verificar(b, leido[0]) if leido else (None, "")
+        if origen in lector.leidos or n <= MAX_HOJAS_LEER_TODO:
+            todo = lector.documentos(origen)
+        else:   # PDF enorme aún no leído: solo las hojas halladas
+            hojas = [h for h in (list(paginas[:2]) if paginas else [0, 1]) if h < n] or [0]
+            leido = lector.hojas(origen, hojas)
+            todo = None
+            if leido:
+                textos = [""] * n
+                for h, t in zip(hojas, leido[0]):
+                    textos[h] = t
+                todo = (textos, None)
+        if isinstance(todo, tuple) and todo[0]:
+            textos = todo[0]
+            ok, que, pags2, ampliado = ed.comprobar(b, textos, paginas)
+            primera = textos[(pags2 or [0])[0]] if textos else ""
+            propio = ed.esTrabajoPropio(origen.name, primera) and not ed.pideTrabajoPropio(ent.documento)
+            if propio:
+                ok, que = False, f"su propio informe ({que or origen.stem})"
+        else:
+            propio = ed.esTrabajoPropio(origen.name) and not ed.pideTrabajoPropio(ent.documento)
+            if propio:
+                ok, que = False, f"su propio informe ({origen.stem})"
         if ok is not False:
-            # un PEDAZO de otro documento (la hoja 2 de un informe que solo menciona el proceso):
-            # se entrega ese documento completo y se dice por qué está ahí
-            if paginas and leido and len((leido[0][0] or "").strip()) >= ed.MIN_TEXTO_VERIFICAR \
-                    and not ed.pareceInicio(leido[0][0]):
-                todo = lector.documentos(origen)
-                comp = ed.documentoCompleto(todo[0], paginas) if isinstance(todo, tuple) else None
-                if comp:
-                    hojas2, que2 = comp
-                    cual = f"«{que2}»" if que2 else "otro documento"
-                    obs = (f"«{ent.documento}» no tiene un documento propio aquí: se menciona en la hoja "
-                           f"{paginas[0] + 1} de {cual}. Se entregó ese documento completo (hojas "
-                           f"{ed.rangoTexto(hojas2)} de «{origen.name}») para que se vea dónde y por qué "
-                           f"se cita. {obs}").strip()
-                    if nombres is not None and que2:
-                        nombres[(origen, tuple(hojas2))] = f"{que2} - cita {ent.documento}"
-                    paginas, estado = hojas2, EXTRAIDO_REVISAR
+            # ¿cortado? (un acta de 1 hoja que termina a media frase): buscar una copia completa
+            if ok and isinstance(todo, tuple) and todo[0]:
+                rango = pags2 if pags2 else list(range(len(todo[0])))
+                if ed.pareceIncompleto(b, [todo[0][i] for i in rango]):
+                    alt = _porContenido(ent, buscador, lector, convenio, set(), excluir=origen,
+                                        min_hojas=len(rango) + 1)
+                    if alt is not None:
+                        p2, h2, _s, obs2 = alt
+                        buenas.append((ped, p2, EXTRAIDO_REVISAR if h2 else "Copiado - revisar",
+                                       f"«{origen.name}» estaba incompleto ({len(rango)} hoja(s), "
+                                       f"sin firmas). {obs2}", h2))
+                        continue
+                    estado = EXTRAIDO_REVISAR if paginas else "Copiado - revisar"
+                    obs = (f"Parece INCOMPLETO: {len(rango)} hoja(s) y la última no tiene cierre "
+                           "ni firmas. No se halló una copia completa en las carpetas: búsquela "
+                           f"(Secretaría / expediente) y póngala en las carpetas. {obs}").strip()
+            if ampliado and pags2 != paginas:
+                obs = (f"Las hojas halladas empezaban a media página: se entregó el documento "
+                       f"completo (hojas {ed.rangoTexto(pags2)} de «{origen.name}»). {obs}").strip()
+                paginas, estado = pags2, EXTRAIDO_REVISAR
             buenas.append((ped, origen, estado, obs, paginas))
             continue
         donde = (f"las hojas {ed.rangoTexto(paginas)} de «{origen.name}»" if paginas
@@ -861,15 +900,25 @@ def _verificarPiezas(ent: EntradaIndice, piezas: list, faltan: list, buscador: "
         alt = _porContenido(ent, buscador, lector, convenio, set())
         if alt is not None:
             p2, h2, seguro2, obs2 = alt
-            leido2 = lector.hojas(p2, list(h2[:2]) if h2 else [0])
-            ok2 = ed.verificar(b, leido2[0])[0] if leido2 else None
-            if ok2 is not False and (p2, tuple(h2 or ())) != (origen, tuple(paginas or ())):
+            if (p2, tuple(h2 or ())) != (origen, tuple(paginas or ())):
                 buenas.append((ped, p2, EXTRAIDO_REVISAR if h2 else "Copiado - revisar",
                                f"{donde} no era este documento (era {es}). {obs2}", h2))
                 continue
+        if not b.tipo and que and not propio:
+            # «Proceso MCO-GADAMB-2021-002» no es un documento: va el que lo cita, con su nombre
+            hojas = pags2 or paginas
+            if nombres is not None:
+                nombres[(origen, tuple(hojas or ()))] = f"{que} - cita {ent.documento}"
+            buenas.append((ped, origen, EXTRAIDO_REVISAR if hojas else "Copiado - revisar",
+                           (f"No hay un documento propio de «{ent.documento}»: se menciona en "
+                            + (f"la hoja {paginas[0] + 1} de {es}" if paginas else es)
+                            + f" («{origen.name}»). Se entregó ese documento completo con su "
+                            f"nombre real para que se vea dónde y por qué se cita. {obs}").strip(),
+                           hojas))
+            continue
         faltan.append(Resultado(
             ent, ped, NO_COINCIDE, origen,
-            observacion=(f"{donde[:1].upper() + donde[1:]} no es «{ent.documento}»: parece {es}. "
+            observacion=(f"{donde[:1].upper() + donde[1:]} no es «{ent.documento}»: es {es}. "
                          "No se entregó para no poner un documento equivocado. Busque el documento "
                          "correcto y póngalo en las carpetas; si sí es ese, escriba «ok» junto al "
                          "archivo o las hojas en el índice. " + obs).strip()))
