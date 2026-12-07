@@ -691,6 +691,12 @@ def detectarDocumentos(parrafos: list[Parrafo], datos: dict, reglas: dict | None
                     continue
             if tipo == "Proceso" and not re.search(r"[A-Z]{2,}", cod):
                 continue
+            if tipo == "Proceso" and re.search(r"(?i)\bcontrato\b|consultor[ií]a",
+                                               texto[max(0, ini - 60):fin + 60]):
+                # «MCO-GADAMB-2021-003 / Contrato 002-MCO-GADAM-2021»: el proceso es solo el
+                # código del contrato (que ya va en su fila), no un documento aparte.
+                # Caso David 2026-12-07: «¿qué buscas para el proceso?»
+                continue
             if tipo == "Informe" and re.fullmatch(r"\d{1,2}", cod):
                 continue      # "Informe Nº 2" va por nombre
             if re.fullmatch(r"\d{1,3}", cod) and tipo not in ("Oficio", "Acta", "Resolución",
