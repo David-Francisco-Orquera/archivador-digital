@@ -88,6 +88,12 @@ __pycache__/
 /biblioteca/**/dist*/
 /biblioteca/**/logs/
 
+# Programa aparte "Explorador de sitios": solo el codigo (nunca paginas ni documentos bajados)
+!/explorador_sitios/
+/explorador_sitios/build*/
+/explorador_sitios/dist*/
+/explorador_sitios/logs/
+
 # Programa aparte "Matriz de ordenanzas": solo el codigo y la plantilla vacia (nunca informes reales)
 !/matriz_ordenanzas/
 !/matriz_ordenanzas/plantilla/*.xlsx
