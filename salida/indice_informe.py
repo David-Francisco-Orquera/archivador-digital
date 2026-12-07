@@ -691,11 +691,11 @@ def detectarDocumentos(parrafos: list[Parrafo], datos: dict, reglas: dict | None
                     continue
             if tipo == "Proceso" and not re.search(r"[A-Z]{2,}", cod):
                 continue
-            if tipo == "Proceso" and re.search(r"(?i)\bcontrato\b|consultor[ií]a",
-                                               texto[max(0, ini - 60):fin + 60]):
-                # «MCO-GADAMB-2021-003 / Contrato 002-MCO-GADAM-2021»: el proceso es solo el
-                # código del contrato (que ya va en su fila), no un documento aparte.
-                # Caso David 2026-12-07: «¿qué buscas para el proceso?»
+            if tipo == "Proceso":
+                # Un proceso de contratación NO es un documento: «MCO-GADAMB-2021-003 / Contrato
+                # 002-MCO-GADAM-2021» es el código del contrato (que ya tiene su fila) y «se
+                # adjudicaron tres procesos…» lo dice el Oficio que ya tiene su fila.
+                # Caso David 2026-12-07: «me sigues colocando el proceso con un acta de cierre».
                 continue
             if tipo == "Informe" and re.fullmatch(r"\d{1,2}", cod):
                 continue      # "Informe Nº 2" va por nombre

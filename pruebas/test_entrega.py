@@ -544,7 +544,7 @@ def test_pedazo_de_otro_documento_va_completo_y_dice_por_que(tmp_path):
                 "recursos del presupuesto participativo para obras viales en la parroquia."]
     informe2 = ["Mejoramiento vial comunidades | $20,000.00", "altas",
                 "Con Oficio Nro. 062-2021 GAD AMBUQUI, presenta la Adjudicación de tres procesos de",
-                "contratación de obra:", "MCO-GADAMB-2021-002 Construcción de varias obras de infraestructura vial",
+                "contratación de obra:", "CDC-GADAMB-001-2020 Construcción de varias obras de infraestructura vial",
                 "3.- RECOMENDACION: se proceda a realizar la transferencia del segundo desembolso."]
     hojas = [_oficio("1-OTRO-2021", "2 de abril de 2021"), informe1, informe2,
              _oficio("2-OTRO-2021", "3 de abril de 2021")]
@@ -552,14 +552,14 @@ def test_pedazo_de_otro_documento_va_completo_y_dice_por_que(tmp_path):
     origen = tmp_path / "o"
     _expediente(origen / grande, hojas)
     idx = tmp_path / "i.docx"
-    _docx(idx, [["10", "Proceso MCO-GADAMB-2021-002", "11/03/2021", grande + " (págs. 3)", ""]])
+    _docx(idx, [["10", "Consultoría CDC-GADAMB-001-2020", "11/03/2021", grande + " (págs. 3)", ""]])
     r = crearEntrega(idx, [origen], tmp_path / "E")
     x = r["resultados"][0]
     assert x.estado == EXTRAIDO_REVISAR, (x.estado, x.observacion)
     assert "se menciona en la hoja 3" in x.observacion and "completo" in x.observacion
     with fitz.open(x.destino) as d:
         assert d.page_count == 2 and "SEGUNDO DESEMBOLSO" in d[0].get_text()
-    assert "cita Proceso MCO-GADAMB-2021-002" in x.destino.name, x.destino.name and "Informe" in x.destino.name
+    assert "cita Consultoría CDC-GADAMB-001-2020" in x.destino.name, x.destino.name
 
 
 def test_memorando_que_cita_el_contrato_no_es_el_contrato():
@@ -724,7 +724,9 @@ def test_memorando_partido_en_dos_archivos_se_une(tmp_path):
 
 
 def test_proceso_se_nombra_por_lo_que_es(tmp_path):
-    from salida.entrega import crearEntrega
+    """Un proceso no es un documento: la fila «Proceso …» de un índice viejo no entrega nada
+    (caso David 2026-12-07: «me sigues colocando el proceso con un acta de cierre»)."""
+    from salida.entrega import NO_COINCIDE, crearEntrega
     hab = tmp_path / "o" / "01_HABILITANTES"
     _expediente(hab / "SIN_FECHA_Acta_SIN_NUMERO_(18).pdf",
                 [["GOBIERNO AUTÓNOMO DESCENTRALIZADO", "ACTA DE CIERRE DE RECEPCIÓN DE OFERTAS "
@@ -734,8 +736,8 @@ def test_proceso_se_nombra_por_lo_que_es(tmp_path):
     _docx(idx, [["37", "Proceso MCO-GADAMB-2021-003", "12/03/2021",
                  "SIN_FECHA_Acta_SIN_NUMERO_(18).pdf", ""]])
     x = crearEntrega(idx, [tmp_path / "o"], tmp_path / "E")["resultados"][0]
-    assert "cierre de recepci" in x.destino.name.lower(), x.destino.name
-    assert "no es un documento en sí" in x.observacion
+    assert x.estado == NO_COINCIDE and x.destino is None
+    assert "no es un documento" in x.observacion
 
 
 def test_puesto_a_mano_se_renombra_y_fechas_con_formato(tmp_path, monkeypatch):
