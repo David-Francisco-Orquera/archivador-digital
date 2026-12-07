@@ -1,0 +1,411 @@
+"""Ubicar un documento del indice DENTRO de un PDF grande y sacar solo sus paginas.
+
+Problema que resuelve (pedido de David, 2026-12-03): el indice cita un documento
+(p. ej. "Oficio Nro. 0014-2021-ERTC-AMB") y en la columna ARCHIVO pone el PDF donde
+esta, que muchas veces es un expediente de 150 hojas. Antes se copiaba el PDF
+entero; ahora se busca el documento adentro y se guarda SOLO ese documento.
+
+Como se ubica:
+1. Si el indice dice las paginas ("págs. 12-15", columna PÁGINAS/FOJAS), se usan.
+2. Si no, se lee el texto de cada pagina (texto del PDF u OCR con cache), se separan
+   los documentos del PDF (mismo separador del Archivador) y se busca el que tenga
+   el numero del documento citado (en el encabezado vale mas), su fecha y su tipo.
+Si no se ubica con seguridad, NO se copia el PDF entero: se avisa en el informe.
+"""
+from __future__ import annotations
+
+import re
+import unicodedata
+from dataclasses import dataclass, field
+from datetime import date
+from pathlib import Path
+
+# paginas que el indice puede indicar: "págs. 12-15", "pág. 7", "p. 3 a 5", "fojas 10-12"
+_RE_RANGO = re.compile(
+    r"(?:p[áa]g(?:s|inas?)?|pp?|fojas?|fs|folios?|hojas?)\.?\s*:?\s*"
+    r"(\d{1,4}(?:\s*(?:-|–|a|al|y|,)\s*\d{1,4})*)", re.IGNORECASE)
+_RE_NUMS_RANGO = re.compile(r"(\d{1,4})(?:\s*(?:-|–|a|al)\s*(\d{1,4}))?")
+
+TIPOS = ("oficio", "memorando", "acta", "certificacion", "certificado", "comprobante", "factura",
+         "contrato", "convenio", "informe", "resolucion", "planilla", "solicitud", "orden",
+         "notificacion", "credencial", "estudio", "presupuesto", "adenda", "garantia", "poliza",
+         "reporte", "registro", "cronograma", "liquidacion", "convocatoria", "compromiso",
+         "impresion", "poliza")
+_MESES = ("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre",
+          "octubre", "noviembre", "diciembre")
+_RE_CODIGO = re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9]+(?:\s?[-/–]\s?[A-Za-z0-9]+)+(?![A-Za-z0-9])")
+_RE_NRO = re.compile(r"\b(?:nro|n[°º]|no|num|numero|número)\.?\s*:?\s*(\d{2,})\b", re.IGNORECASE)
+_RE_FECHA = re.compile(r"^\d{1,4}[-/]\d{1,2}[-/]\d{1,4}$")
+
+UMBRAL_PAGINAS = 4          # PDF con mas paginas que esto se revisa por dentro
+MAXIMO_COPIA_ENTERA = 20    # si no se ubica y se cita una sola vez: copia entera solo si es corto
+LINEAS_ENCABEZADO = 12      # lineas del inicio de la pagina que cuentan como encabezado
+# una linea que CITA otro documento no es el numero del documento
+_RE_CITA = re.compile(r"atenci[oó]n|respuesta|referencia|mediante|seg[uú]n|alcance|conforme|"
+                      r"adjunt|anexo|asunto|ref\.", re.IGNORECASE)
+
+
+def encabezado(texto: str) -> str:
+    """Primeras lineas de la pagina, sin las que citan otros documentos."""
+    lineas = [x for x in (texto or "").splitlines() if x.strip()][:LINEAS_ENCABEZADO]
+    return "\n".join(x for x in lineas if not _RE_CITA.search(x))
+
+
+def _sinTildes(t: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFKD", t or "") if not unicodedata.combining(c))
+
+
+def textoNorm(t: str) -> str:
+    """minusculas sin tildes, separadores -> '_'."""
+    return "_" + re.sub(r"[^a-z0-9]+", "_", _sinTildes(t).lower()).strip("_") + "_"
+
+
+def claveCodigo(t: str) -> str:
+    """Para comparar codigos con errores de OCR: O=0 y sin ceros a la izquierda."""
+    s = textoNorm(t).replace("o", "0")
+    return re.sub(r"(?<=_)0+(?=\d)", "", s)
+
+
+@dataclass
+class Busqueda:
+    """Lo que el indice dice del documento."""
+    documento: str
+    fecha: date | None
+    codigos: list[str] = field(default_factory=list)   # claves fuertes (con letras o varias partes)
+    numeros: list[str] = field(default_factory=list)   # "Nro. 000258" -> "258" (debiles)
+    tipo: str = ""
+    textos: dict[str, str] = field(default_factory=dict)   # clave -> como lo escribe el indice
+
+    def mostrar(self, clave: str) -> str:
+        return self.textos.get(clave, clave.strip("_"))
+
+
+def paginasDelIndice(*textos: str) -> list[int] | None:
+    """'págs. 12-15' -> [11..14] (0-based). None si el indice no dice paginas."""
+    for t in textos:
+        if not t:
+            continue
+        for m in _RE_RANGO.finditer(t):
+            # "el de 3 páginas" no es una pagina: el numero va DESPUES de la palabra
+            paginas: list[int] = []
+            for a, b in _RE_NUMS_RANGO.findall(m.group(1)):
+                a = int(a)
+                b = int(b) if b else a
+                if a < 1 or b < a or b - a > 500:
+                    paginas = []
+                    break
+                paginas.extend(range(a - 1, b))
+            if paginas:
+                return sorted(set(paginas))
+    return None
+
+
+def preparar(documento: str, fecha: date | None, excluir: list[str] = ()) -> Busqueda:
+    """Saca del texto del indice los numeros/codigos del documento y su tipo."""
+    b = Busqueda(documento=documento, fecha=fecha)
+    excl = {claveCodigo(x) for x in excluir if x}
+    sin_fechas = re.sub(r"\b\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b", " ", documento or "")
+    for m in _RE_CODIGO.finditer(sin_fechas):
+        c = m.group(0)
+        if not re.search(r"\d", c) or _RE_FECHA.match(c.replace(" ", "")):
+            continue
+        k = claveCodigo(c)
+        partes = [p for p in k.strip("_").split("_") if p]
+        if len(k) < 6 or k in excl or len(partes) < 2:
+            continue
+        if k not in b.codigos:
+            b.codigos.append(k)
+            b.textos[k] = " ".join(c.split())
+    for m in _RE_NRO.finditer(sin_fechas):
+        n = str(int(m.group(1)))
+        if not any(f"_{n}_" in c for c in b.codigos) and n not in b.numeros:
+            b.numeros.append(n)
+            b.textos[n] = f"Nro. {m.group(1)}"
+    t = textoNorm(documento)
+    pos = [(t.find("_" + x), x) for x in TIPOS if ("_" + x) in t]
+    if pos:
+        b.tipo = min(pos)[1]
+    return b
+
+
+def _fechasTexto(f: date) -> list[str]:
+    mes = _MESES[f.month - 1]
+    return [f"_{f.day}_de_{mes}_de_{f.year}_", f"_{f.day}_de_{mes}_del_{f.year}_",
+            f"_{f.day:02d}_de_{mes}_de_{f.year}_", f"_{f.day}_{mes}_{f.year}_",
+            f"_{f.day:02d}_{f.month:02d}_{f.year}_", f"_{f.year}_{f.month:02d}_{f.day:02d}_"]
+
+
+@dataclass
+class Candidato:
+    paginas: list[int]
+    puntos: int
+    motivos: list[str]
+    codigos_hallados: set[str] = field(default_factory=set)
+
+
+def _buscar(clave: str, texto: str) -> bool:
+    return clave in texto
+
+
+def _puntuar(b: Busqueda, paginas: list[int], textos: list[str], meta: dict | None) -> Candidato:
+    primera = textos[paginas[0]] or ""
+    enc_cod = claveCodigo(encabezado(primera))
+    pri_cod = claveCodigo(primera)
+    todo_cod = claveCodigo(" ".join(textos[p] or "" for p in paginas[:12]))
+    puntos, motivos, hallados = 0, [], set()
+    for k in b.codigos:
+        # (el numero que saca el separador no se usa: a veces es el de un documento citado)
+        if _buscar(k, enc_cod):
+            puntos += 10
+            motivos.append(f"número {b.mostrar(k)} en el encabezado")
+            hallados.add(k)
+        elif _buscar(k, pri_cod):
+            puntos += 6
+            motivos.append(f"número {b.mostrar(k)} en la primera hoja")
+            hallados.add(k)
+        elif _buscar(k, todo_cod):
+            puntos += 2
+    for n in b.numeros:
+        if re.search(rf"_(?:nr0|n0|n|num|numer0)_*{n}_", enc_cod):
+            puntos += 6
+            motivos.append(f"{b.mostrar(n)} en el encabezado")
+            hallados.add(n)
+    if b.fecha:
+        meta_f = (meta or {}).get("fecha") or ""
+        if meta_f == b.fecha.isoformat():
+            puntos += 3
+            motivos.append("misma fecha")
+        else:
+            t = textoNorm(primera)
+            if any(x in t for x in _fechasTexto(b.fecha)):
+                puntos += 2
+                motivos.append("misma fecha")
+    if b.tipo:
+        tipo_meta = textoNorm((meta or {}).get("tipo") or "")
+        if ("_" + b.tipo) in tipo_meta or ("_" + b.tipo) in textoNorm(encabezado(primera)):
+            puntos += 1
+            motivos.append(f"tipo {b.tipo}")
+    return Candidato(paginas, puntos, motivos, hallados)
+
+
+def separar(textos: list[str], confs: list[float]) -> list[tuple[list[int], dict]]:
+    """Documentos del PDF: (paginas 0-based, {'tipo','numero','fecha'})."""
+    from salida.paquete_cierre import separarDocumentos
+    documentos, _ = separarDocumentos(textos, confs)
+    salida = []
+    for d in documentos:
+        m = d.metadatos
+        salida.append((sorted(d.paginas), {"tipo": m["tipo"]["valor"] or "",
+                                           "numero": m["numero"]["valor"] or "",
+                                           "fecha": m["fecha"]["valor"] or ""}))
+    return salida
+
+
+@dataclass
+class Ubicacion:
+    paginas: list[int]          # 0-based, en orden
+    seguro: bool                # False -> "revisar"
+    explicacion: str
+    otras: list[list[int]] = field(default_factory=list)  # otras copias del mismo documento
+
+
+def ubicar(b: Busqueda, textos: list[str], documentos: list[tuple[list[int], dict]]) -> Ubicacion | None:
+    """Busca el documento citado entre los documentos del PDF. None si no se ubica."""
+    if not documentos:
+        return None
+    candidatos: list[Candidato] = []
+    for paginas, meta in documentos:
+        candidatos.append(_puntuar(b, paginas, textos, meta))
+        # el separador pudo pegar dos documentos: tambien se prueba arrancar donde
+        # aparece el numero en el encabezado de una hoja intermedia
+        for i, p in enumerate(paginas[1:], start=1):
+            enc = claveCodigo(encabezado(textos[p]))
+            if any(k in enc for k in b.codigos):
+                c = _puntuar(b, paginas[i:], textos, None)
+                c.motivos.append("empieza en una hoja intermedia")
+                candidatos.append(c)
+    elegidos: list[Candidato] = []
+    if b.codigos or b.numeros:
+        # cada numero citado se busca por separado (una fila puede citar 2 documentos)
+        claves = b.codigos + b.numeros
+        for k in claves:
+            con = [c for c in candidatos if k in c.codigos_hallados]
+            if not con:
+                continue
+            tope = max(c.puntos for c in con)
+            if tope < 6:
+                continue
+            # el separador a veces corta un documento largo que repite su encabezado en cada
+            # hoja: los pedazos seguidos con el mismo numero y puntaje son el mismo documento
+            iguales = sorted((c for c in con if c.puntos == tope), key=lambda c: c.paginas[0])
+            mejor = iguales[0]
+            for c in iguales[1:]:
+                if c.paginas[0] == mejor.paginas[-1] + 1:
+                    mejor = Candidato(mejor.paginas + c.paginas, mejor.puntos, mejor.motivos,
+                                      mejor.codigos_hallados | c.codigos_hallados)
+            if all(mejor.paginas != e.paginas for e in elegidos):
+                elegidos.append(mejor)
+        if not elegidos:
+            return None
+        faltan = [b.mostrar(k) for k in claves if not any(k in e.codigos_hallados for e in elegidos)]
+    else:
+        # sin numero: tipo + fecha, y que sea uno solo
+        buenos = [c for c in candidatos if "misma fecha" in c.motivos and any(
+            m.startswith("tipo") for m in c.motivos)]
+        if len(buenos) != 1:
+            return None
+        elegidos, faltan = buenos, []
+    paginas = sorted({p for e in elegidos for p in e.paginas})
+    motivos = []
+    for e in elegidos:
+        for m in e.motivos:
+            if m not in motivos:
+                motivos.append(m)
+    con_fecha = not b.fecha or all("misma fecha" in e.motivos for e in elegidos)
+    seguro = not faltan and con_fecha and all(e.puntos >= 9 for e in elegidos) and (b.codigos or b.numeros)
+    # otras copias del mismo documento (mismo numero y fecha) en otras hojas
+    otras = []
+    for c in candidatos:
+        if c.paginas[0] not in paginas and c.paginas[-1] not in paginas and c.codigos_hallados and \
+                c.codigos_hallados <= {k for e in elegidos for k in e.codigos_hallados} and \
+                c.puntos >= max(e.puntos for e in elegidos) and c.paginas not in otras:
+            otras.append(c.paginas)
+    explicacion = "; ".join(motivos)
+    if not con_fecha:
+        explicacion += ". OJO: la fecha del documento no coincide con la del índice"
+    if faltan:
+        explicacion += ". No se halló adentro: " + ", ".join(faltan)
+    if not (b.codigos or b.numeros):
+        explicacion += ". El índice no da número: se ubicó solo por tipo y fecha"
+    return Ubicacion(paginas, bool(seguro), explicacion, otras)
+
+
+def extraer(origen: Path, paginas: list[int], destino: Path) -> None:
+    """Guarda en `destino` solo esas paginas (0-based) del PDF de origen."""
+    import pymupdf as fitz
+    with fitz.open(str(origen)) as src:
+        nuevo = fitz.open()
+        try:
+            ini = ant = None
+            for p in paginas + [None]:
+                if p is not None and ant is not None and p == ant + 1:
+                    ant = p
+                    continue
+                if ini is not None:
+                    nuevo.insert_pdf(src, from_page=ini, to_page=ant)
+                ini = ant = p
+            nuevo.save(str(destino), garbage=3, deflate=True)
+        finally:
+            nuevo.close()
+
+
+def rangoTexto(paginas: list[int]) -> str:
+    from segmentacion.segmentador import textoPaginas
+    return textoPaginas(paginas)
+
+
+def nombreSeguro(texto: str, largo: int = 110) -> str:
+    """Texto del indice usable como nombre de archivo en Windows. Lo que va entre
+    parentesis son notas del indice ('(copia del GPI)', '(5 páginas, sin firmas)'): fuera."""
+    t = re.sub(r"\s*\([^)]*\)", "", texto or "")
+    t = re.sub(r"\s*:\s*", " - ", t)
+    t = re.sub(r"(?<=[a-z])ci n\b", "ción", t)          # 'Certificaci_n' -> 'Certificación'
+    t = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "-", t)
+    t = " ".join(t.split()).strip(" .-")
+    if len(t) > largo:
+        t = t[:largo].rsplit(" ", 1)[0].rstrip(" .,-(")
+    return t or "Documento"
+
+
+# ====================================================== filas que citan VARIOS documentos
+_PLURALES = ("facturas", "comprobantes", "planillas", "oficios", "memorandos", "actas", "informes",
+             "reportes", "impresiones", "resoluciones", "contratos", "certificaciones", "polizas",
+             "garantias", "notificaciones", "solicitudes", "documentos", "habilitantes", "pagos")
+
+
+def esGrupo(documento: str) -> bool:
+    """La fila del indice nombra varios documentos: 'Facturas, comprobantes…',
+    'Acta 22-2020 y Resolución…', 'Primer desembolso: Memorando…, comprobante…'.
+    Lo que va entre parentesis es descripcion y no cuenta."""
+    sin_par = re.sub(r"\([^)]*\)", " ", documento or "")
+    trozos = [textoNorm(x).strip("_") for x in re.split(r"[,;:]| y | e ", sin_par)]
+    primeras = [x.split("_")[0] for x in trozos if x]
+    if primeras and primeras[0] in _PLURALES:
+        return True
+    return sum(1 for w in primeras if w in TIPOS or w in _PLURALES) >= 2
+
+
+def _mismoNumero(a: str, b: str) -> bool:
+    ka, kb = claveCodigo(a).strip("_"), claveCodigo(b).strip("_")
+    return bool(ka and kb) and (ka.endswith(kb) or kb.endswith(ka))
+
+
+def partirGrupo(textos: list[str], confs: list[float]) -> list[tuple[list[int], dict]]:
+    """Separa en documentos las hojas de una fila-grupo (indices relativos a `textos`).
+    Los pedazos seguidos con el mismo numero (hojas que repiten el encabezado) se juntan."""
+    docs = separar(textos, confs)
+    juntos: list[tuple[list[int], dict]] = []
+    for paginas, meta in sorted(docs, key=lambda d: d[0][0]):
+        if juntos and meta["numero"] and _mismoNumero(meta["numero"], juntos[-1][1]["numero"]) \
+                and paginas[0] == juntos[-1][0][-1] + 1:
+            prev = juntos[-1]
+            m = dict(prev[1])
+            if len(meta["numero"]) > len(m["numero"]):
+                m["numero"] = meta["numero"]
+            m["fecha"] = m["fecha"] or meta["fecha"]
+            juntos[-1] = (prev[0] + paginas, m)
+        else:
+            juntos.append((list(paginas), dict(meta)))
+    return juntos
+
+
+_RE_MEMBRETE = re.compile(r"gobierno|descentraliz|parroquial|administraci[oó]n\s*\d|municipio|alcald|"
+                          r"rep[uú]blica|ecuador|imbabura|ibarra|direcci[oó]n:|tel[eé]fono|e-?mail",
+                          re.IGNORECASE)
+
+
+def tituloDe(texto: str) -> str:
+    """Titulo del documento leido de su primera hoja ('INFORME No 1 ADMINISTRADOR CONTRATO
+    Nº 003-MCO-GADAM-2021', 'Reporte SPI del Banco Central'...). '' si no hay uno claro."""
+    t = textoNorm(texto)
+    if "_banco_central_" in t and "_spi" in t:
+        return "Reporte SPI del Banco Central"
+    lineas = [" ".join(x.split()) for x in (texto or "").splitlines()]
+    lineas = [x for x in lineas if len(x) >= 4]
+    for i, l in enumerate(lineas[:18]):
+        if _RE_MEMBRETE.search(l):
+            continue
+        letras = [c for c in l if c.isalpha()]
+        if len(letras) < 5 or sum(c.isupper() for c in letras) / len(letras) < 0.7:
+            continue
+        primera = textoNorm(l).strip("_").split("_")[0]
+        if primera not in TIPOS and primera not in _PLURALES:
+            continue
+        titulo = l
+        sig = lineas[i + 1] if i + 1 < len(lineas) else ""
+        if sig and not _RE_MEMBRETE.search(sig) and (
+                len(l) < 25 or (not re.search(r"\d", l) and re.search(r"\d+-[A-Z]", sig))):
+            titulo += " " + sig
+        titulo = re.sub(r"\b(?:N\s?[º°o!]{1,2}|Nro)\.?\s*(?=\d)", "Nro. ", titulo)
+        titulo = re.sub(r"[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9 .,/-]+", "", titulo.replace("·", "-"))
+        titulo = " ".join(titulo.split()).strip(" .,-")
+        titulo = titulo[:100].rsplit(" ", 1)[0] if len(titulo) > 100 else titulo
+        # "INFORME DE ADMINISTRACIÓN" -> "Informe de administración" (los codigos quedan igual)
+        palabras = [w if re.search(r"\d|-", w) or w == "Nro." else w.lower() for w in titulo.split()]
+        titulo = " ".join(palabras)
+        return titulo[:1].upper() + titulo[1:]
+    return ""
+
+
+def nombreDocumento(meta: dict, tipos_validos, texto: str = "") -> str:
+    """'Oficio Nro. 105-2021' / titulo leido de la hoja / 'Documento'."""
+    tipo = meta.get("tipo") or ""
+    numero = re.sub(r"[^\w./-]+", "", meta.get("numero") or "")
+    if tipo in tipos_validos and numero and tipo not in ("Informe", "Documento"):
+        return f"{tipo} Nro. {numero}"
+    titulo = tituloDe(texto)
+    if titulo:
+        return titulo
+    if tipo not in tipos_validos:
+        tipo = "Documento"
+    return f"{tipo} Nro. {numero}" if numero else tipo

@@ -33,6 +33,7 @@ COLUMNAS = [  # (título, campo, ancho)
     ("Tramo (como dice el convenio)", "tramo", 60),
     ("Persona que suscribe", "persona", 32),
     ("Cédula", "cedula", 13),
+    ("Beneficiarios (claves catastrales)", "beneficiarios", 15),
     ("Archivo(s)", "archivo", 40),
     ("Revisar", "revisar", 55),
 ]
@@ -73,6 +74,8 @@ def unir(filas: list[dict]) -> list[dict]:
                 vo = otra["valores"].get(c, "")
                 if not vo:
                     continue
+                if c == "beneficiarios":
+                    continue  # el mismo convenio en Word y PDF: no se suman, se toma el del mejor archivo
                 if not base["valores"].get(c):
                     base["valores"][c] = vo
                     base["revisar"].pop(c, None)
@@ -80,6 +83,12 @@ def unir(filas: list[dict]) -> list[dict]:
                         base["barrios_lista"] = otra.get("barrios_lista", [])
                 elif c in ("numero", "parroquia", "persona", "calles") and campos.parecido(vo, base["valores"][c]) < 0.6:
                     base["revisar"].setdefault(c, f"otro archivo dice «{vo}» ({Path(otra['archivo']).name})")
+        if not base.get("claves"):
+            for otra in g[1:]:
+                if otra.get("claves"):
+                    base["claves"], base["valores"]["beneficiarios"] = otra["claves"], otra["valores"].get("beneficiarios", "")
+                    base["revisar"].pop("beneficiarios", None)
+                    break
         salida.append(base)
     salida += [_copia(f) for f in sueltas]
     return salida
@@ -142,6 +151,9 @@ def guardar(filas: list[dict], ruta: str | Path) -> dict:
                 fila.append("; ".join(Path(a).name for a in f["archivos"]))
             elif campo == "revisar":
                 fila.append(texto_revisar(f))
+            elif campo == "beneficiarios":
+                b = str(v.get("beneficiarios", "")).strip()
+                fila.append(int(b) if b.isdigit() else (b or None))
             else:
                 fila.append(v.get(campo, ""))
         ws.append(fila)
@@ -188,24 +200,39 @@ def guardar(filas: list[dict], ruta: str | Path) -> dict:
 
     # resumen por parroquia
     wb3 = wb.create_sheet("Resumen")
-    _hoja(wb3, ["Parroquia", "Convenios", "Barrios distintos", "Barrios"], [26, 12, 12, 80])
-    resumen: dict[str, dict] = defaultdict(lambda: {"n": 0, "barrios": set()})
+    _hoja(wb3, ["Parroquia", "Convenios", "Beneficiarios (claves catastrales)", "Barrios distintos", "Barrios"],
+          [26, 12, 16, 12, 80])
+    resumen: dict[str, dict] = defaultdict(lambda: {"n": 0, "barrios": set(), "claves": set(), "a_mano": 0})
+
+    def _benef(grupo: dict) -> int:
+        return len(grupo["claves"]) + grupo["a_mano"]
+
+    total = {"claves": set(), "a_mano": 0}
     for f in convenios:
         p = f["valores"]["parroquia"] or "(sin parroquia)"
         resumen[p]["n"] += 1
         resumen[p]["barrios"].update(barrios_de(f))
+        b = str(f["valores"].get("beneficiarios", "")).strip()
+        if f.get("claves") and "beneficiarios" not in f.get("editado", []):
+            resumen[p]["claves"].update(f["claves"])  # un lote en dos convenios cuenta una sola vez
+            total["claves"].update(f["claves"])
+        elif b.isdigit():
+            resumen[p]["a_mano"] += int(b)
+            total["a_mano"] += int(b)
     for p in sorted(resumen):
         bs = sorted(resumen[p]["barrios"])
-        wb3.append([p, resumen[p]["n"], len(bs), ", ".join(bs)])
-        for j in range(1, 5):
+        wb3.append([p, resumen[p]["n"], _benef(resumen[p]), len(bs), ", ".join(bs)])
+        for j in range(1, 6):
             wb3.cell(row=wb3.max_row, column=j).alignment = Alignment(wrap_text=True, vertical="top")
     wb3.append([])
-    wb3.append(["TOTAL", len(convenios), len({b for f in convenios for b in barrios_de(f)})])
-    for j in range(1, 4):
+    wb3.append(["TOTAL", len(convenios), _benef(total), len({b for f in convenios for b in barrios_de(f)})])
+    for j in range(1, 5):
         wb3.cell(row=wb3.max_row, column=j).font = Font(bold=True)
     wb3.append([])
     wb3.append([f"Hecho el {dt.datetime.now():%d/%m/%Y %H:%M} con {len(filas)} archivos. "
-                "Amarillo = dato que no se encontró o que hay que mirar (ver columna Revisar)."])
+                "Amarillo = dato que no se encontró o que hay que mirar (ver columna Revisar). "
+                "Beneficiarios = claves catastrales distintas de la tabla de frentistas (un lote que está en "
+                "dos convenios cuenta una vez)."])
 
     ruta.parent.mkdir(parents=True, exist_ok=True)
     wb.save(str(ruta))

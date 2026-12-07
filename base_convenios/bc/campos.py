@@ -13,10 +13,11 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 
-CAMPOS = ["numero", "fecha", "parroquia", "barrios", "calles", "tramo", "persona", "cedula"]
+CAMPOS = ["numero", "fecha", "parroquia", "barrios", "calles", "tramo", "persona", "cedula", "beneficiarios"]
 OBLIGATORIOS = ["numero", "parroquia", "barrios", "calles", "persona"]
 NOMBRES_CAMPO = {"numero": "número", "fecha": "fecha", "parroquia": "parroquia", "barrios": "barrio",
-                 "calles": "calle", "tramo": "tramo", "persona": "persona que suscribe", "cedula": "cédula"}
+                 "calles": "calle", "tramo": "tramo", "persona": "persona que suscribe", "cedula": "cédula",
+                 "beneficiarios": "beneficiarios"}
 
 # Parroquias del cantón Ibarra (para escribirlas siempre igual)
 PARROQUIAS = {
@@ -64,6 +65,7 @@ class Resultado:
     revisar: dict = field(default_factory=dict)   # campo -> por qué hay que mirarlo
     notas: list = field(default_factory=list)      # avisos generales (OCR, repetido, error...)
     barrios_lista: list = field(default_factory=list)
+    claves: list = field(default_factory=list)     # claves catastrales de la tabla de frentistas
 
     def marcar(self, campo: str, motivo: str):
         if campo not in self.revisar:
@@ -71,7 +73,7 @@ class Resultado:
 
     def a_dict(self) -> dict:
         return {"valores": dict(self.valores), "revisar": dict(self.revisar), "notas": list(self.notas),
-                "barrios_lista": list(self.barrios_lista)}
+                "barrios_lista": list(self.barrios_lista), "claves": list(self.claves)}
 
 
 # ----------------------------------------------------------------------------- texto
@@ -489,3 +491,48 @@ def extraer(texto_inicio: str, texto_final: str, nombre_archivo: str = "") -> Re
     if not v["cedula"] and cedula_c:
         v["cedula"] = cedula_c
     return r
+
+
+# ----------------------------------------------------------------------------- beneficiarios (claves catastrales)
+RE_CLAVE = re.compile(r"(?<![\d.,])\d{15,25}(?![\d.,])")
+RE_FRENTISTAS = re.compile(r"N\S{0,3}\s*(?:DE\s+)?FRENTISTAS\s*[=:]\s*(\d{1,4})")
+LARGO_CLAVE = 18  # la clave catastral de Ibarra tiene 18 dígitos; Word y PDF la muestran con ceros de más o de menos
+
+
+def normalizar_clave(c: str) -> str:
+    c = re.sub(r"\D", "", c)
+    return (c + "0" * LARGO_CLAVE)[:LARGO_CLAVE]
+
+
+def claves_catastrales(texto: str) -> list[str]:
+    """Claves catastrales distintas (cada una una vez, en el orden en que aparecen)."""
+    vistas: list[str] = []
+    for m in RE_CLAVE.finditer(texto):
+        c = normalizar_clave(m.group(0))
+        if c not in vistas:
+            vistas.append(c)
+    return vistas
+
+
+def frentistas_declarados(texto: str) -> int | None:
+    """Lo que dice el convenio en "Nº FRENTISTAS = N" (si hay varias tablas con distinto número, se suman;
+    la misma cifra repetida en cada hoja cuenta una vez)."""
+    valores = {int(x) for x in RE_FRENTISTAS.findall(sin_tildes(texto))}
+    return sum(valores) if valores else None
+
+
+def contar_beneficiarios(texto: str, r: Resultado, ocr: bool = False) -> None:
+    r.claves = claves_catastrales(texto)
+    dicho = frentistas_declarados(texto)
+    if r.claves:
+        r.valores["beneficiarios"] = str(len(r.claves))
+        if dicho is not None and dicho != len(r.claves):
+            r.marcar("beneficiarios", f"hay {len(r.claves)} claves catastrales distintas y el convenio dice "
+                                      f"Nº FRENTISTAS = {dicho}")
+        elif ocr:
+            r.marcar("beneficiarios", "contado de un escaneado: confirme con la tabla de frentistas")
+    elif dicho is not None:
+        r.valores["beneficiarios"] = str(dicho)
+        r.marcar("beneficiarios", "no se pudieron leer las claves catastrales: se puso el Nº FRENTISTAS que dice el convenio")
+    else:
+        r.marcar("beneficiarios", "no se encontró la tabla de frentistas (claves catastrales)")

@@ -1,0 +1,6 @@
+RAR de prueba (sin documentos reales) tomados de las pruebas de la libreria "rarfile"
+(Copyright (c) 2005-2024 Marko Kreen, licencia ISC). Sirven para probar los avisos:
+- rar5-psw.rar: archivos con contrasena
+- rar5-hpsw.rar: contrasena tambien en la lista de archivos
+- rar5-subdirs.rar: RAR sin ningun PDF
+- rar5-vols.part1.rar: RAR en varias partes al que le faltan las otras partes

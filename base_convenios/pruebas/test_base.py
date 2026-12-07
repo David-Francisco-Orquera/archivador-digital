@@ -85,6 +85,7 @@ def test_word_con_firmas_en_tabla(tmp_path):
     assert (v["numero"], v["parroquia"], v["barrios"], v["calles"], v["persona"], v["cedula"]) == (
         "999-DPCYG-2026", "SAN FRANCISCO", "EL PRUEBA", "CALLE FICTICIA", "PEDRO PRUEBA FICTICIO", "1710034065")
     assert v["fecha"] == "2026-11-05" and not f["revisar"]
+    assert v["beneficiarios"] == "2" and f["claves"] == ["100101010010010000", "100101010010020000"]
 
 
 @pytest.mark.skipif(not lectura.localizar_tesseract(), reason="sin Tesseract")
@@ -115,10 +116,10 @@ def test_excel_une_repetidos_y_por_barrio(tmp_path):
     filas = list(ws.iter_rows(min_row=2, values_only=True))
     assert len(filas) == 2
     unida = [f for f in filas if f[1] == "999-DPCYG-2026"][0]
-    assert unida[8] == "1710034065" and "mismo.pdf" in unida[9]
+    assert unida[8] == "1710034065" and unida[9] == 2 and "mismo.pdf" in unida[10]
     falta = [f for f in filas if f[1] == "5-DPCYG-2026"][0]
     fila_falta = [i for i, f in enumerate(filas, start=2) if f[1] == "5-DPCYG-2026"][0]
-    assert ws.cell(row=fila_falta, column=8).fill.fgColor.rgb.endswith("FFF2CC") and "Persona" in falta[10]
+    assert ws.cell(row=fila_falta, column=8).fill.fgColor.rgb.endswith("FFF2CC") and "Persona" in falta[11]
     barrios = [x[1] for x in wb["Por barrio"].iter_rows(min_row=2, values_only=True)]
     assert sorted(barrios) == ["DOS", "EL PRUEBA", "UNO"]
 

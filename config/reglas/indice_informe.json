@@ -1,0 +1,8 @@
+{
+  "notas": "Reglas del índice de documentos de respaldo que se arma desde el informe final (pantalla 4). origen_por_carpeta: si la ruta del archivo (últimas 4 carpetas) tiene alguna de estas palabras, ese es su ORIGEN. Se revisan en este orden.",
+  "origen_por_carpeta": {
+    "financiero": ["financier", "05_", "comprobante", "egreso", "ce-20", "ce_20", "pago"],
+    "propio": ["06_campo", "campo", "visita", "inspeccion", "fotograf"],
+    "carpeta": ["folder", "carpeta", "documentacion", "fisic", "escanead", "scan"]
+  }
+}

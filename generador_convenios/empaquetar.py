@@ -60,10 +60,10 @@ leyó mal). Elija la carpeta donde están todos los DTC (busca también en las s
 "Buscar los DTC". Amarillo = hay otro parecido, elija; rojo = no lo encontró. "Cargar los marcados"
 los copia a la lista (con su informe de viabilidad si está al lado). La carpeta original no se toca.
 
-ACTUALIZAR A UNA VERSIÓN NUEVA
-Cierre la ventana, descomprima la versión nueva donde quiera y ábrala: no se pierde nada, porque el
-trabajo está en Documentos. (Si venía de la 1.3 o anterior, la primera vez trae solo lo que estaba
-en la carpeta del programa viejo, si está al lado de la nueva o en la misma carpeta.)
+ACTUALIZAR
+Se actualiza solo: cada vez que lo abre revisa si hay una versión nueva y, si la hay, la baja, se
+cierra y se vuelve a abrir ya actualizado. Sin internet sigue con la que tiene. El trabajo está en Documentos y no se pierde.
+También puede hacer doble clic en actualizar.bat.
 Los convenios ya generados muestran "Pasar a la versión nueva": los vuelve a generar con las
 mejoras, con lo que ya se revisó y corrigió. El archivo de antes queda en "versiones anteriores".
 
@@ -100,6 +100,9 @@ def main() -> int:
             "--hidden-import", "comtypes.client", "--hidden-import", "comtypes.automation"]
     for m in EXCLUIR:
         args += ["--exclude-module", m]
+    # versión nueva al abrir + caducidad (actualizador_programas/, copia de la biblioteca)
+    args += ["--paths", str(RAIZ_REPO / "actualizador_programas"),
+             "--hidden-import", "autoactualizar", "--hidden-import", "caducidad"]
     PyInstaller.__main__.run(args)
 
     tess_origen = RAIZ_REPO / "tesseract_portable"
@@ -120,6 +123,9 @@ def main() -> int:
         print("AVISO: no hay tesseract_portable: las tablas de frentistas en imagen se escribirán a mano.")
     (APP / "logs").mkdir(exist_ok=True)
     (APP / "LEEME.txt").write_text(LEEME, encoding="utf-8-sig")
+    sys.path.insert(0, str(RAIZ_REPO / "actualizador_programas"))
+    import autoactualizar
+    print("versión:", autoactualizar.agregar_al_paquete(APP, "Generador de convenios", "GeneradorConvenios", "generador-convenios", ['convenios_generados']))
     (APP / "Diagnostico.bat").write_text(
         '@echo off\r\ncd /d "%~dp0"\r\nGeneradorConvenios.exe --diagnostico\r\ntype logs\\diagnostico.txt\r\npause\r\n',
         encoding="ascii")

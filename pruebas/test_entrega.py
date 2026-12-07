@@ -32,6 +32,11 @@ def _docx(ruta, filas):
         z.writestr("word/document.xml", f"<w:document {_NS}><w:body>{cuerpo}</w:body></w:document>")
 
 
+def _docs(r):
+    """Archivos de la carpeta de entrega, sin el índice en PDF con enlaces."""
+    return [p for p in r["carpeta"].iterdir() if p != r.get("indice_pdf")]
+
+
 def _pdf(ruta, paginas=1, texto="x"):
     ruta.parent.mkdir(parents=True, exist_ok=True)
     d = fitz.open()
@@ -83,17 +88,18 @@ def test_crear_entrega_completa(tmp_path):
     r = crearEntrega(idx, [origen], tmp_path / "ENTREGA")
     # originales intactos
     assert sorted(p.relative_to(origen) for p in origen.rglob("*")) == antes
-    nombres = sorted(p.name for p in r["carpeta"].iterdir())
+    nombres = sorted(p.name for p in _docs(r))
+    assert r["indice_pdf"].name.startswith("00_INDICE_")
     assert nombres == [
-        "01 - 12 sep 2022 - Acta sin número.pdf",  # fecha del indice, no la del nombre
-        "02 - 20 ene 2021 - Certificación presupuestaria 000056.pdf",
-        "03 - 23 dic 2020 - Acta sin número.pdf",
+        "01 - 12 sep 2022 - Fiel cumplimiento.pdf",  # fecha y nombre del indice
+        "02 - 20 ene 2021 - Certificación.pdf",
+        "03 - 23 dic 2020 - Resolución.pdf",
         "04-1 - 26 oct 2019 - Acta de asamblea.pdf",
-        "04-2 - 26 oct 2019 - Acta sin número (2).pdf",
+        "04-2 - 26 oct 2019 - Acta asamblea.pdf",   # 'SIN NUMERO' -> nombre del indice
     ]
-    with fitz.open(r["carpeta"] / "01 - 12 sep 2022 - Acta sin número.pdf") as d:
+    with fitz.open(r["carpeta"] / "01 - 12 sep 2022 - Fiel cumplimiento.pdf") as d:
         assert d.page_count == 5
-    with fitz.open(r["carpeta"] / "03 - 23 dic 2020 - Acta sin número.pdf") as d:
+    with fitz.open(r["carpeta"] / "03 - 23 dic 2020 - Resolución.pdf") as d:
         assert d.page_count == 3
     s = r["resumen"]
     assert (s["Copiados"], s["Copiados para revisar"], s["No encontrados"]) == (5, 0, 1)
@@ -101,10 +107,18 @@ def test_crear_entrega_completa(tmp_path):
     ws = openpyxl.load_workbook(r["informe"])["Entrega"]
     assert ws.cell(2, 5).value == "No encontrado" and ws.cell(2, 4).value == "24085474.pdf"
 
-    # segunda vez: no pisa la anterior y no busca dentro de la entrega previa
+    # segunda vez: ACTUALIZA la misma carpeta (no crea ENTREGA_2) y no busca dentro de ella;
+    # solo cambia el índice PDF (lleva la fecha de hoy)
+    antes = {p.name: p.stat().st_mtime_ns for p in _docs(r)}
     r2 = crearEntrega(idx, [tmp_path], tmp_path / "ENTREGA")
-    assert r2["carpeta"].name == "ENTREGA_2"
+    assert r2["carpeta"] == r["carpeta"] and not (tmp_path / "ENTREGA_2").exists()
     assert r2["resumen"]["Copiados"] == 5
+    assert {p.name: p.stat().st_mtime_ns for p in _docs(r2)} == antes   # iguales: no se tocan
+    assert "0 nuevos, 1 cambiados, 5 iguales, 0 que ya no van" in r2["resumen"]["Carpeta existente"]
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".~")]
+    # con actualizar=False sigue creando otra
+    r3 = crearEntrega(idx, [origen], tmp_path / "ENTREGA", actualizar=False)
+    assert r3["carpeta"].name == "ENTREGA_2"
 
 
 def test_parecido_y_varias_versiones(tmp_path):
@@ -147,7 +161,7 @@ def test_origen_fisico_no_se_busca(tmp_path):
     r = crearEntrega(idx, [origen], tmp_path / "E")
     est = {x.entrada.numero: x.estado for x in r["resultados"]}
     assert est == {"1": "Copiado", "2": "Físico - falta escanear", "3": "Físico - falta escanear"}
-    assert [p.name for p in r["carpeta"].iterdir()] == ["01 - 01 ene 2021 - Oficio A.pdf"]
+    assert [p.name for p in _docs(r)] == ["01 - 01 ene 2021 - Oficio A.pdf"]
     assert r["resumen"]["Físicos (falta escanear)"] == 2
 
 
@@ -160,7 +174,7 @@ def test_origen_fisico_con_escaneo_opcional(tmp_path):
     r = crearEntrega(idx, [origen], tmp_path / "E", incluir_escaneos_fisicos=True)
     est = {x.entrada.numero: x.estado for x in r["resultados"]}
     assert est == {"2": "Copiado", "3": "Físico - falta escanear"}
-    assert [p.name for p in r["carpeta"].iterdir()] == ["01 - 01 feb 2021 - Oficio B.pdf"]
+    assert [p.name for p in _docs(r)] == ["01 - 01 feb 2021 - Oficio B.pdf"]
 
 
 def test_nombre_legible():
@@ -168,3 +182,314 @@ def test_nombre_legible():
     from salida.entrega import nombreLegible
     assert nombreLegible("07", Path("24085474.pdf"), date(2021, 5, 17)) == "07 - 17 may 2021 - 24085474.pdf"
     assert nombreLegible("08", Path("Oficio_sin_fecha.PDF"), None) == "08 - Oficio sin fecha.pdf"
+
+
+# ---------------------------------------------------- documento dentro de un PDF grande
+def _expediente(ruta, hojas):
+    """PDF con varias hojas de texto (cada elemento: lineas de una hoja)."""
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    d = fitz.open()
+    for lineas in hojas:
+        pag = d.new_page()
+        for i, l in enumerate(lineas):
+            pag.insert_text((60, 60 + 16 * i), l, fontsize=10)
+    d.save(ruta)
+    d.close()
+
+
+def _oficio(numero, fecha_txt, cuerpo="Por medio del presente me dirijo a usted para informar.",
+            tipo="Oficio"):
+    return [f"{tipo} Nro. {numero}", f"Ibarra, {fecha_txt}", "Señor", "Presidente del GAD",
+            "Presente.-", "De mi consideración:", cuerpo,
+            "Texto del documento con varias palabras para que la hoja tenga contenido real.",
+            "Atentamente,", "Firma"]
+
+
+def test_extrae_solo_el_documento_del_pdf_grande(tmp_path):
+    from salida.entrega import EXTRAIDO, EXTRAIDO_REVISAR, NO_ADENTRO
+    def relleno(k):
+        return [_oficio(f"{k}{i}-OTRO-2021", f"{i + 2} de abril de 2021") for i in range(3)]
+    hojas = (relleno(1)
+             + [_oficio("130-GADPRA-2021", "11 de marzo de 2021")]                       # hoja 4
+             + relleno(2)
+             + [_oficio("IMI-OC-2021-00916-M", "12 de mayo de 2021", tipo="Memorando"),  # 8-9
+                ["Memorando Nro. IMI-OC-2021-00916-M", "Ibarra, 12 de mayo de 2021",
+                 "continuación del memorando con más texto del documento original."]]
+             + [_oficio("140-GADPRA-2021", "20 de marzo de 2021",
+                        cuerpo="En atención al Oficio Nro. 130-GADPRA-2021 se responde.")]  # 10
+             + relleno(3))
+    grande = "1401 GAD PARROQUIAL RURAL AMBUQUI 33-PSM-2020.pdf"
+    origen = tmp_path / "o"
+    _expediente(origen / grande, hojas)
+    idx = tmp_path / "i.docx"
+    _docx(idx, [
+        ["1", "Oficio Nro. 130-GADPRA-2021", "11/03/2021", grande, ""],
+        ["2", "Memorando Nro. IMI-OC-2021-00916-M", "12/05/2021", grande, ""],
+        ["3", "Oficio Nro. 999-XYZ-2021 (no está)", "01/01/2021", grande, ""],
+        ["4", "Acta de entrega", "05/05/2021", grande + " (págs. 12-13)", ""],
+    ])
+    r = crearEntrega(idx, [origen], tmp_path / "E")
+    por = {x.entrada.numero: x for x in r["resultados"]}
+    assert por["1"].estado == EXTRAIDO and por["2"].estado == EXTRAIDO
+    assert por["3"].estado == NO_ADENTRO and por["3"].destino is None
+    assert "págs. 12-15" in por["3"].observacion
+    assert por["4"].estado == EXTRAIDO and "12-13" in por["4"].observacion
+    with fitz.open(por["1"].destino) as d:
+        assert d.page_count == 1 and "130-GADPRA-2021" in d[0].get_text()
+    with fitz.open(por["2"].destino) as d:
+        assert d.page_count == 2
+    with fitz.open(por["4"].destino) as d:
+        assert d.page_count == 2
+    # nombre = el documento tal como lo escribe el indice
+    assert por["1"].destino.name.endswith("11 mar 2021 - Oficio Nro. 130-GADPRA-2021.pdf")
+    assert len(list(_docs(r))) == 3
+    assert r["resumen"]["Extraídos de un PDF grande"] == 3
+    assert r["resumen"]["No hallados dentro del PDF"] == 1
+    assert EXTRAIDO_REVISAR not in {x.estado for x in r["resultados"]}
+
+
+def test_prefiere_archivo_suelto_y_no_toca_documentos_ya_separados(tmp_path):
+    relleno = [["Hoja de relleno del expediente con texto suficiente para leerse."]] * 6
+    grande = "EXPEDIENTE.pdf"
+    origen = tmp_path / "o"
+    _expediente(origen / grande, relleno + [_oficio("130-GADPRA-2021", "11 de marzo de 2021")])
+    # el mismo documento ya separado por el Archivador
+    _expediente(origen / "s" / "2021-03-11_Oficio_130-GADPRA-2021.pdf",
+                [_oficio("130-GADPRA-2021", "11 de marzo de 2021")])
+    # un estudio largo ya separado y citado una sola vez: se copia entero, como siempre
+    _expediente(origen / "2020-06-01_Informe_SIN_NUMERO.pdf", relleno * 2)
+    idx = tmp_path / "i.docx"
+    _docx(idx, [["1", "Oficio Nro. 130-GADPRA-2021", "11/03/2021", grande, ""],
+                ["2", "Estudio del GPI", "01/06/2020", "2020-06-01_Informe_SIN_NUMERO.pdf", ""]])
+    r = crearEntrega(idx, [origen], tmp_path / "E")
+    por = {x.entrada.numero: x for x in r["resultados"]}
+    assert por["1"].estado == "Copiado" and por["1"].origen.name.startswith("2021-03-11_Oficio")
+    assert "archivo suelto" in por["1"].observacion
+    assert por["2"].estado == "Copiado"
+    with fitz.open(por["2"].destino) as d:
+        assert d.page_count == 12
+
+
+def test_fila_grupo_sale_documento_por_documento(tmp_path):
+    from salida.extraer_documento import esGrupo
+    assert esGrupo("Facturas, comprobantes de retención, reportes SPI e informes")
+    assert esGrupo("Acta Nro. 22-2020 del Concejo y Resolución GAD-MI-135-2020-SG")
+    assert not esGrupo("Memorando PCIS-2020-01161-M (solicitud de certificación presupuestaria)")
+    assert not esGrupo("Informe Técnico del Presupuesto Participativo")
+    hojas = ([["Hoja de relleno del expediente con texto suficiente para leerse."]] * 3
+             + [_oficio("105-2021", "11 de marzo de 2021"),
+                _oficio("IMI-OC-2021-00254-M", "28 de abril de 2021", tipo="Memorando"),
+                _oficio("284-2021", "17 de junio de 2021")])
+    grande = "EDITADO.pdf"
+    origen = tmp_path / "o"
+    _expediente(origen / grande, hojas)
+    idx = tmp_path / "i.docx"
+    _docx(idx, [["27", "Facturas, comprobantes de retención e informes de fiscalización", "2021",
+                 grande + ", pp. 4-6", ""]])
+    r = crearEntrega(idx, [origen], tmp_path / "E")
+    nombres = sorted(x.destino.name for x in r["resultados"])
+    assert nombres == ["01-1 - 11 mar 2021 - Oficio Nro. 105-2021.pdf",
+                       "01-2 - 28 abr 2021 - Memorando Nro. IMI-OC-2021-00254-M.pdf",
+                       "01-3 - 17 jun 2021 - Oficio Nro. 284-2021.pdf"]
+    for x in r["resultados"]:
+        with fitz.open(x.destino) as d:
+            assert d.page_count == 1
+
+
+def test_sin_nombre_de_archivo_busca_por_el_documento(tmp_path):
+    origen = tmp_path / "o"
+    _pdf(origen / "ACTA DE RECEPCION DEFINITIVA.pdf", texto="def")
+    _pdf(origen / "ACTA DE RECEPCION PROVISIONAL.pdf", texto="prov")
+    _pdf(origen / "ANTICIPO.pdf", texto="ant")
+    idx = tmp_path / "i.docx"
+    consulta = "Consulta pública en el Sistema Oficial de Contratación Pública (www.compraspublicas.gob.ec)"
+    _docx(idx, [["41", "Acta de recepción definitiva del contrato 041-GPI-PS-2021", "22/02/2022", consulta, ""],
+                ["39", "Reporte BCE del anticipo al contratista", "25/10/2021", consulta, ""],
+                ["38", "Publicación del proceso en el portal", "02/06/2021", consulta, ""]])
+    r = crearEntrega(idx, [origen], tmp_path / "E")
+    por = {x.entrada.numero: x for x in r["resultados"]}
+    assert por["41"].estado == "Copiado - revisar" and por["41"].origen.name == "ACTA DE RECEPCION DEFINITIVA.pdf"
+    assert por["39"].origen.name == "ANTICIPO.pdf"
+    assert por["38"].estado == "No encontrado"
+
+
+def test_mismo_documento_dos_veces_se_copia_el_de_mas_hojas(tmp_path):
+    origen = tmp_path / "o"
+    of = _oficio("GPI-NA-DGPL-SPC-2021-0006-O", "20 de enero de 2021")
+    anexo = ["Anexo del oficio con la tabla de valores transferidos al contratista",
+             "Rubro cantidad valor unitario total general del convenio firmado"]
+    _expediente(origen / "a" / "2021-01-20_Oficio_GPI-NA-DGPL-SPC-2021-0006-O.pdf", [of, anexo])
+    _expediente(origen / "b" / "2021-01-20_Oficio_GPI-NA-DGPL-SPC-2021-0006-O.pdf", [of])
+    _expediente(origen / "2021-01-20_Memorando_PCIS-2021-00111-M.pdf",
+                [_oficio("PCIS-2021-00111-M", "20 de enero de 2021", tipo="Memorando")])
+    _expediente(origen / "2021-01-20_Memorando_IMI-PCIS-2021-00111-M.pdf",
+                [_oficio("PCIS-2021-00111-M", "20 de enero de 2021", tipo="Memorando"), anexo])
+    # mismo nombre pero documentos distintos: se copian los dos
+    _expediente(origen / "x" / "2020-12-23_Acta_SIN_NUMERO.pdf", [_oficio("39-2020", "23 de diciembre de 2020", tipo="Acta")])
+    _expediente(origen / "y" / "2020-12-23_Acta_SIN_NUMERO.pdf",
+                [["Acta de sesión del concejo con otra materia muy distinta a la anterior",
+                  "Se aprueba la ordenanza de presupuesto participativo para las parroquias",
+                  "Firman los concejales presentes en la sesión ordinaria del cantón"],
+                 ["Segunda hoja del acta del concejo con las firmas de los concejales",
+                  "Certifico que la presente acta fue aprobada en la sesión siguiente"]])
+    idx = tmp_path / "i.docx"
+    _docx(idx, [["9", "Oficio GPI-NA-DGPL-SPC-2021-0006-O", "20/01/2021",
+                 "2021-01-20_Oficio_GPI-NA-DGPL-SPC-2021-0006-O.pdf", ""],
+                ["8", "Memorando PCIS-2021-00111-M", "20/01/2021",
+                 "2021-01-20_Memorando_PCIS-2021-00111-M.pdf; 2021-01-20_Memorando_IMI-PCIS-2021-00111-M.pdf", ""],
+                ["12", "Acta", "23/12/2020", "2020-12-23_Acta_SIN_NUMERO.pdf", ""]])
+    r = crearEntrega(idx, [origen], tmp_path / "E")
+    por = {}
+    for x in r["resultados"]:
+        por.setdefault(x.entrada.numero, []).append(x)
+    assert len(por["9"]) == 1 and por["9"][0].origen.parent.name == "a"
+    assert "menos hojas: no se copió" in por["9"][0].observacion
+    assert len(por["8"]) == 1 and "IMI-PCIS" in por["8"][0].origen.name
+    assert len(por["12"]) == 2
+
+
+def test_marca_en_el_pdf_lo_que_cita_el_informe_final(tmp_path):
+    """Con el informe final: en la copia se pinta el dato citado y va una nota en la 1.ª hoja."""
+    from salida.citas_informe import citasDelDocumento, leerInforme
+    origen = tmp_path / "origen"
+    _expediente(origen / "oficio.pdf",
+                [_oficio("130-GADPRA-2021", "11 de marzo de 2021",
+                         cuerpo="Se solicita el pago de USD 69.300,00 del primer desembolso.")])
+    _pdf(origen / "otro.pdf", 1, "nada que ver")
+    idx = tmp_path / "indice.docx"
+    _docx(idx, [["1", "Oficio Nro. 130-GADPRA-2021", "11/03/2021", "oficio.pdf", "Adjunto"],
+                ["2", "Acta de reunión", "01/02/2021", "otro.pdf", "Adjunto"]])
+    inf = tmp_path / "informe.docx"
+    cuerpo = (_p("ANTECEDENTES") + _p("2.4. Con Oficio Nro. 130-GADPRA-2021 de 11 de marzo de 2021 "
+                                      "el GAD pidió USD 69.300,00.")
+              + _p("2.5. Otro párrafo sin citas."))
+    with zipfile.ZipFile(inf, "w") as z:
+        z.writestr("[Content_Types].xml", "<Types/>")
+        z.writestr("word/document.xml", f"<w:document {_NS}><w:body>{cuerpo}</w:body></w:document>")
+
+    parrafos = leerInforme(inf)
+    cita = citasDelDocumento(parrafos, "Oficio Nro. 130-GADPRA-2021", "999-GPI-PS-2020")
+    assert cita.numerales == "2.4" and "69.300,00" in cita.datos
+
+    r = crearEntrega(idx, [origen], tmp_path / "ENTREGA", informe_final=inf)
+    por = {x.entrada.numero: x for x in r["resultados"]}
+    assert por["1"].citado.startswith("2.4") and not por["2"].citado
+    d = fitz.open(por["1"].destino)
+    tipos = [a.type[1] for a in d[0].annots()]
+    marcado = " ".join(d[0].get_textbox(a.rect) for a in d[0].annots() if a.type[1] == "Highlight")
+    d.close()
+    assert "Highlight" in tipos and "Text" in tipos and "FreeText" in tipos
+    assert "69.300,00" in marcado and "130-GADPRA-2021" in marcado
+    assert fitz.open(origen / "oficio.pdf")[0].first_annot is None   # el original queda intacto
+    ws = openpyxl.load_workbook(r["informe"])["Entrega"]
+    assert ws.cell(1, 9).value == "Citado en el informe"
+
+
+def test_fisico_ya_escaneado_con_otro_nombre_se_halla_por_contenido(tmp_path):
+    """David escanea los FÍSICOS, los separa con el Archivador y los guarda con otro nombre:
+    se buscan por lo que dicen y se saca solo el documento, con el nombre del índice."""
+    origen = tmp_path / "convenio"
+    hojas = ([_oficio("101-OTRO-2021", "2 de marzo de 2021")]
+             + [_oficio("130-GADPRA-2021", "11 de marzo de 2021")]
+             + [_oficio("555-XYZ-2021", "20 de marzo de 2021", tipo="Memorando")] * 1
+             + [_oficio("777-ABC-2021", "25 de marzo de 2021")])
+    _expediente(origen / "copias certificadas" / "escaneo 1.pdf", hojas)
+    # una entrega vieja con el mismo documento no se usa como origen
+    _expediente(origen / "ENTREGA_vieja" / "01 - Oficio.pdf", [hojas[1]])
+    idx = tmp_path / "i.docx"
+    _docx_origen(idx, [["1", "Oficio Nro. 130-GADPRA-2021", "11/03/2021", "Físico", "—"],
+                       ["2", "Memorando Nro. 555-XYZ-2021", "20/03/2021", "Digital",
+                        "memorando_que_no_existe.pdf"],
+                       ["3", "Oficio Nro. 999-NADA-2021", "01/04/2021", "Físico", "—"]])
+    r = crearEntrega(idx, [origen], tmp_path / "E")
+    por = {x.entrada.numero: x for x in r["resultados"]}
+    assert por["1"].estado.startswith("Extraído") and "FÍSICO" in por["1"].observacion
+    assert por["1"].origen.name == "escaneo 1.pdf"
+    assert por["2"].estado.startswith("Extraído") and por["2"].origen.name == "escaneo 1.pdf"
+    assert por["3"].estado == "Físico - falta escanear"
+    nombres = sorted(p.name for p in _docs(r))
+    assert nombres == ["01 - 20 mar 2021 - Memorando Nro. 555-XYZ-2021.pdf",
+                       "02 - 11 mar 2021 - Oficio Nro. 130-GADPRA-2021.pdf"]
+    for n in nombres:
+        assert fitz.open(r["carpeta"] / n).page_count == 1
+
+
+def test_nunca_copia_el_informe_ni_indices(tmp_path):
+    origen = tmp_path / "convenio"
+    _pdf(origen / "2021-01-20_Oficio_000056.pdf", texto="oficio")
+    _pdf(origen / "33-PSM-2020_INFORME_TECNICO_ECONOMICO_v08.pdf", texto="informe")
+    _pdf(origen / "00_INDICE_33-PSM-2020.pdf", texto="indice")
+    idx = tmp_path / "indice.docx"
+    _docx(idx, [["1", "Oficio", "20/01/2021", "2021-01-20_Oficio_000056.pdf", ""],
+                ["2", "Informe", "", "33-PSM-2020_INFORME_TECNICO_ECONOMICO_v08.pdf", ""],
+                ["3", "Índice", "", "00_INDICE_33-PSM-2020.pdf", ""]])
+    r = crearEntrega(idx, [origen], tmp_path / "E")
+    assert [p.name for p in _docs(r)] == ["01 - 20 ene 2021 - Oficio.pdf"]
+    assert r["resumen"]["Informes/índices no usados como respaldo"] == 2
+
+
+def test_actualiza_carpeta_existente(tmp_path, monkeypatch):
+    """Lo que ya no sale se retira (Papelera o _REEMPLAZADOS_), lo puesto a mano no se toca."""
+    from herramientas import repetidos_motor
+    from salida.entrega import nombreSugerido
+    # como en una flash (sin Papelera): así se puede revisar adónde fue lo retirado
+    monkeypatch.setattr(repetidos_motor, "tiene_papelera", lambda ruta: False)
+    origen = tmp_path / "convenio"
+    _pdf(origen / "2021-01-20_Oficio_000056.pdf", texto="oficio")
+    _pdf(origen / "2021-03-01_Acta_000057.pdf", texto="acta")
+    idx = tmp_path / "indice.docx"
+    _docx(idx, [["1", "Oficio", "20/01/2021", "2021-01-20_Oficio_000056.pdf", ""]])
+    r = crearEntrega(idx, [origen], tmp_path / "ENTREGA_X")
+    (r["carpeta"] / "mi nota.txt").write_text("a mano")
+    assert nombreSugerido("X", tmp_path) == "ENTREGA_X"
+    _docx(idx, [["1", "Acta", "01/03/2021", "2021-03-01_Acta_000057.pdf", ""],
+                ["2", "Oficio", "20/01/2021", "2021-01-20_Oficio_000056.pdf", ""]])
+    r2 = crearEntrega(idx, [origen], tmp_path / "ENTREGA_X")
+    assert r2["carpeta"] == r["carpeta"]
+    assert sorted(p.name for p in _docs(r2)) == ["01 - 01 mar 2021 - Acta.pdf",
+                                                  "02 - 20 ene 2021 - Oficio.pdf", "mi nota.txt"]
+    assert all(x.destino.exists() for x in r2["resultados"] if x.destino)
+    viejos = list((tmp_path / "_REEMPLAZADOS_ENTREGA_X").rglob("*.pdf"))
+    assert [p.name for p in viejos] == ["01 - 20 ene 2021 - Oficio.pdf"]
+    assert "1 que ya no van" in r2["resumen"]["Carpeta existente"]
+    # una tercera vez no busca en _REEMPLAZADOS_ (no hay copias repetidas)
+    r3 = crearEntrega(idx, [tmp_path], tmp_path / "ENTREGA_X")
+    assert r3["resumen"]["Copiados"] == 2
+
+
+def test_nombre_sugerido_usa_la_carpeta_vieja(tmp_path):
+    from salida.entrega import nombreSugerido
+    (tmp_path / "ENTREGA_33-PSM-2020_2026-11-08").mkdir()
+    assert nombreSugerido("33-PSM-2020", tmp_path) == "ENTREGA_33-PSM-2020_2026-11-08"
+    assert nombreSugerido("33-PSM-2020") == "ENTREGA_33-PSM-2020"
+
+
+def test_completar_de_a_poco(tmp_path):
+    """La vez siguiente dice qué apareció, qué sigue faltando y si el índice quedó completo."""
+    from salida.entrega import revisionAnterior, textoAvance
+    a, b = tmp_path / "carpeta_a", tmp_path / "carpeta_b"
+    _pdf(a / "2021-01-20_Oficio_000056.pdf", texto="oficio")
+    idx = tmp_path / "indice.docx"
+    _docx(idx, [["1", "Oficio", "20/01/2021", "2021-01-20_Oficio_000056.pdf", ""],
+                ["2", "Acta", "01/03/2021", "2021-03-01_Acta_000057.pdf", ""],
+                ["3", "Informe", "02/03/2021", "2021-03-02_Informe_000058.pdf", ""]])
+    r = crearEntrega(idx, [a], tmp_path / "ENTREGA_X")
+    p = r["progreso"]
+    assert p["primera"] and len(p["faltan"]) == 2 and not p["completo"]
+    assert "Faltan 2" in textoAvance(p)
+    antes = revisionAnterior(r["carpeta"])
+    assert sorted(f["numero"] for f in antes["faltan"]) == ["2", "3"]
+    assert antes["carpetas"] == [str(a)] and antes["firmas"]
+
+    # un archivo nuevo en la misma carpeta + una carpeta nueva con el otro
+    _pdf(a / "2021-03-01_Acta_000057.pdf", texto="acta")
+    _pdf(b / "2021-03-02_Informe_000058.pdf", texto="informe")
+    r2 = crearEntrega(idx, [a, b], tmp_path / "ENTREGA_X")
+    p2 = r2["progreso"]
+    assert r2["carpeta"] == r["carpeta"]
+    assert sorted(x.entrada.numero for x in p2["hallados_ahora"]) == ["2", "3"]
+    assert p2["carpetas_nuevas"] == [str(b)]
+    assert {x.name for x in p2["archivos_nuevos"]} == {"2021-03-01_Acta_000057.pdf",
+                                                       "2021-03-02_Informe_000058.pdf"}
+    assert p2["completo"] and "ÍNDICE COMPLETO" in r2["resumen"]["Estado del índice"]
+    assert revisionAnterior(r2["carpeta"])["faltan"] == []

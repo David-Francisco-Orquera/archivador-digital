@@ -1,0 +1,75 @@
+# Lista de las ÚLTIMAS versiones publicadas de todos los programas (catalogo.json), para "Limpiar versiones viejas".
+# Se arma sola después de cada publicación (y una vez al día). Lee solo el índice de cada zip (no baja los 200 MB).
+# Se publica en este repo y en el repo PRIVADO de descargas (el programa la lee con su llave de solo lectura).
+name: Catalogo de versiones
+
+on:
+  workflow_run:
+    workflows: ["Armar paquete portable", "Armar Registro de Personas", "Armar Generador de convenios",
+                "Armar Generador de invitaciones", "Armar Base de convenios", "Armar Envio WhatsApp",
+                "Armar Limpiar versiones"]
+    types: [completed]
+  schedule:
+    - cron: "17 11 * * *"   # 06:17 en Ecuador
+  push:
+    branches: [main, claude/project-thread-qhda9v]
+    paths:
+      - "limpiar_versiones/herramientas/armar_catalogo.py"
+      - "limpiar_versiones/app/programas.py"
+      - ".github/workflows/catalogo-versiones.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: catalogo-versiones
+  cancel-in-progress: false
+
+env:
+  ETIQUETA: catalogo-versiones
+  DESCARGAS_REPO: David-Francisco-Orquera/descargas
+  PYTHONUTF8: "1"
+
+jobs:
+  catalogo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Bajar la lista anterior (para recordar las versiones viejas)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "$ETIQUETA" --pattern catalogo.json --output anterior.json --clobber || echo "Sin lista anterior"
+
+      - name: Armar la lista
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python limpiar_versiones/herramientas/armar_catalogo.py --repo "$GITHUB_REPOSITORY" --anterior anterior.json --salida catalogo.json
+
+      - name: Publicar
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DESCARGAS_TOKEN: ${{ secrets.DESCARGAS_TOKEN }}
+        run: |
+          notas="Ultimas versiones publicadas de cada programa (la usa Limpiar versiones viejas)."
+          if gh release view "$ETIQUETA" >/dev/null 2>&1; then
+            gh release upload "$ETIQUETA" catalogo.json --clobber
+          else
+            gh release create "$ETIQUETA" catalogo.json --title "Catalogo de versiones" --notes "$notas" --latest=false
+          fi
+          if [ -n "$DESCARGAS_TOKEN" ]; then
+            export GH_TOKEN="$DESCARGAS_TOKEN"
+            if gh release view "$ETIQUETA" --repo "$DESCARGAS_REPO" >/dev/null 2>&1; then
+              gh release upload "$ETIQUETA" catalogo.json --repo "$DESCARGAS_REPO" --clobber
+            else
+              gh release create "$ETIQUETA" catalogo.json --repo "$DESCARGAS_REPO" --title "Catalogo de versiones" --notes "$notas" --latest=false
+            fi
+          else
+            echo "Sin DESCARGAS_TOKEN: solo se publico en este repo."
+          fi
