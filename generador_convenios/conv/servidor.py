@@ -23,7 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import VERSION, configuracion, licencia
+from . import FORMATO, VERSION, configuracion, licencia
 from .generador import (comparecencia, contraparte_convenio, generar, objeto_convenio, parrafo_beneficiarios,
                         parrafo_gad, parrafo_valor, titulo)
 from .informe import leer_informe
@@ -149,8 +149,8 @@ def lista_lote() -> dict:
             except ValueError:
                 pass
         dtcs.append({"archivo": f.name, "estado": estado, "generado": generados.get(f.name, ""),
-                     "version": version, "al_dia": version == VERSION})
-    return {"dtcs": dtcs, "informes": informes, "version": VERSION, "words": words_en_carpeta(),
+                     "version": version, "al_dia": version == FORMATO})
+    return {"dtcs": dtcs, "informes": informes, "version": FORMATO, "words": words_en_carpeta(),
             "carpeta": str(carpeta_datos().parent),
             "matriz": {"cargada": ESTADO.matriz is not None, "filas": len(ESTADO.matriz or [])}}
 
@@ -197,7 +197,7 @@ def responder_datos(d: dict, cfg: dict) -> dict:
     return {"datos": d, "textos": textos(d, cfg)}
 
 
-def abrir(nombre: str, rehacer: bool = False) -> dict:
+def abrir(nombre: str, rehacer: bool = False, word: str = "", diferencias: list | None = None) -> dict:
     ruta = carpeta_lote() / _nombre_seguro(nombre)
     if not ruta.exists():
         raise FileNotFoundError(f"No encuentro {nombre} en el lote. Vuelva a cargarlo.")
@@ -210,8 +210,13 @@ def abrir(nombre: str, rehacer: bool = False) -> dict:
         d = preparar(ruta, ESTADO.matriz, carpeta_lote() / informe if informe else None, cfg)
         d["archivo_informe"] = informe
         d["_original"] = copy.deepcopy({k: v for k, v in d.items() if k not in ("observaciones",)})
-        if not rehacer:
+        if word:
+            traer_de_este_word(d, Path(word))
+        elif not rehacer:
             traer_de_word_anterior(d)
+        b.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    if diferencias is not None:
+        d["_diferencias_word"] = {"word": Path(word).name if word else "", "lista": diferencias}
         b.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
     if ruta.name not in ESTADO.html_dtc:
         ESTADO.html_dtc[ruta.name] = dtc_a_html(ruta)
@@ -237,6 +242,71 @@ def traer_de_word_anterior(d: dict) -> None:
             aplicar(d, c, f.name)
             log.info("datos traídos de %s para %s", f.name, d.get("archivo_dtc"))
             return
+
+
+def traer_de_este_word(d: dict, word: Path) -> None:
+    """Como traer_de_word_anterior, pero con el Word que se emparejó en «Revisar en lote»."""
+    from .importar import aplicar, leer_convenio
+    try:
+        aplicar(d, leer_convenio(word), word.name)
+    except Exception:  # noqa: BLE001
+        log.exception("no se pudo leer %s", word)
+
+
+# ------------------------------------------------------------------ revisar en lote (DTC contra Word hechos)
+def _lote_json() -> Path:
+    return carpeta_datos() / "revision_lote.json"
+
+
+def revisar_en_lote(carpeta: str) -> dict:
+    from .revision_lote import guardar_excel, revisar_carpeta
+    from .rutas import carpeta_usuario
+    if not carpeta.strip():
+        raise ValueError("Elija la carpeta donde están los DTC y los convenios Word.")
+    r = revisar_carpeta(carpeta)
+    marca = datetime.now().strftime("%Y-%m-%d %H%M")
+    excel = carpeta_usuario() / "Revisiones" / f"REVISION DTC vs CONVENIOS {marca}.xlsx"
+    try:
+        r["excel"] = str(guardar_excel(r, excel))
+    except PermissionError:
+        r["excel"] = ""
+    _lote_json().write_text(json.dumps(r, ensure_ascii=False), encoding="utf-8")
+    return r
+
+
+def ultima_revision_lote() -> dict:
+    return _leer_json(_lote_json())
+
+
+def abrir_de_lote(dtc: str) -> dict:
+    """Copia el DTC a la lista y lo abre lado a lado, con lo del Word emparejado y sus diferencias."""
+    r = ultima_revision_lote()
+    fila = next((f for f in r.get("filas", []) if f["dtc"] == dtc), None)
+    if not fila:
+        raise ValueError("Ese DTC no está en la última revisión en lote. Vuelva a revisar la carpeta.")
+    origen = Path(dtc)
+    destino = carpeta_lote() / _nombre_seguro(origen.name)
+    if destino.exists() and destino.read_bytes() != origen.read_bytes():
+        destino = carpeta_lote() / _nombre_seguro(f"{origen.stem} ({origen.parent.name}){origen.suffix}")
+    if not destino.exists():
+        shutil.copy2(origen, destino)
+        for cache in (ESTADO.html_dtc, ESTADO.vias, ESTADO.informes):
+            cache.pop(destino.name, None)
+    nuevo = bool(fila["word"]) and not _borrador(destino.name).exists()
+    salida = abrir(destino.name, word=fila["word"] if nuevo else "",
+                   diferencias=fila["diferencias"])
+    salida["archivo"] = destino.name
+    return salida
+
+
+def _permitido_abrir(destino: Path, cfg: dict) -> bool:
+    from .rutas import carpeta_usuario
+    destino = destino.resolve()
+    bases = [Path(cfg.get("carpeta_salida") or carpeta_salida()), carpeta_usuario() / "Revisiones"]
+    r = ultima_revision_lote()
+    if r.get("carpeta"):
+        bases.append(Path(r["carpeta"]))
+    return any(destino == b.resolve() or b.resolve() in destino.parents for b in bases)
 
 
 def cambiar_informe(d: dict, informe: str) -> dict:
@@ -316,7 +386,7 @@ def generar_convenio(d: dict, revisor: str, aceptadas: list[str], nota: str = ""
                     f"{d['numero']}-{cfg['sufijo_numero']}-{d['anio']}", revisor.strip(),
                     (nota or " | ".join(_cambios(d)))[:2000], " | ".join(aceptadas)[:2000]])
     _marcar_al_dia(salida)
-    d.update(_version=VERSION, _revisor=revisor.strip(), _aceptadas=list(aceptadas))
+    d.update(_version=FORMATO, _revisor=revisor.strip(), _aceptadas=list(aceptadas))
     _borrador(d["archivo_dtc"]).write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
     log.info("generado %s por %s", salida, revisor)
     return {"ruta": str(salida), "nombre": salida.name, "carpeta": str(carpeta), "paginas": paginas,
@@ -337,7 +407,7 @@ def rehacer_convenio(nombre: str) -> dict:
     if aceptadas is None:
         aceptadas = [x.strip() for x in (fila.get("observaciones_aceptadas") or "").split(" | ") if x.strip()]
     try:
-        return generar_convenio(d, revisor, aceptadas, nota=f"Vuelto a generar con la versión {VERSION}")
+        return generar_convenio(d, revisor, aceptadas, nota=f"Vuelto a generar con la versión {FORMATO}")
     except ValueError as e:
         if "rojo" in str(e):
             raise ValueError(f"{nombre}: esta versión encontró algo nuevo para revisar. Ábralo, revíselo y "
@@ -364,7 +434,7 @@ def _words_hechos() -> dict:
 
 def _marcar_al_dia(ruta: Path) -> None:
     w = _words_hechos()
-    w[ruta.name] = {"version": VERSION, "mtime": int(ruta.stat().st_mtime)}
+    w[ruta.name] = {"version": FORMATO, "mtime": int(ruta.stat().st_mtime)}
     _words_json().write_text(json.dumps(w, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
@@ -413,7 +483,7 @@ def words_en_carpeta() -> dict:
             continue
         total += 1
         h = hechos.get(f.name) or {}
-        if h.get("version") != VERSION or h.get("mtime") != int(f.stat().st_mtime):
+        if h.get("version") != FORMATO or h.get("mtime") != int(f.stat().st_mtime):
             por_ordenar.append(f.name)
     return {"carpeta": str(carpeta), "total": total, "por_ordenar": por_ordenar, "repetidos": repetidos}
 
@@ -521,7 +591,7 @@ def _memorando_json() -> Path:
     return carpeta_datos() / "memorando.json"
 
 
-def elegir_carpeta() -> str:
+def elegir_carpeta(titulo: str = "") -> str:
     """Ventana de Windows para elegir carpeta (sin consola). '' si se cancela."""
     if os.name != "nt":
         raise ValueError("Escriba la ruta de la carpeta.")
@@ -530,7 +600,7 @@ def elegir_carpeta() -> str:
     comtypes.CoInitialize()
     try:
         shell = comtypes.client.CreateObject("Shell.Application", dynamic=True)
-        f = shell.BrowseForFolder(0, "Elija la carpeta donde están todos los DTC", 0x51, 0)
+        f = shell.BrowseForFolder(0, titulo or "Elija la carpeta donde están todos los DTC", 0x51, 0)
         return str(f.Self.Path) if f is not None else ""
     finally:
         comtypes.CoUninitialize()
@@ -732,7 +802,15 @@ class Manejador(BaseHTTPRequestHandler):
             with ESTADO.lock:
                 return abrir(datos["archivo"], datos.get("rehacer", False))
         if ruta == "elegir_carpeta":
-            return {"carpeta": elegir_carpeta()}
+            return {"carpeta": elegir_carpeta(str(datos.get("titulo", ""))[:120])}
+        if ruta == "revisar_lote":
+            if metodo == "POST":
+                with ESTADO.lock:
+                    return revisar_en_lote(datos.get("carpeta", ""))
+            return ultima_revision_lote()
+        if ruta == "abrir_de_lote":
+            with ESTADO.lock:
+                return abrir_de_lote(datos.get("dtc", ""))
         if ruta == "buscar_dtcs":
             return buscar_dtcs(datos.get("carpeta", ""), datos.get("filas", []))
         if ruta == "cargar_encontrados":
@@ -764,9 +842,8 @@ class Manejador(BaseHTTPRequestHandler):
             return generar_convenio(datos["datos"], datos.get("revisor", ""), datos.get("aceptadas", []))
         if ruta == "abrir_archivo":
             destino = Path(datos["ruta"])
-            permitido = Path(cfg.get("carpeta_salida") or carpeta_salida()).resolve()
-            if permitido not in destino.resolve().parents and destino.resolve() != permitido:
-                raise ValueError("Solo se abren archivos de la carpeta de convenios generados.")
+            if not _permitido_abrir(destino, cfg):
+                raise ValueError("Solo se abren archivos de la carpeta de convenios o de la revisión en lote.")
             abrir_en_windows(str(destino))
             return {"ok": True}
         if ruta == "config":
