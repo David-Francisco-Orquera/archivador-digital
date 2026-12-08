@@ -114,6 +114,12 @@ def revisar_todo(d: dict, dtc: dict | None = None, obs_fr=None, resumen=None, in
         obs.append({"nivel": "amarillo", "campo": "numero",
                     "mensaje": f"Se trajo lo que ya estaba llenado en el Word «{d['_importado_de']}» (número, fecha, "
                                f"representante, antecedentes…). Revise que corresponda a este DTC."})
+    dw = d.get("_diferencias_word") or {}
+    for x in dw.get("lista", []):
+        detalle = f" DTC: {x['dtc']} · Word: {x['word']}." if x.get("dtc", "—") != "—" or x.get("word", "—") != "—" else ""
+        obs.append({"nivel": "amarillo", "campo": "word",
+                    "mensaje": f"En el Word hecho «{dw.get('word', '')}» no cuadra: {x['que']}.{detalle} "
+                               f"El convenio nuevo usa lo del DTC."})
     for aviso in (dtc or {}).get("avisos", []) + d.get("frentistas", {}).get("avisos", []):
         obs.append({"nivel": "rojo", "campo": "lectura", "mensaje": aviso})
     if obs_fr is None:

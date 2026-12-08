@@ -190,3 +190,24 @@ table.memo tr.rojo td { background: var(--rojo-f); }
 table.memo .falta { color: #9b1c1c; }
 .linea-carpeta { display: flex; gap: 8px; }
 .linea-carpeta input { flex: 1; padding: 6px 8px; font: inherit; border: 1px solid #c9d1d9; border-radius: 6px; }
+/* revisar en lote */
+.caja.lotes { width: min(1200px, 97vw); max-height: 94vh; }
+.cuenta-lote { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+.cuenta-lote span { padding: 3px 10px; border-radius: 10px; font-weight: 600; font-size: 12.5px; }
+.e-rojo { background: var(--rojo-f); color: #9b1c1c; }
+.e-amarillo { background: var(--amarillo-f); color: #7a5a00; }
+.e-verde { background: #e2efda; color: #2e6b1f; }
+.e-sin_word { background: #e5e7eb; color: #374151; }
+table.lt { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+table.lt th { background: #e8edf2; text-align: left; padding: 5px 6px; position: sticky; top: 0; }
+table.lt td:first-child, table.lt td:nth-child(3) { white-space: nowrap; }
+table.lt td { border-top: 1px solid #e2e6ea; padding: 5px 6px; vertical-align: top; }
+table.lt tr.fila { cursor: pointer; }
+table.lt tr.fila:hover td { background: #f6f9fc; }
+table.lt tr.det td { background: #fbfcfd; padding: 4px 6px 10px 28px; }
+table.lt ul.difs { margin: 4px 0; padding-left: 18px; }
+table.lt ul.difs li.rojo { color: #9b1c1c; }
+table.lt ul.difs li.amarillo { color: #7a5a00; }
+table.lt .acc-lote { display: flex; gap: 6px; margin-top: 6px; }
+table.lt .acc-lote button { font-size: 12px; padding: 3px 10px; }
+.lote-tabla { max-height: 56vh; overflow: auto; border: 1px solid var(--borde); border-radius: 6px; }

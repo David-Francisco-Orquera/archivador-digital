@@ -182,7 +182,7 @@ def test_trabajo_anterior_y_rehacer(tmp_path, monkeypatch):
     """Lo hecho con una versión vieja (guardado dentro de su carpeta) pasa a Documentos, y un convenio
     ya generado se vuelve a generar con esta versión guardando el de antes."""
     import conv.rutas
-    from conv import VERSION, servidor
+    from conv import FORMATO, servidor
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
     monkeypatch.setenv("GENERADOR_CONVENIOS_DATOS", str(tmp_path / "Documentos" / "Generador de convenios"))
     viejo = tmp_path / "Descargas" / "GeneradorConvenios"
@@ -214,7 +214,7 @@ def test_trabajo_anterior_y_rehacer(tmp_path, monkeypatch):
     rojas = [o["mensaje"] for o in d["observaciones"] if o["nivel"] == "rojo"]
     r = servidor.generar_convenio(d, "Ana", rojas)
     item = servidor.lista_lote()["dtcs"][0]
-    assert item["estado"] == "generado" and item["al_dia"] and item["version"] == VERSION
+    assert item["estado"] == "generado" and item["al_dia"] and item["version"] == FORMATO
     b = servidor._borrador("Calle Ficticia DTC.docx")  # como si lo hubiera hecho la versión anterior
     bd = json.loads(b.read_text(encoding="utf-8"))
     bd["_version"] = "1.3"

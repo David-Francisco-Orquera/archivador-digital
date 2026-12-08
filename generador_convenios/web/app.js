@@ -928,3 +928,99 @@ function pantallaEncontrados(r) {
     } catch (err) { aviso(err.message, true); }
   };
 }
+
+// ------------------------------------------------------------------ revisar en lote (DTC vs convenios Word ya hechos)
+let LT = null;   // última revisión en lote
+const ESTADO_LT = { rojo: "No cuadra", amarillo: "Mirar", verde: "Cuadra", sin_word: "Sin convenio Word" };
+
+$("#btnLote").addEventListener("click", async () => {
+  try { LT = await api("revisar_lote"); } catch (e) { if (e.message === "bloqueado") return; LT = null; }
+  pantallaLote();
+});
+
+function cerrarLote() { $("#caja").classList.remove("lotes"); cerrarVelo(); }
+
+function pantallaLote(abierta = -1) {
+  $("#caja").classList.add("lotes");
+  const carpeta = (LT && LT.carpeta) || "";
+  let res = "";
+  if (LT && LT.filas) {
+    const c = LT.cuenta || {};
+    const nombre = (r) => (r ? r.split(/[\\/]/).pop() : "");
+    const filas = LT.filas.map((f, i) => {
+      const r = f.diferencias.filter((x) => x.nivel === "rojo").length;
+      const a = f.diferencias.length - r;
+      const det = i === abierta ? `<tr class="det"><td colspan="5">
+          ${f.diferencias.length ? `<ul class="difs">${f.diferencias.map((x) => `<li class="${x.nivel}"><b>${esc(x.que)}</b>${
+            x.dtc !== "—" || x.word !== "—" ? ` · DTC: ${esc(x.dtc)} · Word: ${esc(x.word)}` : ""}</li>`).join("")}</ul>`
+            : f.word ? `<p class="tenue">Todo lo que se compara cuadra. La tabla de frentistas se mira en "Ver lado a lado".</p>`
+            : `<p class="tenue">No encontré un convenio Word con esta calle en la carpeta.</p>`}
+          <div class="acc-lote"><button class="boton" data-lado="${i}">Ver lado a lado</button>
+            ${f.word ? `<button class="boton claro" data-abrir="${esc(f.word)}">Abrir el Word</button>` : ""}
+            <button class="boton claro" data-abrir="${esc(f.dtc)}">Abrir el DTC</button></div></td></tr>` : "";
+      return `<tr class="fila" data-i="${i}"><td><span class="${"e-" + f.estado}" style="padding:2px 8px;border-radius:9px">${ESTADO_LT[f.estado]}</span></td>
+        <td><b>${esc(f.via)}</b><br><span class="tenue">${esc(f.parroquia)} · ${esc(nombre(f.dtc))}</span></td>
+        <td>${esc(f.numero)}</td><td>${f.word ? esc(nombre(f.word)) : "—"}</td>
+        <td>${r ? `<b style="color:var(--rojo)">${r} rojo${r > 1 ? "s" : ""}</b> ` : ""}${a ? `${a} para mirar` : ""}</td></tr>` + det;
+    }).join("");
+    const sinDtc = LT.words_sin_dtc.length ? `<h3>Convenios Word sin su DTC (${LT.words_sin_dtc.length})</h3>
+      <ul>${LT.words_sin_dtc.map((g) => `<li>${esc(nombre(g.word))} <span class="tenue">${esc(g.via)}</span></li>`).join("")}</ul>` : "";
+    const prob = LT.problemas.length ? `<h3>No se pudieron revisar (${LT.problemas.length})</h3>
+      <ul>${LT.problemas.map((p) => `<li>${esc(nombre(p.archivo))}: <span class="tenue">${esc(p.motivo)}</span></li>`).join("")}</ul>` : "";
+    res = `<div class="cuenta-lote">
+        <span class="e-rojo">${c.rojo || 0} no cuadran</span><span class="e-sin_word">${c.sin_word || 0} sin Word</span>
+        <span class="e-amarillo">${c.amarillo || 0} para mirar</span><span class="e-verde">${c.verde || 0} cuadran</span>
+        <span class="tenue" style="font-weight:400">Revisado el ${esc(LT.fecha)}. Toque una fila para ver qué no cuadra.</span></div>
+      ${LT.filas.length ? `<div class="lote-tabla"><table class="lt"><thead><tr><th>Estado</th><th>Calle del DTC</th><th>Convenio</th><th>Word</th><th>Diferencias</th></tr></thead>
+        <tbody>${filas}</tbody></table></div>` : `<p class="nota rojo">No encontré DTC en esa carpeta.</p>`}
+      ${sinDtc}${prob}`;
+  }
+  velo(`<h2>Revisar en lote: DTC contra convenios Word</h2>
+    <p class="tenue">Ponga en <b>una sola carpeta</b> (puede tener subcarpetas) los DTC y los convenios Word ya hechos.
+      El nombre de los archivos no importa: cada DTC se empareja con su convenio por la calle. No se cambia nada de esa carpeta.</p>
+    <div class="linea-carpeta"><input id="ltCarpeta" placeholder="Ej.: D:\\REVISION CONVENIOS" value="${esc(carpeta)}">
+      <button class="boton claro" id="ltElegir">Elegir carpeta…</button>
+      <button class="boton" id="ltRevisar">${LT && LT.filas ? "Revisar de nuevo" : "Revisar"}</button></div>
+    ${res}
+    <div class="pie">${LT && LT.excel ? `<button class="boton claro" id="ltExcel">Abrir el Excel del resumen</button>` : ""}
+      <button class="boton" id="ltCerrar">Cerrar</button></div>`);
+  $("#ltCerrar").onclick = cerrarLote;
+  $("#ltElegir").onclick = async () => {
+    try {
+      const r = await api("elegir_carpeta", { titulo: "Elija la carpeta con los DTC y los convenios Word" });
+      if (r.carpeta) $("#ltCarpeta").value = r.carpeta;
+    } catch (err) { aviso(err.message, true); }
+  };
+  $("#ltRevisar").onclick = async () => {
+    const c = $("#ltCarpeta").value.trim();
+    if (!c) return aviso("Elija la carpeta donde están los DTC y los convenios Word.", true);
+    velo(`<div class="cargando"><div class="giro"></div><div><b>Revisando todos los DTC y convenios…</b><br>
+      <span class="tenue">Se lee cada archivo y se compara montos, presupuesto, adoquines, bordillos y plazo. Con muchos archivos toma unos minutos.</span></div></div>`);
+    try { LT = await api("revisar_lote", { carpeta: c }); }
+    catch (err) { if (err.message === "bloqueado") return; aviso(err.message, true); }
+    pantallaLote();
+  };
+  if ($("#ltExcel")) $("#ltExcel").onclick = () => api("abrir_archivo", { ruta: LT.excel }).catch((e) => aviso(e.message, true));
+  $$("#caja tr.fila").forEach((tr) => (tr.onclick = () => {
+    const i = Number(tr.dataset.i);
+    pantallaLote(i === abierta ? -1 : i);
+    const fila = $(`#caja tr.fila[data-i="${i}"]`);
+    if (fila) fila.scrollIntoView({ block: "nearest" });
+  }));
+  $$("#caja [data-abrir]").forEach((b) => (b.onclick = (e) => {
+    e.stopPropagation();
+    api("abrir_archivo", { ruta: b.dataset.abrir }).catch((x) => aviso(x.message, true));
+  }));
+  $$("#caja [data-lado]").forEach((b) => (b.onclick = async (e) => {
+    e.stopPropagation();
+    const f = LT.filas[Number(b.dataset.lado)];
+    velo(`<div class="cargando"><div class="giro"></div><div><b>Abriendo ${esc(f.via)}…</b><br>
+      <span class="tenue">Si la tabla de frentistas es una imagen, leerla toma hasta un minuto.</span></div></div>`);
+    try {
+      const r = await api("abrir_de_lote", { dtc: f.dtc });
+      $("#caja").classList.remove("lotes");
+      cerrarVelo();
+      await abrirDtc(r.archivo);
+    } catch (err) { if (err.message !== "bloqueado") { aviso(err.message, true); pantallaLote(abierta); } }
+  }));
+}
