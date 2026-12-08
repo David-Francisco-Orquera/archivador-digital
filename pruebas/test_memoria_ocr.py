@@ -153,3 +153,79 @@ def test_pantalla1_confia_en_texto_guardado(tmp_path):
         r = procesarPagina(d[0], 0, {"confianza_minima_pagina": 60}, SinMotor(), g, d)
     assert g.copiadas == [0]
     assert r.fuente == "ocr" and r.variante == "ocr_guardado" and "00254" in r.texto
+
+
+def _distintas(ruta, hojas):
+    """Escaneado con hojas DISTINTAS (hojas iguales tienen la misma huella y se leen una vez)."""
+    doc = fitz.open()
+    for i in range(hojas):
+        a = np.full((400, 300), 255, np.uint8)
+        a[50 + 20 * i:120 + 20 * i, 30:270] = 0
+        b = io.BytesIO()
+        Image.fromarray(a).save(b, format="PNG")
+        p = doc.new_page(width=300, height=400)
+        p.insert_image(p.rect, stream=b.getvalue())
+    doc.save(str(ruta))
+    doc.close()
+    return ruta
+
+
+def _ocrFalso(monkeypatch, llamadas):
+    """Reemplaza Tesseract en el procesador completo (pantalla «Separar y nombrar»)."""
+    from ocr import procesador
+
+    class Res:
+        texto = TEXTO
+        confianza_media = 90.0
+        palabras = []
+        psm_usado = 3
+        variante = "principal"
+        reintento = False
+
+    class Motor:
+        def __init__(self, config):
+            pass
+
+        def ocrMejorConfirmado(self, *a, **k):
+            llamadas.append(1)
+            return Res()
+
+        def ocrPagina(self, *a, **k):
+            return Res()
+
+    monkeypatch.setattr(procesador, "MotorOCR", Motor)
+    monkeypatch.setattr(procesador.preprocesado, "detectarRotacionOSD", lambda g: 0)
+
+
+def test_pantalla1_original_bloqueado_no_repite_ocr(tmp_path, monkeypatch):
+    """Si el PDF no se pudo escribir (abierto, firmado, solo lectura), la 2.ª vez usa la memoria."""
+    import logging
+    from ocr.procesador import procesarDocumento
+    llamadas: list = []
+    _ocrFalso(monkeypatch, llamadas)
+    monkeypatch.setattr(memoria_ocr, "guardarEnOriginal", lambda *a, **k: 0)
+    pdf = _distintas(tmp_path / "a.pdf", 2)
+    ruta = tmp_path / "datos" / "cache_ocr.json"
+    log = logging.getLogger("prueba")
+    procesarDocumento(pdf, tmp_path / "s1.pdf", {}, log, cache=escaneado.CacheOcr(ruta))
+    assert len(llamadas) == 2 and ruta.exists()
+    r = procesarDocumento(pdf, tmp_path / "s2.pdf", {}, log, cache=escaneado.CacheOcr(ruta))
+    assert len(llamadas) == 2                                   # no se volvió a leer
+    assert all(x.variante == "ocr_memoria" and "00254" in x.texto for x in r)
+    assert "00254" in _texto(tmp_path / "s2.pdf", 0)            # el PDF de trabajo es buscable
+
+
+def test_pantalla1_cancelado_a_medias_guarda_lo_leido(tmp_path, monkeypatch):
+    import logging
+    from ocr.procesador import CanceladoPorUsuario, procesarDocumento
+    llamadas: list = []
+    _ocrFalso(monkeypatch, llamadas)
+    pdf = _distintas(tmp_path / "a.pdf", 3)
+    ruta = tmp_path / "datos" / "cache_ocr.json"
+    with pytest.raises(CanceladoPorUsuario):
+        procesarDocumento(pdf, tmp_path / "s1.pdf", {}, logging.getLogger("p"),
+                          cancelado=lambda: len(llamadas) >= 2, cache=escaneado.CacheOcr(ruta))
+    assert len(json.loads(ruta.read_text(encoding="utf-8"))) == 2
+    procesarDocumento(pdf, tmp_path / "s2.pdf", {}, logging.getLogger("p"),
+                      cache=escaneado.CacheOcr(ruta))
+    assert len(llamadas) == 3                                   # solo la hoja que faltaba

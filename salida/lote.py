@@ -10,12 +10,20 @@ Para cada PDF de entrada:
 Al final: <lote>/indice.xlsx, <lote>/lote.json (para la pantalla de revision)
 y <lote>/log.txt. Un archivo que falla se registra y se sigue con el resto.
 Los PDFs originales nunca se modifican.
+
+REVISAR MIENTRAS SE ANALIZA (pedido de David 2026-12-08): lote.json existe desde el
+principio ("en_curso": true) y cada PDF terminado agrega ahi sus documentos (con un "id"
+unico), asi la pantalla Revision puede ir corrigiendo nombres sin esperar al lote entero.
+La pantalla y este proceso escriben el mismo lote.json: los dos lo hacen con CANDADO_LOTE,
+releyendo el archivo y sumando solo lo suyo (ver juntarLote), nunca pisando lo del otro.
 """
 from __future__ import annotations
 
 import datetime as _dt
 import json
 import logging
+import threading
+import uuid
 from pathlib import Path
 from typing import Callable
 
@@ -33,6 +41,62 @@ from utilidades.comunes import resolver_ruta
 CARPETA_OK = "documentos"
 CARPETA_REVISION = "revision_manual"
 CARPETA_TRABAJO = "_trabajo"
+ARCHIVO_LOTE = "lote.json"
+# un solo escritor a la vez de lote.json (el lote y la pantalla Revision son hilos del mismo programa)
+CANDADO_LOTE = threading.RLock()
+
+
+def leerLote(carpeta: Path) -> dict:
+    with open(Path(carpeta) / ARCHIVO_LOTE, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def escribirLote(carpeta: Path, datos: dict) -> None:
+    """Escribe lote.json de golpe (temporal + reemplazo: nunca queda a medias)."""
+    temporal = Path(carpeta) / (ARCHIVO_LOTE + ".tmp")
+    with open(temporal, "w", encoding="utf-8") as fh:
+        json.dump(datos, fh, ensure_ascii=False, indent=2)
+    temporal.replace(Path(carpeta) / ARCHIVO_LOTE)
+
+
+def juntarLote(datos: dict, en_archivo: dict, conocidos: set[str]) -> int:
+    """Suma a `datos` (lo que tiene la pantalla) lo que el analisis agrego a `en_archivo`
+    desde la ultima vez: documentos y paginas quitadas con un id que `conocidos` no tiene.
+    Los datos propios del analisis (archivos, errores, si sigue en curso) se toman del archivo.
+    Devuelve cuantos documentos nuevos se sumaron."""
+    nuevos = 0
+    for clave in ("documentos", "paginas_quitadas"):
+        destino = datos.setdefault(clave, [])
+        for x in en_archivo.get(clave, []):
+            i = x.get("id")
+            if i and i not in conocidos:
+                destino.append(x)
+                conocidos.add(i)
+                nuevos += clave == "documentos"
+    for clave in ("archivos", "errores", "en_curso", "pdf_total", "pdf_listos"):
+        if clave in en_archivo:
+            datos[clave] = en_archivo[clave]
+    resumen = datos.setdefault("resumen", {})
+    for clave in ("PDF recibidos", "PDF con error", "Fin", "Inicio", "Lote"):
+        if clave in en_archivo.get("resumen", {}):
+            resumen[clave] = en_archivo["resumen"][clave]
+    return nuevos
+
+
+def _publicar(carpeta: Path, nuevas: list[dict], quitadas: list[dict], estado: dict | None,
+              error: dict | None = None) -> None:
+    """Un PDF termino: sus documentos quedan disponibles en lote.json para revisarlos ya."""
+    with CANDADO_LOTE:
+        datos = leerLote(carpeta)
+        datos.setdefault("documentos", []).extend(
+            {k: v for k, v in f.items() if k != "_palabras"} for f in nuevas)
+        datos.setdefault("paginas_quitadas", []).extend(quitadas)
+        if estado:
+            datos.setdefault("archivos", []).append(estado)
+        if error:
+            datos.setdefault("errores", []).append(error)
+        datos["pdf_listos"] = len(datos.get("archivos", []))
+        escribirLote(carpeta, datos)
 
 
 def listarPdfs(entradas: list[str | Path]) -> list[Path]:
@@ -95,6 +159,7 @@ def exportarDocumento(doc_buscable: "fitz.Document", paginas: list[int], destino
 def filaIndice(archivo: Path, carpeta: str, metadatos: dict, pdf_origen: str,
                paginas: list[int], motivos: list[str]) -> dict:
     return {
+        "id": uuid.uuid4().hex,
         "archivo": archivo.name, "carpeta": carpeta,
         "tipo": metadatos["tipo"]["valor"] or "Otro",
         "numero": metadatos["numero"]["valor"] or "SIN_NUMERO",
@@ -138,13 +203,21 @@ def procesarLote(entradas: list[str | Path], config: dict, nombre_lote: str | No
     inicio = _dt.datetime.now()
     try:
         log.info("Lote %s: %d PDF(s)", carpeta.name, len(pdfs))
+        with CANDADO_LOTE:
+            escribirLote(carpeta, {
+                "resumen": {"Lote": carpeta.name, "Inicio": f"{inicio:%Y-%m-%d %H:%M:%S}",
+                            "PDF recibidos": len(pdfs)},
+                "archivos": [], "documentos": [], "errores": [], "paginas_quitadas": [],
+                "en_curso": True, "pdf_total": len(pdfs), "pdf_listos": 0})
+        comparar = reglas_orden["repetidas"].get("comparar_entre_pdfs", True)
         for n, pdf in enumerate(pdfs, start=1):
-            if cancelado and cancelado():
-                estados.append({"archivo": pdf.name, "estado": "cancelado"})
-                continue
             aviso = lambda estado, pag=0, tot=0: progreso and progreso({  # noqa: E731
                 "archivo": pdf.name, "n_archivo": n, "total_archivos": len(pdfs),
-                "pagina": pag, "total_paginas": tot, "estado": estado})
+                "pagina": pag, "total_paginas": tot, "estado": estado, "carpeta": str(carpeta)})
+            if cancelado and cancelado():
+                estados.append({"archivo": pdf.name, "estado": "cancelado"})
+                _publicar(carpeta, [], [], estados[-1])
+                continue
             aviso("procesando")
             try:
                 nuevas, sin_repetidas = _procesarUnPdf(
@@ -153,6 +226,7 @@ def procesarLote(entradas: list[str | Path], config: dict, nombre_lote: str | No
             except CanceladoPorUsuario:
                 log.warning("%s: cancelado por el usuario", pdf.name)
                 estados.append({"archivo": pdf.name, "estado": "cancelado"})
+                _publicar(carpeta, [], [], estados[-1])
                 aviso("cancelado")
                 continue
             except Exception as e:
@@ -160,38 +234,50 @@ def procesarLote(entradas: list[str | Path], config: dict, nombre_lote: str | No
                 log.error("%s: ERROR, se omite y se sigue con el resto (%s)", pdf.name, msg)
                 errores.append({"archivo": str(pdf), "error": msg})
                 estados.append({"archivo": pdf.name, "estado": "error", "error": msg})
+                _publicar(carpeta, [], [], estados[-1], errores[-1])
                 aviso("error")
                 continue
+            desde = len(filas)
             filas.extend(nuevas)
             quitadas.extend(sin_repetidas)
+            if comparar:   # antes de publicarlos: nadie los esta revisando todavia
+                marcarRepetidosEntrePdfs(carpeta, filas, reglas_orden, log, desde=desde)
             estado = "requiere revisión" if any(f["estado"] != "OK" for f in nuevas) else "terminado"
             estados.append({"archivo": pdf.name, "estado": estado, "documentos": len(nuevas)})
+            _publicar(carpeta, nuevas, sin_repetidas, estados[-1])
             aviso(estado)
 
-        if reglas_orden["repetidas"].get("comparar_entre_pdfs", True):
-            marcarRepetidosEntrePdfs(carpeta, filas, reglas_orden, log)
-        for f in filas:
-            f.pop("_palabras", None)
-        resumen = {
-            "Lote": carpeta.name,
-            "Inicio": f"{inicio:%Y-%m-%d %H:%M:%S}",
-            "Fin": f"{_dt.datetime.now():%Y-%m-%d %H:%M:%S}",
-            "PDF recibidos": len(pdfs),
-            "PDF con error": len(errores),
-            "Documentos generados": len(filas),
-            "Documentos OK": sum(f["estado"] == "OK" for f in filas),
-            "Documentos para revisión": sum(f["estado"] != "OK" for f in filas),
-            "Páginas repetidas quitadas": len(quitadas),
-        }
-        escribirIndice(carpeta / "indice.xlsx", filas, errores, resumen, quitadas)
-        with open(carpeta / "lote.json", "w", encoding="utf-8") as fh:
-            json.dump({"resumen": resumen, "archivos": estados, "documentos": filas,
-                       "errores": errores, "paginas_quitadas": quitadas}, fh, ensure_ascii=False, indent=2)
+        with CANDADO_LOTE:
+            # lo que hay en lote.json ya puede traer correcciones hechas mientras se analizaba
+            datos = leerLote(carpeta)
+            docs = datos.get("documentos", [])
+            quitadas_finales = [q for q in datos.get("paginas_quitadas", []) if q.get("estado") == "quitada"]
+            resumen = {
+                "Lote": carpeta.name,
+                "Inicio": f"{inicio:%Y-%m-%d %H:%M:%S}",
+                "Fin": f"{_dt.datetime.now():%Y-%m-%d %H:%M:%S}",
+                "PDF recibidos": len(pdfs),
+                "PDF con error": len(errores),
+                "Documentos generados": len(docs),
+                "Documentos OK": sum(f["estado"] == "OK" for f in docs),
+                "Documentos para revisión": sum(f["estado"] == "pendiente" for f in docs),
+                "Páginas repetidas quitadas": len(quitadas_finales),
+            }
+            if any(f["estado"] == "revisado" for f in docs):
+                resumen["Documentos revisados"] = sum(f["estado"] == "revisado" for f in docs)
+            datos.update(resumen=resumen, archivos=estados, errores=errores, en_curso=False,
+                         pdf_listos=len(estados))
+            try:
+                escribirIndice(carpeta / "indice.xlsx", docs, errores, resumen, quitadas_finales)
+            except PermissionError:
+                log.warning("indice.xlsx está abierto en Excel: no se actualizó (ciérrelo y pulse "
+                            "«Actualizar índice» en Revisar nombres)")
+            escribirLote(carpeta, datos)
         log.info("Lote terminado: %d documento(s), %d para revision, %d PDF con error. Carpeta: %s",
                  resumen["Documentos generados"], resumen["Documentos para revisión"],
                  len(errores), carpeta)
         return {"carpeta": carpeta, "resumen": resumen, "archivos": estados,
-                "documentos": filas, "errores": errores, "paginas_quitadas": quitadas}
+                "documentos": docs, "errores": errores, "paginas_quitadas": quitadas_finales}
     finally:
         log.removeHandler(manejador)
         manejador.close()
@@ -242,7 +328,7 @@ def _procesarUnPdf(pdf: Path, carpeta: Path, config: dict, log, segmentador: Seg
                 if d:
                     d.notas.append(f"se quitó la página {r.pagina + 1} por ser copia de la página "
                                    f"{r.igual_a + 1} (texto igual en un {r.similitud:.0%})")
-                quitadas.append(dict(r.a_dict(), pdf_origen=pdf.name, estado="quitada",
+                quitadas.append(dict(r.a_dict(), id=uuid.uuid4().hex, pdf_origen=pdf.name, estado="quitada",
                                      pdf_buscable=f"{CARPETA_TRABAJO}/{buscable.name}",
                                      motivo="copia detectada automáticamente (confianza alta)"))
                 log.info("  pag %d: repetida de la pag %d (similitud %.0f%%): se quita",
@@ -284,13 +370,17 @@ def _actualizarDatos(d, textos: list[str], extractor, baja: set[int]) -> None:
         ["OCR de baja confianza en pagina(s) " + ", ".join(malas)] if malas else [])
 
 
-def marcarRepetidosEntrePdfs(carpeta: Path, filas: list[dict], reglas: dict, log) -> None:
+def marcarRepetidosEntrePdfs(carpeta: Path, filas: list[dict], reglas: dict, log,
+                             desde: int = 0) -> None:
     """Un documento casi identico a otro de OTRO PDF del lote queda para revision
-    (no se quita nada: puede ser una copia con otro sello de recibido)."""
+    (no se quita nada: puede ser una copia con otro sello de recibido).
+    `desde`: solo se revisan las filas desde esa posicion (las del PDF recien terminado)."""
     from segmentacion.ordenador import _jaccard
     minimo = 2 * int(reglas["repetidas"]["min_palabras"])
     umbral = float(reglas["repetidas"]["similitud_alta"])
     for j, b in enumerate(filas):
+        if j < desde:
+            continue
         pb = b.get("_palabras") or frozenset()
         if len(pb) < minimo:
             continue

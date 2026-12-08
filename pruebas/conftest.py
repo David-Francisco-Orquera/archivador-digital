@@ -11,6 +11,9 @@ def _datos_temporales(tmp_path, monkeypatch):
     datos = tmp_path / "_base" / "datos"
     monkeypatch.setattr(memoria_ocr, "carpetaDatos",
                         lambda: (datos.mkdir(parents=True, exist_ok=True), datos)[1])
+    # «Continuar donde me quedé» guarda su posición en datos/: aquí, en la temporal
+    from salida import revision
+    monkeypatch.setattr(revision, "rutaPosicion", lambda: datos / "revision_reciente.json")
     # los PDF de ejemplo del repositorio no se modifican (test_memoria_ocr lo activa aparte)
     monkeypatch.setenv("ARCHIVADOR_PRUEBAS_SIN_OCR_EN_ORIGINAL", "1")
 

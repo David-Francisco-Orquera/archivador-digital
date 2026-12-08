@@ -10,6 +10,11 @@ Tras cada operacion se regeneran los PDF afectados con su nombre correcto
 se reescriben indice.xlsx y lote.json, y la correccion se guarda en SQLite
 (datos/correcciones.sqlite, dentro de la carpeta de la app) para mejorar
 las reglas en el futuro. Los PDF originales nunca se tocan.
+
+Se puede revisar MIENTRAS el lote se sigue analizando (lote.json "en_curso"): guardar() y
+recargar() releen lote.json con CANDADO_LOTE y suman los documentos nuevos (salida/lote.py).
+Retomar al dia siguiente (pedido de David 2026-12-08): el ultimo lote y el ultimo documento
+mirado se guardan en datos/revision_reciente.json (guardarPosicion / posicionGuardada).
 """
 from __future__ import annotations
 
@@ -24,7 +29,8 @@ import pymupdf as fitz
 
 from extraccion.metadatos import ExtractorMetadatos, aprenderTipo, construirNombreArchivo
 from salida.indice_excel import escribirIndice
-from salida.lote import CARPETA_OK, CARPETA_REVISION, confianzaGlobal, exportarDocumento
+from salida.lote import (CANDADO_LOTE, CARPETA_OK, CARPETA_REVISION, confianzaGlobal, escribirLote,
+                         exportarDocumento, juntarLote, leerLote)
 from salida.pdf_capa_texto import nombreUnico
 from segmentacion.segmentador import textoPaginas
 from utilidades.comunes import resolver_ruta
@@ -97,10 +103,14 @@ class LoteRevision:
     def __init__(self, carpeta: str | Path, ruta_bd: Path | None = None):
         self.carpeta = Path(carpeta)
         self.ruta_bd = ruta_bd
-        with open(self.carpeta / "lote.json", encoding="utf-8") as fh:
-            self.datos = json.load(fh)
+        with CANDADO_LOTE:
+            self.datos = leerLote(self.carpeta)
+        self.datos.setdefault("documentos", [])
         for d in self.datos["documentos"]:
             d.setdefault("id", uuid.uuid4().hex)
+        # ids ya vistos: lo que el analisis agregue despues se reconoce como nuevo
+        self._conocidos: set[str] = {x["id"] for x in self.datos["documentos"]} | {
+            q["id"] for q in self.datos.get("paginas_quitadas", []) if q.get("id")}
         self._textos: dict[str, list[str]] = {}
         self._extractor: ExtractorMetadatos | None = None
         self.tipo_aprendido: str | None = None
@@ -118,6 +128,47 @@ class LoteRevision:
 
     def doc(self, doc_id: str) -> dict:
         return self.documentos[self.indice(doc_id)]
+
+    @property
+    def enCurso(self) -> bool:
+        """True mientras el lote se sigue analizando (van llegando documentos)."""
+        return bool(self.datos.get("en_curso"))
+
+    def conteo(self) -> dict:
+        docs = self.documentos
+        return {"total": len(docs),
+                "revisados": sum(d["estado"] == "revisado" for d in docs),
+                "pendientes": sum(d["estado"] == "pendiente" for d in docs),
+                "ok": sum(d["estado"] == "OK" for d in docs),
+                "pdf_listos": self.datos.get("pdf_listos"), "pdf_total": self.datos.get("pdf_total")}
+
+    def siguienteSinRevisar(self, desde_id: str | None = None, solo_dudas: bool = False) -> str | None:
+        """El siguiente documento que aun no se reviso, despues de `desde_id` (vuelve al
+        principio si hace falta). solo_dudas=True: solo los pendientes (naranja)."""
+        docs = self.documentos
+        if not docs:
+            return None
+        try:
+            inicio = self.indice(desde_id) + 1 if desde_id else 0
+        except ErrorRevision:
+            inicio = 0
+
+        def falta(d):
+            return d["estado"] == "pendiente" if solo_dudas else d["estado"] != "revisado"
+        for k in range(len(docs)):
+            d = docs[(inicio + k) % len(docs)]
+            if falta(d) and d["id"] != desde_id:
+                return d["id"]
+        return None
+
+    def recargar(self) -> int:
+        """Suma los documentos que el analisis termino desde la ultima vez. Devuelve cuantos."""
+        with CANDADO_LOTE:
+            try:
+                en_archivo = leerLote(self.carpeta)
+            except (OSError, ValueError):
+                return 0
+            return juntarLote(self.datos, en_archivo, self._conocidos)
 
     def rutaDocumento(self, d: dict) -> Path:
         return self.carpeta / d["carpeta"] / d["archivo"]
@@ -263,8 +314,8 @@ class LoteRevision:
             raise ErrorRevision("Es la única página del documento: use «Quitar el documento».")
         self._registrar("quitar_pagina", d, None, str(pagina + 1), motivo)
         d["paginas_lista"] = [p for p in d["paginas_lista"] if p != pagina]
-        self.quitadas.append({"pdf_origen": d["pdf_origen"], "pdf_buscable": d["pdf_buscable"],
-                              "pagina": pagina, "igual_a": pagina, "similitud": 0,
+        self.quitadas.append({"id": self._nuevoId(), "pdf_origen": d["pdf_origen"],
+                              "pdf_buscable": d["pdf_buscable"], "pagina": pagina, "igual_a": pagina, "similitud": 0,
                               "confianza": "manual", "estado": "quitada", "motivo": motivo})
         d["motivos"] = [m for m in d["motivos"] if f"la página {pagina + 1} parece repetida" not in m]
         d.setdefault("notas", []).append(f"se quitó la página {pagina + 1} en Revisión")
@@ -280,8 +331,8 @@ class LoteRevision:
         d = self.documentos[i]
         self._registrar("quitar_documento", d, None, d["paginas"], motivo)
         for p in d["paginas_lista"]:
-            self.quitadas.append({"pdf_origen": d["pdf_origen"], "pdf_buscable": d["pdf_buscable"],
-                                  "pagina": p, "igual_a": p, "similitud": 0, "confianza": "manual",
+            self.quitadas.append({"id": self._nuevoId(), "pdf_origen": d["pdf_origen"],
+                                  "pdf_buscable": d["pdf_buscable"], "pagina": p, "igual_a": p, "similitud": 0, "confianza": "manual",
                                   "estado": "quitada", "motivo": motivo})
         self._borrarArchivo(d)
         del self.documentos[i]
@@ -308,6 +359,11 @@ class LoteRevision:
         return d
 
     # ------------------------------------------------------------ internos
+    def _nuevoId(self) -> str:
+        i = uuid.uuid4().hex
+        self._conocidos.add(i)
+        return i
+
     def _docNuevoDesdePaginas(self, base: dict, paginas: list[int]) -> dict:
         if self._extractor is None:
             self._extractor = ExtractorMetadatos()
@@ -315,7 +371,7 @@ class LoteRevision:
                                              texto_final=self.textoPagina(base, paginas[-1]))
         motivos = list(m["motivos"]) + ["documento creado al dividir: confirme los datos"]
         return {
-            "id": uuid.uuid4().hex, "archivo": "", "carpeta": CARPETA_REVISION,
+            "id": self._nuevoId(), "archivo": "", "carpeta": CARPETA_REVISION,
             "tipo": m["tipo"]["valor"] or "Otro", "numero": m["numero"]["valor"] or "SIN_NUMERO",
             "fecha": m["fecha"]["valor"] or "SIN_FECHA", "pdf_origen": base["pdf_origen"],
             "paginas": "", "paginas_lista": paginas, "confianza": confianzaGlobal(m),
@@ -374,7 +430,16 @@ class LoteRevision:
             con.close()
 
     def guardar(self) -> None:
-        """Reescribe lote.json e indice.xlsx con el estado actual."""
+        """Reescribe lote.json e indice.xlsx con el estado actual (sumando antes lo que el
+        analisis haya agregado mientras tanto, para no borrarlo)."""
+        with CANDADO_LOTE:
+            self._guardar()
+
+    def _guardar(self) -> None:
+        try:
+            juntarLote(self.datos, leerLote(self.carpeta), self._conocidos)
+        except (OSError, ValueError):
+            pass
         docs = self.documentos
         resumen = dict(self.datos.get("resumen", {}))
         resumen.update({
@@ -386,13 +451,53 @@ class LoteRevision:
             "Última revisión": f"{_dt.datetime.now():%Y-%m-%d %H:%M:%S}",
         })
         self.datos["resumen"] = resumen
-        temporal = self.carpeta / "lote.json.tmp"
-        with open(temporal, "w", encoding="utf-8") as fh:
-            json.dump(self.datos, fh, ensure_ascii=False, indent=2)
-        temporal.replace(self.carpeta / "lote.json")
+        escribirLote(self.carpeta, self.datos)
         try:
             escribirIndice(self.carpeta / "indice.xlsx", docs, self.datos.get("errores", []), resumen,
                            [q for q in self.quitadas if q.get("estado") == "quitada"])
         except PermissionError:
             raise ErrorRevision("El cambio se guardó, pero no se pudo actualizar indice.xlsx porque "
                                 "está abierto en Excel. Ciérrelo y pulse «Actualizar índice».") from None
+
+
+# ---------------------------------------------------------------- retomar al dia siguiente
+def rutaPosicion() -> Path:
+    return resolver_ruta("datos") / "revision_reciente.json"
+
+
+def _leerPosiciones(ruta: Path | None = None) -> dict:
+    try:
+        return json.loads((ruta or rutaPosicion()).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def guardarPosicion(carpeta_lote: str | Path, doc_id: str | None, ruta: Path | None = None) -> None:
+    """Recuerda el lote y el documento que se esta mirando (para «Continuar donde me quedé»)."""
+    ruta = ruta or rutaPosicion()
+    datos = _leerPosiciones(ruta)
+    clave = str(Path(carpeta_lote))
+    datos["ultimo_lote"] = clave
+    pos = datos.setdefault("posiciones", {})
+    if doc_id:
+        pos[clave] = {"doc_id": doc_id, "momento": _dt.datetime.now().isoformat(timespec="seconds")}
+    while len(pos) > 200:   # que no crezca sin fin
+        pos.pop(next(iter(pos)))
+    try:
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        tmp = ruta.with_suffix(".tmp")
+        tmp.write_text(json.dumps(datos, ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.replace(ruta)
+    except OSError:
+        pass
+
+
+def posicionGuardada(carpeta_lote: str | Path | None = None, ruta: Path | None = None
+                     ) -> tuple[Path | None, str | None]:
+    """(carpeta del lote, id del ultimo documento mirado). Sin carpeta: el ultimo lote abierto.
+    Devuelve (None, None) si ese lote ya no existe."""
+    datos = _leerPosiciones(ruta)
+    clave = str(Path(carpeta_lote)) if carpeta_lote else datos.get("ultimo_lote")
+    if not clave or not (Path(clave) / "lote.json").exists():
+        return None, None
+    return Path(clave), (datos.get("posiciones", {}).get(clave) or {}).get("doc_id")
