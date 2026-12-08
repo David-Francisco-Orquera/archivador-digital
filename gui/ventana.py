@@ -176,6 +176,26 @@ class VentanaPrincipal(QMainWindow):
         else:
             self._mostrarConvenio()
         self.statusBar().showMessage("Listo. Arrastre PDFs o carpetas a la ventana.")
+        self._prepararRetomar()
+
+    def _prepararRetomar(self) -> None:
+        """Al abrir: deja listo el último lote revisado en el documento donde se quedó."""
+        try:
+            from salida.revision import posicionGuardada
+            carpeta, doc_id = posicionGuardada()
+            if carpeta is None:
+                return
+            self.revision.cargarLote(carpeta, doc_id)
+            self.ultimo_lote = carpeta
+            c = self.revision.lote.conteo()
+            faltan = c["total"] - c["revisados"]
+            if faltan:
+                self.statusBar().showMessage(
+                    f"Tiene el lote «{carpeta.name}» a medio revisar ({c['revisados']} de {c['total']} "
+                    "revisados). Entre a «Revisar nombres»: está en el documento donde se quedó.")
+        except Exception as e:   # nunca impedir que el programa abra
+            from gui.herramientas_comun import log_error
+            log_error(f"retomar revisión: {type(e).__name__}: {e}")
 
     # ================================================================ navegación
     def irA(self, clave: str) -> None:
@@ -370,13 +390,23 @@ class VentanaPrincipal(QMainWindow):
         self.b_abrir_lote.clicked.connect(lambda: self.ultimo_lote and _abrir(self.ultimo_lote))
         self.b_abrir_indice.clicked.connect(
             lambda: self.ultimo_lote and _abrir(self.ultimo_lote / "indice.xlsx"))
-        self.b_ver.clicked.connect(lambda: self.irA("revision"))
+        self.b_ver.clicked.connect(self._verRevision)
+        self.lbl_mientras = QLabel("")
+        self.lbl_mientras.setWordWrap(True)
+        v.addWidget(self.lbl_mientras)
         fila.addWidget(self.b_cancelar)
         fila.addStretch()
         for b in (self.b_abrir_lote, self.b_abrir_indice, self.b_ver):
             fila.addWidget(b)
         v.addLayout(fila)
         return w
+
+    def _verRevision(self) -> None:
+        """Abre la revisión del lote actual (aunque todavía se esté analizando)."""
+        if self.ultimo_lote and self.revision.carpetaLote() != self.ultimo_lote \
+                and (self.ultimo_lote / "lote.json").exists():
+            self.revision.cargarLote(self.ultimo_lote)
+        self.irA("revision")
 
     def _procesando(self) -> bool:
         return self.hilo is not None and self.hilo.isRunning()
@@ -392,6 +422,8 @@ class VentanaPrincipal(QMainWindow):
             self._ponerEstado(r, "pendiente")
         self.registro.clear()
         self.lbl_resumen.setText("")
+        self.lbl_mientras.setText("")
+        self._lote_en_curso = None
         self.barra_archivo.setValue(0)
         self.barra_global.setValue(0)
         for b in (self.b_abrir_lote, self.b_abrir_indice, self.b_ver):
@@ -416,6 +448,26 @@ class VentanaPrincipal(QMainWindow):
         self.statusBar().showMessage("Procesando… puede seguir usando la computadora.")
 
     def _alProgresar(self, ev: dict):
+        carpeta = Path(ev["carpeta"]) if ev.get("carpeta") else None
+        if carpeta and getattr(self, "_lote_en_curso", None) != carpeta:
+            self._lote_en_curso = carpeta
+            self.ultimo_lote = carpeta
+            self.b_abrir_lote.setEnabled(True)
+        if carpeta and ev["estado"] != "procesando":
+            # un PDF terminó: sus documentos ya se pueden revisar sin esperar al resto
+            if self.revision.carpetaLote() == carpeta:
+                self.revision.refrescarNuevos()
+            elif self.revision.carpetaLote() is None or self.pantallaActual() != "revision":
+                try:
+                    self.revision.cargarLote(carpeta)
+                except Exception:
+                    pass
+            if self.revision.carpetaLote() == carpeta and self.revision.lote.documentos:
+                self.b_ver.setEnabled(True)
+                n = len(self.revision.lote.documentos)
+                self.lbl_mientras.setText(
+                    f"✔ Ya hay {n} documento(s) listos. Puede pulsar «Revisar documentos» y poner "
+                    "los nombres mientras se analiza el resto: lo nuevo se va sumando a la lista.")
         fila = ev["n_archivo"] - 1
         if 0 <= fila < self.cola.rowCount():
             self._ponerEstado(fila, ev["estado"])
@@ -470,7 +522,11 @@ class VentanaPrincipal(QMainWindow):
 
     def _cargarResultados(self, carpeta: Path):
         self.ultimo_lote = carpeta
-        self.revision.cargarLote(carpeta)
+        if self.revision.carpetaLote() == carpeta:
+            self.revision.refrescarNuevos()   # se estaba revisando: no se pierde dónde iba
+        else:
+            self.revision.cargarLote(carpeta)
+        self.lbl_mientras.setText("")
 
     # ================================================================ 4. Configuracion
     def _pantallaConfig(self) -> QWidget:

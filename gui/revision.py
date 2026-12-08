@@ -4,6 +4,9 @@ Izquierda: documentos del lote (los pendientes en naranja).
 Centro: miniaturas de las paginas del documento y vista grande de la elegida.
 Derecha: datos editables (tipo, numero, fecha), motivos y texto de origen,
 y los botones de cada operacion. La logica vive en salida/revision.py.
+Arriba: cuántos van revisados, «Continuar donde me quedé» (último lote y documento mirado,
+guardados en datos/revision_reciente.json) y «Siguiente sin revisar». Mientras el lote se
+sigue analizando, los documentos nuevos se suman solos a la lista (refrescarNuevos).
 """
 from __future__ import annotations
 
@@ -19,7 +22,7 @@ from PySide6.QtWidgets import (
     QPushButton, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from salida.revision import ErrorRevision, LoteRevision
+from salida.revision import ErrorRevision, LoteRevision, guardarPosicion, posicionGuardada
 
 FONDO_PENDIENTE = QColor("#FFE0B2")
 FONDO_REVISADO = QColor("#D6E4F5")
@@ -46,11 +49,29 @@ class PantallaRevision(QWidget):
         self._pdfs: dict[str, fitz.Document] = {}
         self._doc_id: str | None = None
         self._carpeta_inicial = carpeta_salida_inicial
+        self._refrescando = False
 
         v = QVBoxLayout(self)
         titulo = QLabel("Revisión y corrección")
         titulo.setObjectName("titulo")
         v.addWidget(titulo)
+        retomar = QHBoxLayout()
+        self.lbl_avance = QLabel("")
+        self.lbl_avance.setWordWrap(True)
+        self.lbl_avance.setObjectName("resumen")
+        retomar.addWidget(self.lbl_avance, 1)
+        self.b_continuar = _boton("▶ Continuar donde me quedé", principal=True)
+        self.b_continuar.setToolTip("Abre el último lote que revisó y lo lleva al documento donde se quedó.")
+        self.b_continuar.clicked.connect(self.continuarDondeMeQuede)
+        self.b_sig = _boton("Siguiente sin revisar ▶")
+        self.b_sig.setToolTip("Salta al próximo documento que todavía no marcó como revisado.")
+        self.b_sig.clicked.connect(self._irSiguiente)
+        self.c_avanzar = QCheckBox("Al guardar, pasar al siguiente")
+        self.c_avanzar.setChecked(True)
+        retomar.addWidget(self.c_avanzar)
+        retomar.addWidget(self.b_sig)
+        retomar.addWidget(self.b_continuar)
+        v.addLayout(retomar)
         arriba = QHBoxLayout()
         self.lbl_lote = QLabel("Ningún lote abierto.")
         arriba.addWidget(self.lbl_lote, 1)
@@ -159,14 +180,98 @@ class PantallaRevision(QWidget):
         divisor.setSizes([380, 520, 360])
         v.addWidget(divisor, 1)
         self._habilitar(False)
+        self._mostrarAvance()
 
     # ------------------------------------------------------------ carga
-    def cargarLote(self, carpeta: Path) -> None:
+    def cargarLote(self, carpeta: Path, doc_id: str | None = None) -> None:
+        """Abre un lote. doc_id: documento a mostrar (por ejemplo donde se quedó)."""
         self._cerrarPdfs()
         self.lote = LoteRevision(carpeta)
         self.lbl_lote.setText(f"Lote: {carpeta}")
-        self._doc_id = None
+        self._doc_id = doc_id if doc_id and any(d["id"] == doc_id for d in self.lote.documentos) else None
         self._llenarTabla()
+        self._mostrarAvance()
+
+    def carpetaLote(self) -> Path | None:
+        return self.lote.carpeta if self.lote else None
+
+    def continuarDondeMeQuede(self) -> bool:
+        """Último lote revisado + el documento donde se quedó (o el siguiente sin revisar,
+        si ese ya lo terminó). Devuelve False si no hay nada que retomar."""
+        carpeta, doc_id = posicionGuardada()
+        if carpeta is None:
+            QMessageBox.information(self, "Nada que retomar",
+                                    "Todavía no hay un lote revisado. Procese un PDF en «Separar y "
+                                    "nombrar PDF» o use «Abrir otro lote…».")
+            return False
+        if self.lote is None or self.lote.carpeta != carpeta:
+            self.cargarLote(carpeta, doc_id)
+        if doc_id and any(d["id"] == doc_id for d in self.lote.documentos):
+            if self.lote.doc(doc_id)["estado"] == "revisado":
+                doc_id = self.lote.siguienteSinRevisar(doc_id) or doc_id
+        else:
+            doc_id = self.lote.siguienteSinRevisar(None)
+        self._elegir(doc_id)
+        c = self.lote.conteo()
+        self.window().statusBar().showMessage(
+            f"Siguió donde se quedó: {c['revisados']} de {c['total']} documentos ya revisados.")
+        return True
+
+    def refrescarNuevos(self) -> int:
+        """Suma los documentos que el análisis terminó mientras usted revisa, sin perder lo que
+        está escribiendo en el documento abierto."""
+        if not self.lote:
+            return 0
+        antes = self.lote.enCurso
+        n = self.lote.recargar()
+        if n or antes != self.lote.enCurso:
+            self._refrescando = True
+            try:
+                self._llenarTabla()
+            finally:
+                self._refrescando = False
+        self._mostrarAvance()
+        return n
+
+    def _mostrarAvance(self):
+        self.b_sig.setEnabled(bool(self.lote))
+        self.b_continuar.setEnabled(posicionGuardada()[0] is not None)
+        if not self.lote:
+            self.lbl_avance.setText("")
+            return
+        c = self.lote.conteo()
+        faltan = c["total"] - c["revisados"]
+        texto = (f"Revisados {c['revisados']} de {c['total']} — faltan {faltan}"
+                 + (f" ({c['pendientes']} con dudas, en naranja)" if c["pendientes"] else ""))
+        if self.lote.enCurso:
+            listos = c.get("pdf_listos") or 0
+            total = c.get("pdf_total") or "?"
+            texto += (f"<br><span style='color:#1565C0'>⏳ Todavía se está analizando ({listos} de "
+                      f"{total} PDF listos): puede ir revisando; lo nuevo aparece solo al final de la "
+                      "lista.</span>")
+        self.lbl_avance.setText(texto)
+
+    def _elegir(self, doc_id: str | None):
+        if not doc_id:
+            return
+        if self.solo_pendientes.isChecked() and self.lote.doc(doc_id)["estado"] != "pendiente":
+            self.solo_pendientes.setChecked(False)   # si no, no se vería en la lista
+        for r in range(self.tabla.rowCount()):
+            if self.tabla.item(r, 0).data(Qt.UserRole) == doc_id:
+                self.tabla.selectRow(r)
+                self.tabla.scrollToItem(self.tabla.item(r, 0))
+                return
+
+    def _irSiguiente(self):
+        if not self.lote:
+            return
+        sig = self.lote.siguienteSinRevisar(self._doc_id, self.solo_pendientes.isChecked())
+        if sig is None:
+            QMessageBox.information(self, "Todo revisado",
+                                    "No queda ningún documento sin revisar en este lote."
+                                    + (" Siguen llegando documentos del análisis." if self.lote.enCurso else ""))
+            return
+        self._elegir(sig)
 
     def _elegirLote(self):
         ruta = QFileDialog.getExistingDirectory(self, "Elegir la carpeta de un lote",
@@ -211,7 +316,11 @@ class PantallaRevision(QWidget):
     def _alElegirDocumento(self):
         filas = self.tabla.selectionModel().selectedRows() if self.tabla.selectionModel() else []
         doc_id = self.tabla.item(filas[0].row(), 0).data(Qt.UserRole) if filas else None
+        if self._refrescando and doc_id == self._doc_id:
+            return   # solo llegaron documentos nuevos: no borrar lo que está escribiendo
         self._mostrarDocumento(doc_id)
+        if doc_id and self.lote:
+            guardarPosicion(self.lote.carpeta, doc_id)
 
     def _pdf(self, d: dict) -> "fitz.Document":
         clave = d["pdf_buscable"]
@@ -283,8 +392,10 @@ class PantallaRevision(QWidget):
         except ErrorRevision as e:
             QMessageBox.warning(self, "No se pudo", str(e))
             self._llenarTabla()
+            self._mostrarAvance()
             return None
         self._llenarTabla()
+        self._mostrarAvance()
         self.window().statusBar().showMessage(mensaje)
         return resultado
 
@@ -294,6 +405,10 @@ class PantallaRevision(QWidget):
         hecho = self._ejecutar(self.lote.corregir, self._doc_id, self.e_tipo.currentText(),
                                self.e_numero.text(), self.e_fecha.text(),
                                mensaje="Datos guardados: el PDF se renombró y el índice se actualizó.")
+        if hecho and self.c_avanzar.isChecked():
+            sig = self.lote.siguienteSinRevisar(self._doc_id, self.solo_pendientes.isChecked())
+            if sig:
+                self._elegir(sig)
         if hecho and self.lote.tipo_aprendido:
             self._llenarTipos()
             self.window().statusBar().showMessage(
