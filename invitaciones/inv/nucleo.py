@@ -13,7 +13,7 @@ import docx
 import openpyxl
 from docx.oxml import OxmlElement
 
-VERSION = "1.2"
+VERSION = "1.3"
 ULTIMO_DIA = "2026-12-30"   # último día que el programa SÍ funciona (después ya no abre)
 
 MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre",
@@ -155,8 +155,15 @@ def leer_matriz(ruta: str | Path, columnas: dict | None = None) -> Matriz:
     if not encabezados:
         encabezados = [f"Columna {chr(65 + j)}" for j in range(ancho)]
     if not detectadas:
-        orden = ["numero", "parroquia", "calle", "representante"] if ancho >= 4 else ["parroquia", "calle",
-                                                                                      "representante"]
+        if ancho >= 4:
+            orden = ["numero", "parroquia", "calle", "representante"]
+        elif ancho == 3:
+            orden = ["parroquia", "calle", "representante"]
+        else:  # lista simple de destinatarios: (N° |) Nombre
+            primera = [v[0] for _, v in filas_crudas[inicio:] if v and v[0]]
+            numerica = primera and sum(bool(re.fullmatch(r"\d+", x)) for x in primera) > len(primera) / 2
+            orden = ["numero", "representante"] if (ancho == 2 and numerica) else (
+                ["representante"])
         detectadas = {n: j for j, n in enumerate(orden) if j < ancho}
     if columnas:
         detectadas = {**detectadas, **columnas}
@@ -168,6 +175,8 @@ def leer_matriz(ruta: str | Path, columnas: dict | None = None) -> Matriz:
     filas = []
     for i, v in filas_crudas[inicio:]:
         f = Fila(val(v, "numero"), val(v, "parroquia"), val(v, "calle"), val(v, "representante"), i)
+        if re.fullmatch(r"TOTAL(ES)?:?", sin_tildes(limpiar(f.numero)).upper()):
+            continue  # fila de total al final de la lista
         if f.calle or f.representante:
             filas.append(f)
     return Matriz(filas, titulo, detectadas, encabezados)
@@ -220,7 +229,29 @@ def mismo_representante(a: str, b: str) -> bool:
     return False
 
 
-def armar_invitaciones(matriz: Matriz, cargo: str, agrupar: bool = True) -> list[Invitacion]:
+TITULOS = {"SR", "SRA", "SRTA", "SRES", "SRAS", "SENOR", "SENORA", "SENORES", "ING", "INGA", "DR", "DRA", "DRES",
+           "LCDO", "LCDA", "LIC", "LICDO", "LICDA", "ARQ", "MGS", "MSC", "MG", "ABG", "AB", "ECO", "ECON", "TLGO",
+           "TLGA", "TNTE", "CRNL", "GRAL", "MAYOR", "CAP", "SGTO", "PROF", "PROFA", "AUDITORA", "AUDITOR", "PADRE",
+           "HNO", "HNA", "SOR", "FAMILIA", "FLIA", "COOP", "CPA", "PSIC", "TEC"}
+
+
+def empieza_con_titulo(nombre: str) -> bool:
+    """'SR. OSCAR GUDIÑO', 'Crnl. PATRICIO FLORES', 'LCDO, PATRICIO VASQUEZ' -> True."""
+    m = re.match(r"\s*([A-Za-zÁÉÍÓÚÑáéíóúñ]+)\s*[.,]?\s", limpiar(nombre) + " ")
+    return bool(m) and sin_tildes(m.group(1)).upper() in TITULOS
+
+
+def nombres_con_titulo(matriz: Matriz) -> bool:
+    """La lista ya trae el título (SR., ING., DRA.…): entonces los nombres se escriben tal cual."""
+    nombres = [f.representante for f in matriz.filas if f.representante]
+    return bool(nombres) and sum(empieza_con_titulo(n) for n in nombres) >= len(nombres) * 0.3
+
+
+def armar_invitaciones(matriz: Matriz, cargo: str, agrupar: bool = True,
+                       tal_cual: bool | None = None) -> list[Invitacion]:
+    """tal_cual: el nombre va como está en el Excel (sin adivinar Señor/Señora). None = decide solo."""
+    if tal_cual is None:
+        tal_cual = nombres_con_titulo(matriz)
     grupos: list[list[Fila]] = []
     for f in matriz.filas:
         if agrupar and f.representante:
@@ -243,14 +274,14 @@ def armar_invitaciones(matriz: Matriz, cargo: str, agrupar: bool = True) -> list
             def puntaje(k):
                 return (sum(difflib.SequenceMatcher(None, claves[k], o).ratio() for o in claves), len(claves[k]))
             mejor = vistos[max(range(len(vistos)), key=puntaje)]
-            nombre = nombre_propio(mejor)
+            nombre = limpiar(mejor) if tal_cual else nombre_propio(mejor)
         calles = []
         for f in g:
             c = limpiar(f.calle).upper()
             if c and c not in calles:
                 calles.append(c)
         parroquia = next((f.parroquia for f in g if f.parroquia), "")
-        invs.append(Invitacion(tratamiento_para(nombre), nombre, cargo, calles, nombre_propio(parroquia),
+        invs.append(Invitacion("" if tal_cual else tratamiento_para(nombre), nombre, cargo, calles, nombre_propio(parroquia),
                                [f.fila_excel for f in g], vistos))
     return invs
 
@@ -311,6 +342,78 @@ def reemplazar_en_parrafo(p, valores: dict) -> None:
             else:
                 r.text = despues
     return
+
+
+def _reemplazar_tramo(p, ini: int, fin: int, nuevo: str) -> None:
+    """Cambia el texto p.text[ini:fin] por 'nuevo' conservando el formato del run donde empieza."""
+    pos = 0
+    primero = True
+    for r in p.runs:
+        a, b = pos, pos + len(r.text)
+        pos = b
+        if b <= ini or a >= fin:
+            continue
+        t = r.text
+        antes = t[:max(0, ini - a)]
+        despues = t[max(0, fin - a):] if fin < b else ""
+        if primero:
+            r.text = antes + nuevo + despues
+            primero = False
+        else:
+            r.text = despues
+
+
+def _clave_busqueda(t: str) -> str:
+    return re.sub(r"[^A-Z0-9]", "", sin_tildes(t).upper())
+
+
+def buscar_nombre_en_word(ruta: str | Path, nombres: list[str]) -> str | None:
+    """Busca en el Word alguno de los nombres de la lista (el que dejaron de ejemplo).
+    Devuelve el texto tal como está en el Word, o None."""
+    d = docx.Document(str(ruta))
+    claves = {}
+    for n in nombres:
+        k = _clave_busqueda(n)
+        if len(k) >= 6:
+            claves[k] = n
+    for p in _todos_los_parrafos(d):
+        for linea in p.text.split("\n"):
+            k = _clave_busqueda(linea)
+            if k and k in claves:
+                return linea.strip()
+    # nombre dentro de una línea más larga
+    for p in _todos_los_parrafos(d):
+        k_parrafo = _clave_busqueda(p.text)
+        for k in sorted(claves, key=len, reverse=True):
+            if len(k) >= 10 and k in k_parrafo:
+                patron = r"[\W_]*".join(re.escape(c) for c in claves[k] if c.isalnum())
+                m = re.search(patron, p.text, flags=re.I)
+                if m:
+                    return m.group(0)
+    return None
+
+
+def convertir_en_plantilla(ruta: str | Path, texto_ejemplo: str, destino: str | Path,
+                           campo: str = "NOMBRE") -> int:
+    """Copia el Word cambiando el nombre de ejemplo por {{NOMBRE}} (todas las veces que aparezca).
+    Devuelve cuántas veces lo cambió."""
+    d = docx.Document(str(ruta))
+    buscado = limpiar(texto_ejemplo)
+    if not buscado:
+        return 0
+    patron = re.compile(r"\s+".join(re.escape(x) for x in buscado.split(" ")), re.I)
+    veces = 0
+    for p in _todos_los_parrafos(d):
+        for _ in range(20):
+            m = patron.search(p.text)
+            if not m:
+                break
+            _reemplazar_tramo(p, m.start(), m.end(), "{{%s}}" % campo)
+            veces += 1
+    if veces:
+        Path(destino).parent.mkdir(parents=True, exist_ok=True)
+        d.save(str(destino))
+    return veces
 
 
 SOLO_OFICIO = re.compile(r"^\s*Oficio\s+N(ro|o|°|º)?\.?\s*\{\{\s*OFICIO\s*\}\}\s*$", re.I)

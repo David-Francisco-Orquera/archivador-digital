@@ -40,6 +40,15 @@ USO
    - Registro de oficios.xlsx  (qué número de oficio se dio a quién)
    El próximo número de oficio queda guardado para la siguiente vez.
 
+CON CUALQUIER OFICIO Y CUALQUIER LISTA (desde la versión 1.3)
+También sirve con una lista simple (N° | Nombre) y con un oficio Word cualquiera:
+1. "Elegir matriz Excel..." -> su lista de destinatarios.
+2. "Elegir otro Word (cualquier oficio)..." -> su oficio de ejemplo, con UN nombre de la lista
+   escrito donde va el destinatario (p. ej. ING. PATRICIO MANTILLA). El programa lo encuentra y
+   en cada oficio pone ahí el nombre de cada persona. Su Word original no se cambia.
+3. "Generar invitaciones". Los nombres salen tal como están en el Excel (con SR., ING., DRA.).
+   Si el oficio no tiene número de oficio, no se gasta ningún número.
+
 LA PLANTILLA
 Está en Documentos\\Generador de invitaciones\\Plantilla invitacion.docx.
 Ábrala con el botón "Abrir plantilla para editarla" y cambie el texto que quiera.

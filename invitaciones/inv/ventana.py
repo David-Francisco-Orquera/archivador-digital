@@ -12,7 +12,7 @@ from pathlib import Path
 from PySide6.QtCore import QDate, QLocale, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QFont
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDateEdit, QFileDialog, QFormLayout,
-                               QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox,
+                               QGroupBox, QInputDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox,
                                QProgressDialog, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 
@@ -89,7 +89,7 @@ class Ventana(QMainWindow):
         self.setCentralWidget(central)
         v = QVBoxLayout(central)
 
-        titulo = QLabel("1) Elija la matriz Excel   2) Revise los datos   3) Generar invitaciones")
+        titulo = QLabel("1) Elija la matriz o lista Excel   2) Elija el oficio Word   3) Revise   4) Generar")
         f = QFont()
         f.setPointSize(11)
         f.setBold(True)
@@ -106,11 +106,11 @@ class Ventana(QMainWindow):
         fila = QHBoxLayout()
         fila.addWidget(self.ed_matriz)
         fila.addWidget(b1)
-        fl.addRow("Matriz:", fila)
+        fl.addRow("Matriz o lista:", fila)
 
         self.ed_plantilla = QLineEdit(self.aj["plantilla"])
         self.ed_plantilla.setReadOnly(True)
-        b2 = QPushButton("Elegir otro Word…")
+        b2 = QPushButton("Elegir otro Word (cualquier oficio)…")
         b2.clicked.connect(self.elegir_plantilla)
         b3 = QPushButton("Abrir plantilla para editarla")
         b3.clicked.connect(lambda: self.abrir(self.ed_plantilla.text()))
@@ -288,12 +288,59 @@ class Ventana(QMainWindow):
         self.guardar_ajustes()
 
     def elegir_plantilla(self):
-        ruta, _ = QFileDialog.getOpenFileName(self, "Elija la plantilla Word", str(carpeta_trabajo()),
+        ruta, _ = QFileDialog.getOpenFileName(self, "Elija el oficio o plantilla Word", str(carpeta_trabajo()),
                                               "Word (*.docx)")
-        if ruta:
-            self.ed_plantilla.setText(ruta)
-            self.revisar_plantilla()
-            self.guardar_ajustes()
+        if not ruta:
+            return
+        try:
+            campos = N.campos_en_plantilla(ruta)
+        except Exception as e:
+            QMessageBox.warning(self, "Word", f"No se pudo abrir el Word:\n{e}\n\n¿Está abierto? Ciérrelo e "
+                                              "intente de nuevo.")
+            return
+        if not campos:
+            ruta = self.oficio_a_plantilla(ruta)
+            if not ruta:
+                return
+        self.ed_plantilla.setText(ruta)
+        self.revisar_plantilla()
+        self.guardar_ajustes()
+
+    def oficio_a_plantilla(self, ruta: str) -> str | None:
+        """Un oficio común (sin campos {{...}}): se busca el nombre que dejaron de ejemplo y se cambia
+        por {{NOMBRE}}. La plantilla queda en Documentos; el oficio original no se toca."""
+        nombres = [f.representante for f in self.matriz.filas] if self.matriz else []
+        encontrado = N.buscar_nombre_en_word(ruta, nombres) if nombres else None
+        if encontrado:
+            r = QMessageBox.question(
+                self, "Oficio Word",
+                f"En este oficio está escrito «{encontrado}», que es un nombre de su lista.\n\n"
+                "En cada oficio se pondrá ahí el nombre de cada persona de la lista. ¿Está bien?\n\n"
+                "(Si dice que No, podrá escribir otro texto a cambiar).")
+            if r != QMessageBox.Yes:
+                encontrado = None
+        if not encontrado:
+            texto, ok = QInputDialog.getText(
+                self, "Oficio Word",
+                "Copie aquí, tal como está en el Word, el nombre del destinatario de ejemplo\n"
+                "(ese texto se cambiará por el nombre de cada persona de la lista):")
+            if not ok or not texto.strip():
+                return None
+            encontrado = texto.strip()
+        destino = carpeta_trabajo() / f"{Path(ruta).stem} (plantilla).docx"
+        try:
+            veces = N.convertir_en_plantilla(ruta, encontrado, destino)
+        except PermissionError:
+            QMessageBox.warning(self, "Oficio Word", f"No se pudo guardar:\n{destino}\n¿Está abierto en Word?")
+            return None
+        if not veces:
+            QMessageBox.warning(self, "Oficio Word", f"No encontré «{encontrado}» en el Word. Revise que esté "
+                                                     "escrito igual e intente de nuevo.")
+            return None
+        QMessageBox.information(self, "Oficio Word",
+                                f"Listo. Se preparó la plantilla con su oficio:\n{destino}\n\n"
+                                "Su Word original no se cambió.")
+        return str(destino)
 
     def plantilla_original(self):
         destino = carpeta_trabajo() / PLANTILLA_NOMBRE
@@ -311,6 +358,16 @@ class Ventana(QMainWindow):
         self.revisar_plantilla()
         self.guardar_ajustes()
 
+    def campos(self) -> set:
+        try:
+            return N.campos_en_plantilla(self.ed_plantilla.text())
+        except Exception:
+            return set()
+
+    def modo(self) -> str:
+        """Si el Word no tiene {{OFICIO}}, no se gastan números de oficio."""
+        return self.cb_modo.currentData() if "OFICIO" in self.campos() else "sin"
+
     def revisar_plantilla(self):
         try:
             campos = N.campos_en_plantilla(self.ed_plantilla.text())
@@ -318,16 +375,29 @@ class Ventana(QMainWindow):
             self.lb_campos.setText(f"<span style='color:#b00'>No se pudo abrir la plantilla: {e}</span>")
             return False
         if not campos:
-            self.lb_campos.setText("<span style='color:#b00'>Este Word no tiene campos {{...}}. Use "
-                                   "«Volver a la plantilla original» o escriba en el Word campos como "
-                                   "{{NOMBRE}}, {{CALLES}}, {{OFICIO}}.</span>")
+            self.lb_campos.setText("<span style='color:#b00'>Este Word no tiene campos {{...}}. Elíjalo con "
+                                   "«Elegir otro Word…» y el programa lo prepara solo, o use "
+                                   "«Volver a la plantilla original».</span>")
             return False
         desconocidos = campos - set(N.CAMPOS)
         txt = "Campos que se llenan: " + ", ".join("{{%s}}" % c for c in N.CAMPOS if c in campos)
         if desconocidos:
             txt += ("<br><span style='color:#b00'>Campos que el programa no conoce (quedarán igual): "
                     + ", ".join(sorted(desconocidos)) + "</span>")
+        if "OFICIO" not in campos:
+            txt += " (este Word no lleva número de oficio: no se gastan números)"
         self.lb_campos.setText(txt)
+        if hasattr(self, "cb_modo"):
+            self.cb_modo.setEnabled("OFICIO" in campos)
+            # lo que este Word no usa queda en gris (no hace falta llenarlo)
+            for campo, widgets in (("OFICIO", [self.bt_borrar_manual]), ("FECHA", [self.fecha]),
+                                   ("CARGO", [self.ed_cargo]), ("PERTENECE", [self.ed_pertenece]),
+                                   ("FIRMA_NOMBRE", [self.ed_firma]), ("DIA", [self.dia]),
+                                   ("HORA", [self.ed_hora]), ("LUGAR", [self.ed_lugar]),
+                                   ("FIRMA_CARGO", [self.ed_firma_cargo]), ("CALLES", [self.ck_agrupar])):
+                for wdg in widgets:
+                    wdg.setEnabled(campo in campos)
+            self.renumerar()
         return True
 
     def elegir_salida(self):
@@ -341,6 +411,7 @@ class Ventana(QMainWindow):
         if not self.matriz:
             return
         self.invitaciones = N.armar_invitaciones(self.matriz, self.ed_cargo.text(), self.ck_agrupar.isChecked())
+        self.revisar_plantilla()
         self.llenar_tabla()
 
     def llenar_tabla(self):
@@ -372,8 +443,7 @@ class Ventana(QMainWindow):
         self.bt_generar.setEnabled(bool(self.invitaciones))
 
     def codigos(self) -> list[str]:
-        return N.codigos(self.invitaciones, self.ed_prefijo.text(), self.sp_numero.value(),
-                         self.cb_modo.currentData())
+        return N.codigos(self.invitaciones, self.ed_prefijo.text(), self.sp_numero.value(), self.modo())
 
     def renumerar(self, *_):
         self._llenando = True
@@ -390,8 +460,8 @@ class Ventana(QMainWindow):
                 else:
                     it.setBackground(QColor("#fff2a8") if inv.aviso else QColor("white"))
                     it.setToolTip("")
-        self.sp_numero.setEnabled(self.cb_modo.currentData() != "sin")
-        self.ed_prefijo.setEnabled(self.cb_modo.currentData() != "sin")
+        self.sp_numero.setEnabled(self.modo() != "sin")
+        self.ed_prefijo.setEnabled(self.modo() != "sin")
         self._llenando = False
 
     def borrar_manuales(self):
@@ -441,8 +511,10 @@ class Ventana(QMainWindow):
         if not self.revisar_plantilla():
             QMessageBox.warning(self, "Plantilla", "La plantilla Word no tiene campos para llenar.")
             return
-        faltan = [n for n, ed in (("Lugar", self.ed_lugar), ("Hora", self.ed_hora),
-                                  ("Calles pertenecientes a", self.ed_pertenece)) if not ed.text().strip()]
+        campos = self.campos()
+        faltan = [n for n, c, ed in (("Lugar", "LUGAR", self.ed_lugar), ("Hora", "HORA", self.ed_hora),
+                                     ("Calles pertenecientes a", "PERTENECE", self.ed_pertenece))
+                  if c in campos and not ed.text().strip()]
         if faltan:
             QMessageBox.warning(self, "Faltan datos", "Llene: " + ", ".join(faltan))
             return
@@ -466,8 +538,7 @@ class Ventana(QMainWindow):
 
         try:
             r = N.generar(self.invitaciones, self.ed_plantilla.text(), carpeta, self.comunes(),
-                          self.ed_prefijo.text(), self.sp_numero.value(), True, avance,
-                          self.cb_modo.currentData())
+                          self.ed_prefijo.text(), self.sp_numero.value(), True, avance, self.modo())
         except PermissionError as e:
             prog.close()
             QMessageBox.warning(self, "Error", f"No se pudo guardar (¿hay un Word abierto?):\n{e}")
@@ -486,12 +557,12 @@ class Ventana(QMainWindow):
             rango = f"códigos {usados[0]} al {usados[-1]}"
         self.sp_numero.setValue(r["siguiente"])  # la próxima vez sigue la numeración
         self.guardar_ajustes()
+        final = (f"\n\nEl próximo número de oficio quedó en {r['siguiente']}." if "OFICIO" in campos else "")
         QMessageBox.information(
             self, "Listo",
             f"Se generaron {len(r['archivos'])} invitaciones ({rango}).\n\n"
             f"• Un Word por invitación\n• «TODAS LAS INVITACIONES (para imprimir).docx»\n"
-            f"• «Registro de oficios.xlsx»\n\nCarpeta:\n{carpeta}\n\n"
-            f"El próximo número de oficio quedó en {r['siguiente']}.")
+            f"• «Registro de oficios.xlsx»\n\nCarpeta:\n{carpeta}{final}")
         self.abrir(carpeta)
 
 

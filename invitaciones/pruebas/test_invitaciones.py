@@ -192,3 +192,104 @@ def test_ventana_codigo_a_mano(matriz, tmp_path, monkeypatch):
     assert w.tabla.item(1, 0).text() == "(sin código)"
     w.close()
     VIVAS.append(w)  # que Qt las cierre al final, no el recolector de Python
+
+
+# ---------------------------------------------------------------- v1.3: lista simple + cualquier oficio Word
+
+@pytest.fixture
+def lista(tmp_path):
+    # como «LISTA DESTINATARIOS»: 2 títulos, encabezado N° | Nombre / Razón Social, fila TOTAL al final
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["LISTA DE DESTINATARIOS / INVITADOS"])
+    ws.append(["Listado consolidado de destinatarios (2 columnas)"])
+    ws.append(["N°", "Nombre / Razón Social"])
+    for k, n in enumerate(["SR. JUAN PEREZ Y FLIA", "ING. ANA TORRES", "LCDO, PEDRO RUIZ",
+                           "SRES. COOP. TAXIS UNIDOS", "Crnl. LUIS MORA", "ROSA LOPEZ DE SALAS Y FLIA."], 1):
+        ws.append([k, n])
+    ws.append(["TOTAL", "=COUNTA(B4:B9)"])
+    p = tmp_path / "lista.xlsx"
+    wb.save(p)
+    return p
+
+
+@pytest.fixture
+def oficio(tmp_path):
+    d = docx.Document()
+    d.add_paragraph("")
+    p = d.add_paragraph()
+    p.add_run("Señor/a:")
+    p.add_run("\n")
+    r = p.add_run("ING. ANA TORRES")
+    r.bold = True
+    p.add_run("\nPresente.-")
+    d.add_paragraph("Reciba un cordial saludo de la Comisión Organizadora del Pase del Niño.")
+    d.add_paragraph("Atentamente,")
+    ruta = tmp_path / "oficio.docx"
+    d.save(ruta)
+    return ruta
+
+
+def test_lista_simple_nombres_tal_cual(lista):
+    m = N.leer_matriz(lista)
+    assert len(m.filas) == 6  # sin la fila TOTAL
+    invs = N.armar_invitaciones(m, "")
+    assert [i.nombre for i in invs][:3] == ["SR. JUAN PEREZ Y FLIA", "ING. ANA TORRES", "LCDO, PEDRO RUIZ"]
+    assert all(i.tratamiento == "" for i in invs)
+    assert not any(i.aviso for i in invs)
+
+
+def test_lista_sin_encabezados_dos_columnas(tmp_path):
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    for k, n in enumerate(["SR. A B", "SRA. C D", "DR. E F"], 1):
+        ws.append([k, n])
+    wb.save(tmp_path / "l.xlsx")
+    m = N.leer_matriz(tmp_path / "l.xlsx")
+    assert [f.representante for f in m.filas] == ["SR. A B", "SRA. C D", "DR. E F"]
+
+
+def test_oficio_comun_se_vuelve_plantilla(lista, oficio, tmp_path):
+    m = N.leer_matriz(lista)
+    encontrado = N.buscar_nombre_en_word(oficio, [f.representante for f in m.filas])
+    assert encontrado == "ING. ANA TORRES"
+    destino = tmp_path / "pl.docx"
+    assert N.convertir_en_plantilla(oficio, encontrado, destino) == 1
+    assert N.campos_en_plantilla(destino) == {"NOMBRE"}
+    assert N.campos_en_plantilla(oficio) == set()  # el original no se toca
+    invs = N.armar_invitaciones(m, "")
+    r = N.generar(invs, destino, tmp_path / "out", {}, "", 1, True, None, "sin")
+    assert len(r["archivos"]) == 6
+    assert r["archivos"][0].name == "01 - SR. JUAN PEREZ Y FLIA.docx"
+    d = docx.Document(str(r["archivos"][4]))
+    assert d.paragraphs[1].text == "Señor/a:\nCrnl. LUIS MORA\nPresente.-"
+    assert any(run.bold and run.text == "Crnl. LUIS MORA" for run in d.paragraphs[1].runs)
+    assert "{{" not in _textos(r["todas"])
+    assert r["siguiente"] == 1  # sin número de oficio no se gastan números
+
+
+def test_ventana_oficio_sin_campos(lista, oficio, tmp_path, monkeypatch):
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    from PySide6.QtWidgets import QApplication
+    from inv import ventana as V
+    app = QApplication.instance() or QApplication([])
+    w = V.Ventana()
+    w.cargar_matriz(str(lista), avisar=False)
+    monkeypatch.setattr(V.QFileDialog, "getOpenFileName", lambda *a, **k: (str(oficio), ""))
+    monkeypatch.setattr(V.QMessageBox, "question", lambda *a, **k: V.QMessageBox.Yes)
+    monkeypatch.setattr(V.QMessageBox, "information", lambda *a, **k: None)
+    monkeypatch.setattr(w, "abrir", lambda *a: None)
+    w.elegir_plantilla()
+    assert w.ed_plantilla.text().endswith("oficio (plantilla).docx")
+    assert w.modo() == "sin"
+    assert w.tabla.rowCount() == 6
+    w.ed_lugar.setText("")  # este oficio no usa lugar/hora: no se piden
+    numero = w.sp_numero.value()
+    w.ed_salida.setText(str(tmp_path / "salida"))
+    w.generar()
+    assert len(list((tmp_path / "salida").rglob("*.docx"))) == 7
+    assert w.sp_numero.value() == numero
+    w.close()
+    VIVAS.append(w)
