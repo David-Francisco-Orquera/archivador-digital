@@ -75,3 +75,27 @@ def test_marco_de_otro_servidor_del_mismo_dominio():
     assert ex.se_sigue("https://sigm2.ibarra.gob.ec/sigm8/search_ad_convenio_lectura/")   # hermana del marco
     assert not ex.se_sigue("https://sigm2.ibarra.gob.ec/otra/cosa")
     assert not ex.se_sigue("https://www.ibarra.gob.ec/site/noticias/")                   # fuera de la carpeta
+
+
+def test_modo_navegador_abre_el_marco_y_baja_las_tablas(sitio):
+    """Con «modo navegador» (Brave/interno) el navegador no hace clic dentro del marco: el marco se abre aparte
+    y cada buscador con tabla se baja completo."""
+    import os
+    if os.name != "nt":
+        os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--no-sandbox --disable-gpu --disable-software-rasterizer")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])  # noqa: F841
+    from app import navegador, nucleo
+    base, fake = sitio
+    aj = nucleo.Ajustes(base + "/site/consulta/", espera=0.1, max_paginas=30, navegador=True)
+    r = navegador.explorar_navegador(aj, None, continuar=False)
+    assert not r.get("error"), r
+    idx = nucleo.Indice(r["carpeta"])
+    try:
+        l = {x["app"].rstrip("/").rsplit("/", 1)[-1]: x for x in idx.listados()}
+    finally:
+        idx.cerrar()
+    assert l["search_ad_convenio_lectura"]["guardadas"] == 1203
+    assert l["search_ad_contrato_lectura"]["guardadas"] == 30
+    assert len(list((r["carpeta"] / "listados").glob("*.xlsx"))) == 2

@@ -31,7 +31,7 @@ if os.name != "nt":   # (pruebas en Linux como administrador)
 from PySide6.QtCore import QEventLoop, QTimer, QUrl
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineScript, QWebEngineSettings
 
-from piezas import rutas
+from piezas import rutas, scriptcase
 
 from . import nucleo, web
 
@@ -857,14 +857,33 @@ class ExploradorNavegador(nucleo.Explorador):
         self.estados += 1
         self.guardar_campos(clave, titulo)
         limite = self.aj.profundidad
+        # lo que viene METIDO en la pantalla (iframe de otro servidor del mismo dominio, p. ej. los cuadritos de
+        # Ordenanzas/Convenios de ibarra.gob.ec que vienen de sigm2): el navegador no hace clic adentro, así que
+        # esa dirección se abre aparte, al mismo nivel, como parte del sitio
+        for u in web.leer_html(html, real).marcos:
+            u = web.normalizar(u)
+            if u and web.mismo_dominio(u, real) and not web.es_peligroso(u):
+                self.agregar_marco(u)
+                if self.se_sigue(u) and self.idx.agregar(u, prof, clave, "(marco)"):
+                    self.anotar(f"MARCO {u}: se abre aparte")
+        if not camino and scriptcase.es_buscador(html):
+            # buscador con tabla larga: se baja TODA la tabla directo (miles de filas), sin clics
+            nota = self._listado(clave, real, titulo)
+            self.idx.marcar(clave, "bien", titulo=titulo[:300], archivo=f"paginas/{nombre}", nota=nota,
+                            bytes_=len(html), clase="pagina")
+            self.anotar(f"TABLA {real}: {nota}")
+            self.idx.confirmar()
+            return "tabla"
+        dentro_marco = self._host(real) in self.hosts_extra
         enlaces = [(e["h"], e["t"]) for e in d.get("enlaces", []) if not e.get("p")]
         enlaces += [(u, "") for u in d.get("abiertos", []) + self.pendientes_extra]
         self.pendientes_extra.clear()
         for u, txt in enlaces:
             u = web.normalizar(u)
-            if not u or (limite and prof + 1 > limite) or not self.se_sigue(u, txt):
+            nivel = prof if dentro_marco and u and self._host(u) == self._host(real) else prof + 1
+            if not u or (limite and nivel > limite) or not self.se_sigue(u, txt):
                 continue
-            self.idx.agregar(u, prof + 1, clave, txt[:200], "documento" if web.extension(u) in web.DOCUMENTOS else "pagina")
+            self.idx.agregar(u, nivel, clave, txt[:200], "documento" if web.extension(u) in web.DOCUMENTOS else "pagina")
         self.idx.confirmar()
         return "nuevo"
 
@@ -895,8 +914,11 @@ class ExploradorNavegador(nucleo.Explorador):
     def explorar_estado(self, base: str, camino: list[str], prof: int, texto_enlace: str, clics: list | None = None) -> None:
         """Guarda la pantalla actual y hace clic en sus menús/pestañas (hasta MAX_CAMINO seguidos)."""
         clics = clics if clics is not None else [0]
-        if self.capturar(base, camino, prof, base, texto_enlace) == "dup":
+        hecho = self.capturar(base, camino, prof, base, texto_enlace)
+        if hecho == "dup":
             self.anotar(f"REPETIDA (mismo contenido) {base} camino={camino}: no se vuelve a recorrer")
+            return
+        if hecho == "tabla":         # la tabla ya se bajó completa: no se hace clic en sus filas
             return
         self.registrar_descargas(base)
         if len(camino) >= MAX_CAMINO or self.parar():
@@ -943,7 +965,8 @@ class ExploradorNavegador(nucleo.Explorador):
             self.quietud(6)
             despues = web.normalizar(str(self.js("location.href") or ""))
             self.anotar(f"CLIC {it['k']}: dirección {'cambió a ' + despues if despues != antes else 'igual'}")
-            if despues and not web.mismo_sitio(despues, self.aj.inicio, self.aj.subdominios):
+            if despues and not web.mismo_sitio(despues, self.aj.inicio, self.aj.subdominios) and \
+                    self._host(despues) not in self.hosts_extra:
                 self.anotar(f"SALIÓ DEL SITIO con ese clic ({despues}): se vuelve")
                 if not self.abrir_camino(base, camino):
                     return
