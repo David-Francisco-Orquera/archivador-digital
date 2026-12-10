@@ -247,8 +247,9 @@ def traer_de_word_anterior(d: dict) -> None:
 def traer_de_este_word(d: dict, word: Path) -> None:
     """Como traer_de_word_anterior, pero con el Word que se emparejó en «Revisar en lote»."""
     from .importar import aplicar, leer_convenio
+    from .revision_lote import leer_pdf
     try:
-        aplicar(d, leer_convenio(word), word.name)
+        aplicar(d, leer_pdf(word) if word.suffix.lower() == ".pdf" else leer_convenio(word), word.name)
     except Exception:  # noqa: BLE001
         log.exception("no se pudo leer %s", word)
 
@@ -262,7 +263,7 @@ def revisar_en_lote(carpeta: str) -> dict:
     from .revision_lote import guardar_excel, revisar_carpeta
     from .rutas import carpeta_usuario
     if not carpeta.strip():
-        raise ValueError("Elija la carpeta donde están los DTC y los convenios Word.")
+        raise ValueError("Elija la carpeta donde están los DTC y los convenios.")
     r = revisar_carpeta(carpeta)
     marca = datetime.now().strftime("%Y-%m-%d %H%M")
     excel = carpeta_usuario() / "Revisiones" / f"REVISION DTC vs CONVENIOS {marca}.xlsx"

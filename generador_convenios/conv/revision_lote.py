@@ -98,6 +98,197 @@ def leer_word(ruta: str | Path) -> dict:
     return r
 
 
+# ------------------------------------------------------------------ leer el convenio en PDF
+def _fitz():
+    try:
+        import pymupdf as fitz
+    except ImportError:  # versiones viejas
+        import fitz
+    return fitz
+
+
+def _ocr_pagina(pagina, dpi: int = 220) -> str:
+    """Hoja escaneada: se lee con Tesseract (sin ventana negra: pytesseract la oculta en Windows)."""
+    import io
+
+    import pytesseract
+    from PIL import Image
+
+    from .rutas import configurar_tesseract
+    if not configurar_tesseract():
+        raise RuntimeError("no hay Tesseract para leer PDF escaneados")
+    imagen = Image.open(io.BytesIO(pagina.get_pixmap(dpi=dpi).tobytes("png")))
+    return pytesseract.image_to_string(imagen, lang="spa", config="--psm 6")
+
+
+_OCR: dict = {}
+
+
+def _cache_ocr() -> Path | None:
+    """Lo leído con OCR se guarda: al revisar de nuevo la misma carpeta no se vuelve a leer."""
+    try:
+        from .rutas import carpeta_datos
+        d = carpeta_datos() / "ocr_pdf"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _texto_ocr(ruta: Path, i: int, pagina) -> str:
+    import hashlib
+    st = ruta.stat()
+    k = hashlib.sha1(f"{ruta.resolve()}|{st.st_size}|{int(st.st_mtime)}|{i}".encode()).hexdigest()
+    if k in _OCR:
+        return _OCR[k]
+    cache = _cache_ocr()
+    f = cache / (k + ".txt") if cache else None
+    if f and f.exists():
+        _OCR[k] = f.read_text(encoding="utf-8")
+        return _OCR[k]
+    try:
+        t = _ocr_pagina(pagina)
+    except Exception:  # noqa: BLE001
+        return ""
+    _OCR[k] = t
+    if f:
+        try:
+            f.write_text(t, encoding="utf-8")
+        except OSError:
+            pass
+    return t
+
+
+def texto_pdf(ruta: str | Path, max_paginas: int | None = None,
+              tablas: bool = True) -> tuple[list[str], list[list[str]], bool]:
+    """(texto de cada hoja, filas de todas las tablas en orden, ¿había hojas escaneadas?)."""
+    fitz = _fitz()
+    textos, filas, escaneado = [], [], False
+    with fitz.open(str(ruta)) as doc:
+        for i, pagina in enumerate(doc):
+            if max_paginas is not None and i >= max_paginas:
+                break
+            t = pagina.get_text("text")
+            if len(t.strip()) < 40:
+                escaneado = True
+                t = _texto_ocr(Path(ruta), i, pagina)
+            elif tablas:
+                try:
+                    for k, tabla in enumerate(pagina.find_tables().tables):
+                        for j, f in enumerate(tabla.extract()):
+                            f = [c or "" for c in f]
+                            # fila partida por el salto de hoja: sigue la de la hoja anterior
+                            if k == 0 and j == 0 and i > 0 and filas and not f[0].strip() and \
+                                    len(f) == len(filas[-1]) and any(c.strip() for c in f):
+                                filas[-1] = [a + "\n" + b if b.strip() else a for a, b in zip(filas[-1], f)]
+                                continue
+                            filas.append(f)
+                except Exception:  # noqa: BLE001
+                    pass
+            textos.append(t)
+    return textos, [[_celda(c) for c in f] for f in filas], escaneado
+
+
+def _celda(c: str) -> str:
+    """Celda de tabla del PDF: un número partido en dos renglones se vuelve a juntar."""
+    if re.fullmatch(r"[\d.,\s]+", c) and re.search(r"\d", c):
+        return re.sub(r"\s+", "", c)
+    return espacios(c.replace("\n", " "))
+
+
+def _presupuestos(filas: list[list[str]]) -> list[dict]:
+    """Los presupuestos en orden (1º GAD, 2º beneficiarios). Una tabla puede seguir en la hoja siguiente:
+    cada presupuesto termina en su SUBTOTAL."""
+    bloques, actual, visto = [], [], False
+    for f in filas:
+        c = clave(f[0]) if f else ""
+        if c.startswith("PRESUPUESTO"):
+            visto = True
+            continue
+        if not visto:
+            continue
+        actual.append(f)
+        if c.startswith("SUBTOTAL"):
+            bloques.append(leer_presupuesto(actual))
+            actual = []
+    return bloques
+
+
+def leer_pdf(ruta: str | Path) -> dict:
+    """Lo mismo que leer_word, para un convenio en PDF (exportado de Word, o escaneado y firmado)."""
+    textos, filas, escaneado = texto_pdf(ruta)
+    lineas = [ln for t in textos for ln in t.splitlines()]
+    todo = espacios(" ".join(ln.strip() for ln in lineas if ln.strip()))
+    r: dict = {"gad": {}, "beneficiarios": {}, "total": {}, "totales": {}, "plazo": "", "frentistas": None,
+               "vacios": [], "representante": {}, "escaneado": escaneado}
+    m = re.search(r"CONVENIO\s+N[RO]O\.?\s*(\d+)\s*-\s*[A-ZÁÉÍÓÚÑ]+\s*-\s*(\d{4})", todo, flags=re.I)
+    if m:
+        r["numero"], r["anio"] = m.group(1), m.group(2)
+    m = re.search(r"CONVENIO DE COGESTI[OÓ]N ENTRE.+?DEL CANT[OÓ]N\s+IBARRA", todo, flags=re.I)
+    r["_titulo"] = m.group(0).upper() if m else ""
+    m = re.search(r"PERTENECIENTES? (?:A LOS BARRIOS|AL BARRIO) (.+?) DE LA PARROQUIA", r["_titulo"])
+    r["barrios"] = m.group(1).strip() if m else ""
+    m = re.search(r"DE LA PARROQUIA (.+?) DEL CANT", r["_titulo"])
+    r["parroquia"] = m.group(1).strip() if m else ""
+    r["via"] = via_del_titulo(r["_titulo"])
+    from .importar import _fecha_desde_texto
+    comp = re.search(r"En la ciudad de Ibarra,.+?en su calidad", todo, flags=re.I | re.S)
+    r["fecha"] = _fecha_desde_texto(comp.group(0)) if comp else ""
+    if comp:
+        m = re.search(r"por otra parte,\s*(el señor|la señora)\s+(.+?)\s+en su calidad", comp.group(0), flags=re.I)
+        if m and "___" not in m.group(2):
+            r["representante"] = {"tratamiento": "señora" if "señora" in m.group(1).lower() else "señor",
+                                  "nombre": m.group(2).strip().upper()}
+    m = re.search(r"Memorando Nro\.\s*(\S+?)[,]?\s+el .{0,160}?Viabilidad", todo, flags=re.I)
+    r["memorando_viabilidad"] = m.group(1) if m and "___" not in m.group(1) else ""
+    m = re.search(r"C\.\s?C\.?\s*:?\s*([0-9]{10,13})", todo)
+    if m:
+        r["representante"]["cedula"] = m.group(1)
+    m = re.search(r"REPRESENTANTE DE LA V[IÍ]A(.{0,400})", todo, flags=re.I)
+    if m:
+        t = re.search(r"Tel[eé]fono:?\s*([\d][\d\s/\-]{5,})", m.group(1))
+        c = re.search(r"Mail:?\s*(\S+@\S+)", m.group(1))
+        if t:
+            r["representante"]["telefono"] = t.group(1).strip()
+        if c:
+            r["representante"]["correo"] = c.group(1).strip()
+    # cláusulas
+    def entre(a: str, b: str) -> str:
+        m = re.search(a + r"(.+?)" + b, todo, flags=re.I | re.S)
+        return m.group(1) if m else ""
+    cuarta = entre(r"CL[AÁ]USULA CUARTA", r"CL[AÁ]USULA QUINTA")
+    if _monto(cuarta):
+        r["total"] = {"monto": _monto(cuarta), "letras": _letras(cuarta)}
+    quinta = entre(r"CL[AÁ]USULA QUINTA", r"CL[AÁ]USULA SEXTA")
+    partes = re.split(r"COMPROMISO DE LOS BENEFICIARIOS", quinta, maxsplit=1, flags=re.I)
+    for parte, t in zip(("gad", "beneficiarios"), partes):
+        if _monto(t):
+            r[parte].update(monto=_monto(t), letras=_letras(t))
+    sexta = entre(r"CL[AÁ]USULA SEXTA\.?\s*-?\s*PLAZO", r"CL[AÁ]USULA S[EÉ]PTIMA")
+    r["plazo"] = sexta.strip()[:300]
+    for k, rx in (("adoquines", r"TOTAL ADOQUINES\W+(?:U\W+)?([\d.,]*\d)"),
+                  ("bordillos", r"TOTAL BORDILLOS\W+(?:M[L]?\W+)?([\d.,]*\d)")):
+        m = re.search(rx, todo, flags=re.I)
+        if m:
+            r["totales"][k] = m.group(1)
+    m = re.search(r"N\s*[º°O]?\s*FRENTISTAS\s*=\s*(\d+)", todo, flags=re.I)
+    if m:
+        r["frentistas"] = int(m.group(1))
+    # Las tablas de un PDF escaneado no se leen bien con OCR: ahí solo se comparan los textos
+    # (montos, valor total, letras, número, fecha, plazo, representante).
+    r["sin_tablas"] = escaneado and not filas
+    for parte, bloque in zip(("gad", "beneficiarios"), _presupuestos(filas)):
+        r[parte].update(bloque)
+    if "___" in todo:
+        i = todo.index("___")
+        r["vacios"].append(todo[max(0, i - 60):i + 30])
+    return r
+
+
+def leer_convenio_cualquiera(ruta: str | Path) -> dict:
+    return leer_pdf(ruta) if Path(ruta).suffix.lower() == ".pdf" else leer_word(ruta)
+
+
 # ------------------------------------------------------------------ reconocer archivos
 def _titulo_convenio(documento) -> str:
     for p in documento.paragraphs[:40]:
@@ -120,6 +311,18 @@ def clasificar(carpeta: Path) -> dict:
         if partes & SALTAR_CARPETAS:
             continue
         ext = f.suffix.lower()
+        if ext == ".pdf":
+            n = clave(f.stem)
+            if "INFORME" in n or "VIABILIDAD" in n:
+                continue
+            try:
+                textos, _, _ = texto_pdf(f, max_paginas=1, tablas=False)
+            except Exception:  # noqa: BLE001
+                r["otros"].append(f)
+                continue
+            if "CONVENIO DE COGESTION" in clave(" ".join(textos)):
+                r["convenios"].append(f)
+            continue  # otros PDF (oficios, DTC escaneados…) no se cuentan
         if ext == ".doc":
             r["doc_viejos"].append(f)
             continue
@@ -187,6 +390,8 @@ def comparar(dtc: dict, w: dict) -> list[dict]:
         if mw is not None and c.get("letras") and \
                 normalizar_letras(c["letras"]) != normalizar_letras(dolares_en_letras(mw)):
             agregar("rojo", f"Monto {nombre}: las letras no dicen el número", c.get("monto"), c.get("letras"))
+        if w.get("sin_tablas"):
+            continue
         rd = {r["item"].replace(".", ","): r for r in d.get("rubros") or []}
         rw = {r["item"].replace(".", ","): r for r in c.get("rubros") or []}
         if rd and not rw:
@@ -215,7 +420,7 @@ def comparar(dtc: dict, w: dict) -> list[dict]:
             normalizar_letras(w["total"]["letras"]) != normalizar_letras(dolares_en_letras(tw)):
         agregar("rojo", "Valor total: las letras no dicen el número", w["total"]["monto"], w["total"]["letras"])
     # adoquines y bordillos
-    for k in ("adoquines", "bordillos"):
+    for k in (() if w.get("sin_tablas") else ("adoquines", "bordillos")):
         a, b = _n(dtc.get("totales", {}).get(k)), _n(w.get("totales", {}).get(k))
         if a is not None and b is not None and a != b:
             agregar("rojo", f"Total de {k}", dtc["totales"][k], w["totales"][k])
@@ -238,6 +443,10 @@ def comparar(dtc: dict, w: dict) -> list[dict]:
         agregar("amarillo", "Representante: falta la cédula en el Word", "", "")
     elif not cedula_valida(rep["cedula"][:10]):
         agregar("rojo", "Representante: la cédula no es válida", "", rep["cedula"])
+    if w.get("escaneado"):
+        for x in dif:
+            if "no lo encontré" in x["que"] or "no encontré" in x["que"]:
+                x["nivel"] = "amarillo"
     if w.get("vacios") and not any(d["que"].endswith("falta en el Word") for d in dif):
         agregar("amarillo", "El Word tiene espacios sin llenar (____)", "", w["vacios"][0])
     return dif
@@ -261,7 +470,8 @@ def emparejar(dtcs: list[tuple[Path, dict]], words: list[tuple[Path, dict]]) -> 
             if cand and cand[0][0] >= 0.8:
                 exactos = [(cand[0][1], cand[0][2])]
                 por_parecido = True
-        exactos.sort(key=lambda x: x[0].stat().st_mtime, reverse=True)
+        # primero el Word (se lee exacto); entre iguales, el más reciente
+        exactos.sort(key=lambda x: (x[0].suffix.lower() != ".docx", -x[0].stat().st_mtime))
         salida.append({"dtc": f, "dtc_datos": d, "word": exactos[0][0] if exactos else None,
                        "word_datos": exactos[0][1] if exactos else None,
                        "otros_word": [g for g, _ in exactos[1:]], "por_parecido": por_parecido})
@@ -282,9 +492,13 @@ def revisar_carpeta(carpeta: str | Path) -> dict:
             problemas.append({"archivo": str(f), "motivo": f"No se pudo leer el DTC ({e})."})
     for f in c["convenios"]:
         try:
-            words.append((f, leer_word(f)))
+            words.append((f, leer_convenio_cualquiera(f)))
         except Exception as e:  # noqa: BLE001
             problemas.append({"archivo": str(f), "motivo": f"No se pudo leer el convenio ({e})."})
+    for g, w in [x for x in words if not x[1].get("_titulo")]:
+        words.remove((g, w))
+        problemas.append({"archivo": str(g), "motivo": "No encontré el título «CONVENIO DE COGESTIÓN ENTRE…» "
+                                                       "(PDF escaneado borroso o sin texto): revíselo a mano."})
     for f in c["doc_viejos"]:
         problemas.append({"archivo": str(f), "motivo": "Está en .doc: ábralo en Word y guárdelo como .docx."})
     for f in c["otros"]:
@@ -302,13 +516,19 @@ def revisar_carpeta(carpeta: str | Path) -> dict:
             w = p["word_datos"]
             fila["numero"] = f"{w.get('numero', '')}-{w.get('anio', '')}" if w.get("numero") else ""
             fila["diferencias"] = comparar(d, w)
+            if w.get("escaneado"):
+                fila["diferencias"].insert(0, {"nivel": "amarillo", "que": "PDF escaneado: se compararon montos, "
+                                               "valor total, letras, número, fecha y plazo (leídos con OCR: confirme "
+                                               "los rojos en el PDF). Las tablas de presupuesto, adoquines y "
+                                               "bordillos mírelas a mano", "dtc": "—", "word": "—"})
             if p["por_parecido"]:
                 fila["diferencias"].insert(0, {"nivel": "amarillo", "que": "Emparejado por parecido: la calle no "
                                                "se escribe igual en el DTC y en el Word", "dtc": d.get("via", ""),
                                                "word": w.get("via", "")})
             if p["otros_word"]:
-                fila["diferencias"].insert(0, {"nivel": "amarillo", "que": f"Hay {len(p['otros_word']) + 1} Word "
-                                               "para esta calle: se comparó con el más reciente", "dtc": "",
+                fila["diferencias"].insert(0, {"nivel": "amarillo", "que": f"Hay {len(p['otros_word']) + 1} convenios "
+                                               "(Word o PDF) para esta calle: se comparó con "
+                                               f"«{p['word'].name}»", "dtc": "",
                                                "word": ", ".join(g.name for g in p["otros_word"])})
                 usados.update(p["otros_word"])
         niveles = {x["nivel"] for x in fila["diferencias"]}
@@ -332,7 +552,7 @@ def guardar_excel(r: dict, destino: Path) -> Path:
 
     azul = PatternFill("solid", fgColor="1F4E78")
     colores = {"rojo": "F8CBAD", "amarillo": "FFF2CC", "verde": "E2EFDA", "sin_word": "D9D9D9"}
-    estado_txt = {"rojo": "No cuadra", "amarillo": "Mirar", "verde": "Cuadra", "sin_word": "Sin convenio Word"}
+    estado_txt = {"rojo": "No cuadra", "amarillo": "Mirar", "verde": "Cuadra", "sin_word": "Sin convenio"}
     wb = Workbook()
 
     def hoja(ws, encabezados, anchos):
@@ -346,7 +566,7 @@ def guardar_excel(r: dict, destino: Path) -> Path:
 
     ws = wb.active
     ws.title = "RESUMEN"
-    hoja(ws, ["Estado", "Calle (vía) del DTC", "Parroquia", "Convenio Nro.", "Rojos", "Amarillos", "DTC", "Convenio Word"],
+    hoja(ws, ["Estado", "Calle (vía) del DTC", "Parroquia", "Convenio Nro.", "Rojos", "Amarillos", "DTC", "Convenio (Word o PDF)"],
          [16, 55, 22, 14, 8, 10, 45, 45])
     base = Path(r["carpeta"])
 
@@ -362,12 +582,12 @@ def guardar_excel(r: dict, destino: Path) -> Path:
                    sum(1 for x in f["diferencias"] if x["nivel"] == "amarillo"), rel(f["dtc"]), rel(f["word"])])
         ws.cell(ws.max_row, 1).fill = PatternFill("solid", fgColor=colores[f["estado"]])
     for g in r["words_sin_dtc"]:
-        ws.append(["Word sin DTC", g["via"], "", g["numero"], "", "", "", rel(g["word"])])
+        ws.append(["Convenio sin DTC", g["via"], "", g["numero"], "", "", "", rel(g["word"])])
         ws.cell(ws.max_row, 1).fill = PatternFill("solid", fgColor=colores["sin_word"])
     ws.auto_filter.ref = ws.dimensions
 
     ws = wb.create_sheet("DIFERENCIAS")
-    hoja(ws, ["Calle (vía) del DTC", "Convenio Nro.", "Nivel", "Qué no cuadra", "Dice el DTC", "Dice el Word"],
+    hoja(ws, ["Calle (vía) del DTC", "Convenio Nro.", "Nivel", "Qué no cuadra", "Dice el DTC", "Dice el convenio"],
          [50, 14, 10, 60, 40, 40])
     for f in r["filas"]:
         for x in f["diferencias"]:

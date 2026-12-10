@@ -60,13 +60,16 @@ leyó mal). Elija la carpeta donde están todos los DTC (busca también en las s
 "Buscar los DTC". Amarillo = hay otro parecido, elija; rojo = no lo encontró. "Cargar los marcados"
 los copia a la lista (con su informe de viabilidad si está al lado). La carpeta original no se toca.
 
-REVISAR EN LOTE (todos los DTC contra todos los convenios Word ya hechos)
-Ponga en UNA carpeta (puede tener subcarpetas) los DTC y los convenios Word. El nombre de los
+REVISAR EN LOTE (todos los DTC contra todos los convenios ya hechos, en Word o PDF)
+Ponga en UNA carpeta (puede tener subcarpetas) los DTC y los convenios (Word o PDF, también PDF
+escaneados y firmados). En un PDF escaneado se comparan los textos (montos, valor total, letras,
+número, fecha, plazo); sus tablas se miran a mano. Si hay Word y PDF del mismo convenio, se
+compara el Word y se avisa. El nombre de los
 archivos no importa: el programa reconoce cuál es DTC y cuál convenio, y los empareja por la calle.
 Botón "Revisar en lote", elija la carpeta y pulse "Revisar". Sale una tabla:
 Rojo = no cuadra (montos, rubros del presupuesto, adoquines, bordillos, valor total, letras).
 Amarillo = mirar (plazo, parroquia, falta número/fecha/cédula, emparejado por parecido).
-Verde = cuadra.  Gris = DTC sin convenio Word.  Abajo: convenios Word sin DTC y archivos que no se leyeron.
+Verde = cuadra.  Gris = DTC sin convenio.  Abajo: convenios sin DTC y archivos que no se leyeron.
 Toque una fila para ver qué no cuadra; "Ver lado a lado" abre el DTC y el convenio con esas
 diferencias en la columna de Revisión. El resumen queda también en Excel, en
 Documentos\\Generador de convenios\\Revisiones. La carpeta elegida no se cambia.

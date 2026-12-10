@@ -123,3 +123,92 @@ def test_servidor_revisa_y_abre_lado_a_lado(tmp_path, monkeypatch):
     assert datos["numero"] == "099" and datos["_importado_de"] == "conv.docx"
     assert any(o["campo"] == "word" and "bordillos" in o["mensaje"] for o in datos["observaciones"])
     assert servidor._permitido_abrir(w, {}) and not servidor._permitido_abrir(tmp_path / "otra.docx", {})
+
+
+# ------------------------------------------------------------------ convenios en PDF
+def _pdf_desde_word(word: Path, pdf: Path, escaneado: bool = False) -> Path:
+    """PDF sencillo con el texto y las tablas del Word (con rayas, como sale al exportar)."""
+    import pymupdf
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+    doc = docx.Document(str(word))
+    salida = pymupdf.open()
+    pag, y = None, 900
+
+    def nueva():
+        nonlocal pag, y
+        pag, y = salida.new_page(width=595, height=842), 40
+
+    for el in doc.element.body.iterchildren():
+        tag = el.tag.split("}")[1]
+        if tag == "p":
+            t = Paragraph(el, doc).text.strip()
+            if not t:
+                continue
+            import textwrap
+            for linea in textwrap.wrap(t, 95):
+                if y > 800:
+                    nueva()
+                pag.insert_text((40, y), linea, fontsize=8)
+                y += 11
+        elif tag == "tbl":
+            for fila in Table(el, doc).rows:
+                celdas = [c.text for c in fila.cells]
+                if y > 790:
+                    nueva()
+                ancho = 515 / len(celdas)
+                for j, c in enumerate(celdas):
+                    r = pymupdf.Rect(40 + j * ancho, y - 9, 40 + (j + 1) * ancho, y + 4)
+                    pag.draw_rect(r, color=(0, 0, 0), width=0.5)
+                    pag.insert_text((r.x0 + 1, y), c[:int(ancho / 4)], fontsize=6)
+                y += 13
+            y += 8
+    if escaneado:  # cada hoja pasa a ser una imagen
+        img = pymupdf.open()
+        for p in salida:
+            n = img.new_page(width=p.rect.width, height=p.rect.height)
+            n.insert_image(n.rect, pixmap=p.get_pixmap(dpi=100))
+        salida = img
+    salida.save(str(pdf))
+    return pdf
+
+
+def test_convenio_en_pdf_se_reconoce_y_compara(tmp_path):
+    carpeta = tmp_path / "revision"
+    dtc = _dtc(carpeta / "dtc.docx")
+    w = _convenio(dtc, tmp_path / "hecho.docx")
+    _cambiar_celda(w, "16", "15")
+    _pdf_desde_word(w, carpeta / "firmado.pdf")
+    (carpeta / "oficio.pdf").write_bytes(b"%PDF-1.4 no es un pdf")
+    r = revisar_carpeta(carpeta)
+    f = r["filas"][0]
+    assert Path(f["word"]).name == "firmado.pdf" and f["numero"] == "099-2026"
+    ques = " | ".join(x["que"] for x in f["diferencias"])
+    assert "Total de bordillos" in ques
+    assert "Monto" not in ques and "rubro" not in ques, f["diferencias"]
+
+
+def test_pdf_escaneado_compara_solo_textos(tmp_path, monkeypatch):
+    from conv import revision_lote
+    carpeta = tmp_path / "revision"
+    dtc = _dtc(carpeta / "dtc.docx")
+    w = _convenio(dtc, tmp_path / "hecho.docx")
+    texto = "\n".join(p.text for p in docx.Document(str(w)).paragraphs if p.text.strip())
+    _pdf_desde_word(w, carpeta / "escaneado.pdf", escaneado=True)
+    monkeypatch.setattr(revision_lote, "_cache_ocr", lambda: None)
+    monkeypatch.setattr(revision_lote, "_ocr_pagina", lambda pagina, dpi=220: texto if pagina.number == 0 else "")
+    r = revisar_carpeta(carpeta)
+    f = r["filas"][0]
+    assert f["estado"] == "amarillo", f["diferencias"]
+    assert "PDF escaneado" in f["diferencias"][0]["que"]
+
+
+def test_celdas_partidas_del_pdf():
+    from conv.revision_lote import _celda, _presupuestos
+    assert _celda("108.609,2\n8") == "108.609,28"
+    assert _celda("Sub Base\ncompactación)") == "Sub Base compactación)"
+    filas = [["PRESUPUESTO", "", "", "", "", ""], ["1,1", "Replanteo", "km", "1,000", "1.000,00", "1.000,00"],
+             ["SUBTOTAL", "", "", "", "", "1.000,00"], ["PRESUPUESTO", "", "", "", "", ""],
+             ["1,3", "Adoquín", "u", "10,00", "0,50", "5,00"], ["SUBTOTAL", "", "", "", "", "5,00"]]
+    gad, ben = _presupuestos(filas)
+    assert gad["subtotal"] == "1.000,00" and ben["rubros"][0]["item"] == "1,3"
