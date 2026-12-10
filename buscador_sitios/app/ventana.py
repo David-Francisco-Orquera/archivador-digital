@@ -5,7 +5,7 @@ import datetime as dt
 import tempfile
 from pathlib import Path
 
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QTableWidget, QTableWidgetItem)
@@ -20,8 +20,10 @@ from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, nucleo  # noqa: F401
 rutas.NOMBRE = NOMBRE
 
 AYUDA = ("Busca en lo que el Explorador de sitios ya descargó (por ejemplo los convenios del Municipio). "
-         "Encuentra aunque el número o las palabras estén escritos distinto: «161 dpcyg 2025» = «Nº 161-DPCYG-2025», "
-         "«033» = «33», sin tildes, palabras a medias, juntas o con una letra cambiada, en cualquier orden.")
+         "Encuentra aunque esté escrito distinto: «161 dpcyg 2025» = «Nº 161-DPCYG-2025», «033» = «33», sin tildes, "
+         "plural o singular, palabras a medias, juntas o separadas, mal escritas o como suenan (Karanki = Caranqui), "
+         "siglas (GAD), fechas («marzo 2021», «12/03/2021»), en cualquier orden. Si una palabra no está, igual "
+         "muestra lo más parecido y dice qué faltó.")
 
 
 class Ventana(vq.VentanaBase):
@@ -146,8 +148,12 @@ class Ventana(vq.VentanaBase):
             return self.aviso("Escriba lo que recuerde: número, barrio, calle, quién firmó...")
         if self._sitio() is None:
             return self.aviso("Primero explore un sitio con el Explorador de sitios.")
-        filas = self._cargar()
-        self.resultados = nucleo.buscar(filas, self.txt.text())
+        QGuiApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            filas = self._cargar()
+            self.resultados = nucleo.buscar(filas, self.txt.text())
+        finally:
+            QGuiApplication.restoreOverrideCursor()
         t = self.tabla
         t.setRowCount(len(self.resultados))
         for i, r in enumerate(self.resultados):
@@ -162,7 +168,7 @@ class Ventana(vq.VentanaBase):
         n = len(self.resultados)
         self.info.setText((f"{n} posibles resultados, del más parecido al menos parecido" if n else
                            "Nada parecido. Pruebe con menos palabras (solo el número, o solo el barrio).")
-                          + (" (se muestran los 500 primeros)" if n >= 500 else "") + f" — revisados {len(filas)}.")
+                          + (" (se muestran los 1000 primeros: agregue una palabra más para afinar)" if n >= 1000 else "") + f" — revisados {len(filas)}.")
         if n:
             t.selectRow(0)
 

@@ -91,8 +91,19 @@ def cargar(carpeta: Path, donde: str = "") -> list[dict]:
     return filas
 
 
-def buscar(filas: list[dict], consulta: str, limite: int = 500) -> list[dict]:
-    return Buscador(filas, campos=("titulo", "texto")).buscar(consulta, limite=limite)
+_INDICE: dict = {"filas": None, "buscador": None}
+
+
+def indice(filas: list[dict]) -> Buscador:
+    """El índice de búsqueda se arma UNA vez por lista (con 16.000 filas tarda un par de segundos)."""
+    if _INDICE["filas"] is not filas:
+        _INDICE["buscador"] = Buscador(filas, campos=("titulo", "texto"))
+        _INDICE["filas"] = filas
+    return _INDICE["buscador"]
+
+
+def buscar(filas: list[dict], consulta: str, limite: int = 1000) -> list[dict]:
+    return indice(filas).buscar(consulta, limite=limite)
 
 
 def ficha_texto(r: dict) -> str:

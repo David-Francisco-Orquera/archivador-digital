@@ -10,7 +10,7 @@ name: Armar Buscador de sitios
 
 on:
   push:
-    branches: [main, claude/project-thread-qrbtgi]
+    branches: [main, claude/project-thread-qrbtgi, claude/project-thread-lbol7q]
     paths:
       - "buscador_sitios/**"       
       - "biblioteca/piezas/**"
