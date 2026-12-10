@@ -34,6 +34,15 @@ USO
    menú). Deja REVISION_LO_GUARDADO.xlsx y, si quiere, deja en la lista SOLO lo malo para
    "Continuar donde quedó".
 
+CONVENIOS Y DOCUMENTOS LEGALES DE IBARRA (pestaña 3)
+- Elija Convenios (o Contratos, Ordenanzas... o Todos) y escriba lo que recuerde: número, barrio, calle,
+  quién firmó. Encuentra aunque esté escrito distinto: «161 dpcyg 2025» = «Nº 161-DPCYG-2025»,
+  «033» = «33», sin tildes, palabras a medias o con una letra cambiada, en cualquier orden.
+- La primera vez baja SOLO la lista de títulos del sitio del Municipio (unos segundos); se renueva sola
+  cada 3 días o con «Actualizar lista del sitio». No baja todos los PDF.
+- Doble clic en un resultado: abre su ficha y baja SOLO ese PDF a
+  Documentos\{NOMBRE}\Documentos legales Ibarra\<tipo>.
+
 MODO NAVEGADOR (para sitios con menús de JavaScript, como SmartGob)
 - Marque "Modo navegador". El programa abre el sitio con un navegador interno (sin mostrarlo), despliega
   los menús, hace clic en menús, pestañas y enlaces, y guarda lo que aparece.
