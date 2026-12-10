@@ -67,3 +67,15 @@ def test_suena():
     assert suena("caranqui") == suena("karanki")
     assert suena("yahuarcocha") == suena("yaguarcocha")
     assert suena("valle") == suena("baye")
+
+
+def test_no_inventa_coincidencias():
+    filas = [{"titulo": "CONTRATO ENTRE GAD IBARRA & CONSORCIO ARCONS AGUA POTABLE"},
+             {"titulo": "CONTRATO CON SUPERMAQUINAS C.A. PARA AR CONSTRUCCION"},          # «ca» no es «consorcio arcons»
+             {"titulo": "CONVENIO DE PAGO Nº 31-PSM-2019"},
+             {"titulo": "CONVENIO DE TRANSFERENCIA ENTRE EL GAD Y LA PARROQUIA SAN ANTONIO PARA PAGO DE OBRAS"},
+             {"titulo": "CONTRA TO CIVIL DE SERVICIOS"}]
+    b = Buscador(filas, campos=("titulo",))
+    assert [r["titulo"][:20] for r in b.buscar("consorcio arcons")] == ["CONTRATO ENTRE GAD I"]   # ni a mitad de palabra
+    assert b.buscar("convenio de pago")[0]["titulo"].startswith("CONVENIO DE PAGO")    # palabras seguidas, primero
+    assert any(r["titulo"].startswith("CONTRA TO") for r in b.buscar("contrato civil"))  # palabra partida en el sitio

@@ -165,7 +165,7 @@ class Buscador:
             self.tokens.append(ps)
             self.principal.append(set(por_valor[0]) if por_valor else set())
             self.orden.append(todas)
-            self.pegado.append(normalizar(" ".join(vals)).replace(" ", ""))
+            self.pegado.append(normalizar(" ".join(vals)))     # para «sanantonio» = «san antonio»
             # iniciales de cada valor: «gobierno autonomo descentralizado» → «gad»
             self.iniciales.append(" ".join("".join(p[0] for p in ps_ if not p[0].isdigit()
                                                    and not (p[0] == "f" and p[1:].isdigit()))
@@ -244,18 +244,22 @@ class Buscador:
         # palabras buscadas que juntas forman una sigla de la lista: «gobierno autonomo descentralizado» → «gad»
         sigla_de: dict[str, str] = {}
         letras = [q for q in qs if not q.isdigit() and not q.startswith("f2")]
-        for k in range(2, min(7, len(letras)) + 1):
+        for k in range(3, min(7, len(letras)) + 1):
             for j in range(len(letras) - k + 1):
                 trozo = letras[j:j + k]
                 s = "".join(p[0] for p in trozo)
-                if s in self.df and len(s) >= 2:
+                if s in self.df:
                     for p in trozo:
                         sigla_de.setdefault(p, s)
         # peso de cada palabra buscada: rara = pesa más. Si no existe en la lista, peso medio (tal vez mal escrita)
         pesos = {}
         for q in qs:
-            mejores = [v for v, (s, _) in mapas[q].items() if s >= 0.85]
-            pesos[q] = max((self._idf(v) for v in mejores), default=self._max_idf * 0.6)
+            filas_q: set[int] = set()
+            for v, (s, _) in mapas[q].items():
+                if s >= 0.85:
+                    filas_q.update(self.donde.get(v, ()))
+            # rareza según CUÁNTAS filas la tienen (con sus plurales, como suena...), no la variante más rara
+            pesos[q] = (math.log(1 + self.n / (1 + len(filas_q))) if filas_q else self._max_idf * 0.6)
             if q.isdigit() and len(q) != 4:
                 pesos[q] *= 1.3       # el número del documento es lo más importante
         total_peso = sum(pesos.values())
@@ -268,13 +272,17 @@ class Buscador:
                 cand.update(self.donde.get(v, ()))
             if sigla_de.get(q):
                 cand.update(self.donde.get(sigla_de[q], ()))
-        largas = [q for q in qs if len(q) >= 4]
+        # palabra buscada que en el texto está partida («sanantonio» → «san antonio», «contrato» → «contra to»),
+        # siempre desde el comienzo de una palabra hasta el final de otra (no a mitad de palabra)
+        patron = {q: re.compile(r"(?<![a-z0-9])" + " ?".join(re.escape(c) for c in q) + r"(?![a-z0-9])")
+                  for q in qs if len(q) >= 4}
+        largas = list(patron)
         sig_busca = [q for q in siglas if len(q) >= 3 and self.df.get(q, 0) < self.n * 0.2]
         if largas or sig_busca:
             for i in range(len(self.filas)):
                 if i in cand:
                     continue
-                if any(q in self.pegado[i] for q in largas) or any(q in self.iniciales[i] for q in sig_busca):
+                if any(patron[q].search(self.pegado[i]) for q in largas) or any(q in self.iniciales[i] for q in sig_busca):
                     cand.add(i)
 
         res = []
@@ -290,14 +298,14 @@ class Buscador:
                     mejor, palabra, modo = 0.8, sigla_de[q], "sigla"
                 if mejor < 0.75 and q in sig_busca and q in self.iniciales[i]:
                     mejor, palabra, modo = 0.75, q, "siglas"
-                if mejor < 0.75 and len(q) >= 4 and q in self.pegado[i]:
+                if mejor < 0.75 and q in patron and patron[q].search(self.pegado[i]):
                     mejor, palabra, modo = 0.75, q, "junta"
                 if mejor:
                     if palabra in self.principal[i]:
                         mejor = min(1.0, mejor * 1.03)
                     suma += pesos[q] * mejor
                     hallado.add(q)
-                    como.append(q if modo == "igual" else
+                    como.append(_ver(q) if modo == "igual" else
                                 f"{q} (junta)" if modo == "junta" else
                                 f"{q} (sigla de {palabra})" if modo == "sigla" else
                                 f"{q} (siglas)" if modo == "siglas" else
@@ -305,26 +313,33 @@ class Buscador:
             if not hallado or not (hallado & importantes or len(qs) == 1):
                 continue
             puntaje = min(1.0, suma / total_peso)
-            if len(hallado) > 1 and _en_orden([q for q in qs if q in hallado], self.orden[i]):
-                puntaje = min(1.0, puntaje + 0.02)     # las palabras van en el mismo orden: un poquito más
+            if len(hallado) > 1:
+                # las palabras buscadas van seguidas en el texto («san antonio», «convenio de pago»): sube más
+                puntaje = puntaje * 0.9 + 0.1 * _seguidas(qs, self.orden[i])
             if puntaje >= minimo or len(qs) == 1:
                 f = dict(self.filas[i])
                 f["puntaje"] = puntaje
                 f["coincide"] = ", ".join(como)
-                f["faltan"] = ", ".join(q for q in qs if q not in hallado)
+                f["faltan"] = ", ".join(_ver(q) for q in qs if q not in hallado)
                 res.append(f)
         res.sort(key=lambda f: (-round(f["puntaje"], 3), -_anio(f), str(f.get("titulo", ""))))
         return res[:limite]
 
 
-def _en_orden(qs: list[str], orden: list[str]) -> bool:
-    pos = -1
-    for q in qs:
-        try:
-            pos = orden.index(q, pos + 1)
-        except ValueError:
-            return False
-    return True
+def _ver(q: str) -> str:
+    """Cómo se muestra una palabra buscada: la fecha «f20251216» como «16/12/2025»."""
+    if q.startswith("f") and len(q) == 9 and q[1:].isdigit():
+        return f"{q[7:9]}/{q[5:7]}/{q[1:5]}"
+    return q
+
+
+def _seguidas(qs: list[str], orden: list[str]) -> float:
+    """Qué parte de los pares de palabras buscadas aparecen una detrás de otra en el texto (0 a 1)."""
+    pares = list(zip(qs, qs[1:]))
+    if not pares:
+        return 0.0
+    junto = {(a, b) for a, b in zip(orden, orden[1:])}
+    return sum(1 for a, b in pares if (a, b) in junto or (b, a) in junto) / len(pares)
 
 
 def _anio(f: dict) -> int:
