@@ -632,7 +632,7 @@ class ExploradorNavegador(nucleo.Explorador):
         if msg:
             self.mensajes.append(msg)
         from . import VERSION
-        self.anotar(f"VERSIÓN {VERSION}; inicio {aj.inicio}; solo dentro de la carpeta={aj.solo_debajo}; "
+        self.anotar(f"VERSIÓN {VERSION}; inicio {aj.inicio}; solo dentro de la carpeta={aj.solo_debajo}; subdominios={aj.subdominios}; "
                     f"profundidad={aj.profundidad}; máximo={aj.max_paginas}")
         self.anotar(f"ENTRADA: {msg}; dirección actual: {self.js('location.href')}; título: {self.js('document.title')}")
         self.con_sesion = bool(aj.login_url)
@@ -872,8 +872,12 @@ class ExploradorNavegador(nucleo.Explorador):
             u = web.normalizar(u)
             if u and web.mismo_dominio(u, real) and not web.es_peligroso(u):
                 self.agregar_marco(u)
-                if self.se_sigue(u) and self.idx.agregar(u, prof, clave, "(marco)"):
+                if not self.se_sigue(u):
+                    self.anotar(f"MARCO {u}: NO se sigue (reglas de los ajustes)")
+                elif self.idx.agregar(u, prof, clave, "(marco)"):
                     self.anotar(f"MARCO {u}: se abre aparte")
+                else:
+                    self.anotar(f"MARCO {u}: ya estaba en la lista")
         if not camino and scriptcase.es_buscador(html):
             # buscador con tabla larga: se baja TODA la tabla directo (miles de filas), sin clics
             nota = self._listado(clave, real, titulo)

@@ -323,7 +323,8 @@ class Explorador:
     def agregar_marco(self, url: str) -> None:
         """Un iframe de otro servidor del MISMO dominio: su servidor pasa a ser parte del sitio."""
         h = self._host(url)
-        if h and h not in self.hosts_extra and not web.mismo_sitio(url, self.aj.inicio, self.aj.subdominios):
+        # (aunque «subdominios» esté marcado: el marco es parte de la página pedida y se recorre con SU carpeta)
+        if h and h not in self.hosts_extra and h != self._host(self.aj.inicio):
             partes = [x for x in urllib.parse.urlsplit(url).path.split("/") if x]
             self.hosts_extra[h] = "/" + partes[0] + "/" if len(partes) > 1 else "/"
 

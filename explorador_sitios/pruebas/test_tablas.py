@@ -99,3 +99,16 @@ def test_modo_navegador_abre_el_marco_y_baja_las_tablas(sitio):
     assert l["search_ad_convenio_lectura"]["guardadas"] == 1203
     assert l["search_ad_contrato_lectura"]["guardadas"] == 30
     assert len(list((r["carpeta"] / "listados").glob("*.xlsx"))) == 2
+
+
+def test_marco_se_sigue_aunque_este_marcado_subdominios():
+    """Caso real de David (3.9): «subdominios» + «solo dentro de la carpeta» descartaban el marco de sigm2."""
+    from app import nucleo
+    ex = nucleo.Explorador.__new__(nucleo.Explorador)
+    ex.aj = nucleo.Ajustes("https://www.ibarra.gob.ec/site/servicios-en-linea/consulta-de-documentos/",
+                           solo_debajo=True, subdominios=True)
+    ex.hosts_extra, ex.variantes = {}, {}
+    ex.prefijo = "/site/servicios-en-linea/consulta-de-documentos/"
+    ex.agregar_marco("https://sigm2.ibarra.gob.ec/sigm8/consultadocumentos/")
+    assert ex.se_sigue("https://sigm2.ibarra.gob.ec/sigm8/consultadocumentos/")
+    assert ex.se_sigue("https://sigm2.ibarra.gob.ec/sigm8/search_ad_convenio_lectura")
