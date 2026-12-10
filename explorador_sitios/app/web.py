@@ -210,6 +210,11 @@ def leer_html(html: str, url: str) -> Pagina:
     except Exception:  # noqa: BLE001  (HTML muy roto: se queda con lo que alcanzó a leer)
         pass
     p = lec.p
+    for m in re.finditer(r"<i?frame\b[^>]*?\bsrc\s*=\s*[\"']?([^\"'\s>]+)", html, re.I):   # aunque el lector se haya caído
+        u = normalizar(m.group(1), lec.base)
+        if u and u not in p.marcos:
+            p.marcos.append(u)
+            p.enlaces.append((u, ""))
     p.titulo = re.sub(r"\s+", " ", p.titulo).strip()
     texto = "".join(lec._partes)
     lineas = [re.sub(r"[ \t\xa0]+", " ", x).strip() for x in texto.splitlines()]

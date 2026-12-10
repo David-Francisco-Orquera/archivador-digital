@@ -631,6 +631,9 @@ class ExploradorNavegador(nucleo.Explorador):
             return {"error": "No se pudo iniciar sesión: " + msg, "carpeta": self.carpeta}
         if msg:
             self.mensajes.append(msg)
+        from . import VERSION
+        self.anotar(f"VERSIÓN {VERSION}; inicio {aj.inicio}; solo dentro de la carpeta={aj.solo_debajo}; "
+                    f"profundidad={aj.profundidad}; máximo={aj.max_paginas}")
         self.anotar(f"ENTRADA: {msg}; dirección actual: {self.js('location.href')}; título: {self.js('document.title')}")
         self.con_sesion = bool(aj.login_url)
         self.elegir_inicio()
@@ -860,7 +863,12 @@ class ExploradorNavegador(nucleo.Explorador):
         # lo que viene METIDO en la pantalla (iframe de otro servidor del mismo dominio, p. ej. los cuadritos de
         # Ordenanzas/Convenios de ibarra.gob.ec que vienen de sigm2): el navegador no hace clic adentro, así que
         # esa dirección se abre aparte, al mismo nivel, como parte del sitio
-        for u in web.leer_html(html, real).marcos:
+        marcos = list(web.leer_html(html, real).marcos)
+        marcos += [str(x) for x in (self.js_json("JSON.stringify(Array.from(document.querySelectorAll("
+                                                 "'iframe[src],frame[src]')).map(function(f){return f.src;}))") or [])]
+        if not camino:
+            self.anotar(f"MARCOS en {real}: {len(set(marcos))}")
+        for u in dict.fromkeys(marcos):
             u = web.normalizar(u)
             if u and web.mismo_dominio(u, real) and not web.es_peligroso(u):
                 self.agregar_marco(u)
