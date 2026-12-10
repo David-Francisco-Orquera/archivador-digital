@@ -327,9 +327,13 @@ class Explorador:
             partes = [x for x in urllib.parse.urlsplit(url).path.split("/") if x]
             self.hosts_extra[h] = "/" + partes[0] + "/" if len(partes) > 1 else "/"
 
+    def del_sitio(self, url: str) -> bool:
+        """Del sitio pedido, o de un servidor del mismo dominio que viene metido en él (marco)."""
+        return web.mismo_sitio(url, self.aj.inicio, self.aj.subdominios) or self._host(url) in self.hosts_extra
+
     def se_sigue(self, url: str, texto: str = "") -> bool:
         extra = self._host(url) in self.hosts_extra
-        if not extra and not web.mismo_sitio(url, self.aj.inicio, self.aj.subdominios):
+        if not self.del_sitio(url):
             return False
         if web.es_peligroso(url, texto):
             return False
@@ -468,7 +472,7 @@ class Explorador:
                             nota=f"Más de {self.aj.max_mb:g} MB: no se bajó (descárguelo a mano si lo necesita)")
             return
         final = web.normalizar(r.url) or url
-        if final != url and not web.mismo_sitio(final, self.aj.inicio, self.aj.subdominios):
+        if final != url and not self.del_sitio(final):
             self.idx.marcar(url, "omitido", nota=f"Lleva a otro sitio: {final}")
             return
         tipo = r.tipo.split(";")[0].strip().lower()

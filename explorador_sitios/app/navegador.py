@@ -450,7 +450,7 @@ class ExploradorNavegador(nucleo.Explorador):
         """True = no se navega ahí (otro sitio o enlace peligroso), pero sí durante el inicio de sesión."""
         if not self.logueado:
             return False
-        if not web.mismo_sitio(url, self.aj.inicio, self.aj.subdominios):
+        if not self.del_sitio(url):
             return True
         return web.es_peligroso(url)
 
@@ -965,8 +965,7 @@ class ExploradorNavegador(nucleo.Explorador):
             self.quietud(6)
             despues = web.normalizar(str(self.js("location.href") or ""))
             self.anotar(f"CLIC {it['k']}: dirección {'cambió a ' + despues if despues != antes else 'igual'}")
-            if despues and not web.mismo_sitio(despues, self.aj.inicio, self.aj.subdominios) and \
-                    self._host(despues) not in self.hosts_extra:
+            if despues and not self.del_sitio(despues):
                 self.anotar(f"SALIÓ DEL SITIO con ese clic ({despues}): se vuelve")
                 if not self.abrir_camino(base, camino):
                     return

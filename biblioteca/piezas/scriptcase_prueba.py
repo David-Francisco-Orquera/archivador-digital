@@ -49,9 +49,9 @@ CONTRATOS = [{"id": 5000 + i, "titulo": f"CONTRATO FICTICIO {i + 1:03d}-2024 PAR
 TABLAS = {"convenio": DOCS, "contrato": CONTRATOS}
 
 PORTADA = """<html><head><title>Consulta de documentos - Municipio ficticio</title></head><body>
-<h1>Consulta de documentos</h1><iframe src="/sigm8/consultadocumentos/" width="100%"></iframe></body></html>"""
-MENU = """<html><body><table><tr><td>CONVENIOS<a href="/sigm8/search_ad_convenio_lectura">- Buscar</a></td>
-<td>CONTRATOS<a href="/sigm8/search_ad_contrato_lectura">- Buscar</a></td></tr></table></body></html>"""
+<h1>Consulta de documentos</h1><iframe src="{marco}/sigm8/consultadocumentos/" width="100%"></iframe></body></html>"""
+MENU = """<html><body><table><tr><td>CONVENIOS<a href="{marco}/sigm8/search_ad_convenio_lectura">- Buscar</a></td>
+<td>CONTRATOS<a href="{marco}/sigm8/search_ad_contrato_lectura">- Buscar</a></td></tr></table></body></html>"""
 PDF = b"%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n"
 
 
@@ -152,13 +152,17 @@ class _Manejador(BaseHTTPRequestHandler):
             Estado.pedidos_sin_referer += 1
         return ok
 
+    def _marco(self):
+        # como en el sitio real: el buscador viene de OTRO servidor (www.… muestra sigm2.…); aquí 127.0.0.1 → localhost
+        return f"http://localhost:{self.server.server_address[1]}"
+
     def do_GET(self):
         u = urllib.parse.urlsplit(self.path)
         q = dict(urllib.parse.parse_qsl(u.query))
         if u.path == "/site/consulta/":
-            return self._enviar(PORTADA)
+            return self._enviar(PORTADA.replace("{marco}", self._marco()))
         if u.path == "/sigm8/consultadocumentos/":
-            return self._enviar(MENU)
+            return self._enviar(MENU.replace("{marco}", self._marco()))
         if re.fullmatch(r"/sigm8/search_ad_\w+_lectura", u.path):
             self.send_response(301)
             self.send_header("Location", u.path + "/")

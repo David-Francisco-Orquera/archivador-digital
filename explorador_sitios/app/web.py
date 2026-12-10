@@ -90,7 +90,8 @@ def mismo_dominio(url: str, otra: str) -> bool:
     a = urllib.parse.urlsplit(url).hostname or ""
     b = urllib.parse.urlsplit(otra).hostname or ""
     if re.fullmatch(r"[\d.]+|localhost", a) or re.fullmatch(r"[\d.]+|localhost", b):
-        return a == b
+        locales = {"127.0.0.1", "localhost"}       # el mismo equipo con dos nombres (sirve para las pruebas)
+        return a == b or (a in locales and b in locales)
     return bool(a and b) and dominio_base(a) == dominio_base(b)
 
 
