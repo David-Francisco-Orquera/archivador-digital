@@ -1,0 +1,111 @@
+# PLANTILLA de workflow para un programa nuevo. Copiar a .github/workflows/armar-<programa>.yml y
+# cambiar: CARPETA, EXE, ETIQUETA (y quitar el paso de Tesseract si el programa no lee escaneados).
+# Arma en Windows, prueba (pytest + diagnóstico del .exe sin Python), comprime y publica:
+#   - en las Releases de este repo (privado), etiqueta ETIQUETA
+#   - en el repo PRIVADO de descargas (si existe el secreto DESCARGAS_TOKEN), para el actualizador
+# Secretos (Settings > Secrets and variables > Actions de ESTE repo):
+#   DESCARGAS_TOKEN    llave con permiso de ESCRIBIR en el repo de descargas (solo para publicar)
+#   DESCARGAS_LECTURA  llave de SOLO LECTURA del repo de descargas (va dentro del programa)
+name: Armar Buscador de sitios
+
+on:
+  push:
+    branches: [main, claude/project-thread-qrbtgi]
+    paths:
+      - "buscador_sitios/**"       
+      - "biblioteca/piezas/**"
+      - "biblioteca/actualizador/**"
+      - ".github/workflows/armar-buscador-sitios.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: armar-buscador-sitios
+  cancel-in-progress: true
+
+env:
+  CARPETA: buscador_sitios
+  EXE: BuscadorSitios
+  ETIQUETA: buscador-sitios
+  DESCARGAS_REPO: David-Francisco-Orquera/descargas
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: utf-8
+  QT_QPA_PLATFORM: offscreen
+  TESSERACT_URL: https://github.com/UB-Mannheim/tesseract/releases/download/v5.4.0.20240606/tesseract-ocr-w64-setup-5.4.0.20240606.exe
+
+jobs:
+  armar:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requisitos_armado.txt
+
+      - name: Instalar librerias de Python
+        run: python -m pip install -r requisitos_armado.txt
+
+      # Quitar este paso si el programa NO lee escaneados (y poner con_tesseract=False en empaquetar.py)
+      - name: Instalar Tesseract en tesseract_portable
+        shell: pwsh
+        run: |
+          Invoke-WebRequest $env:TESSERACT_URL -OutFile tesseract-setup.exe
+          $dest = "$env:GITHUB_WORKSPACE\tesseract_portable"
+          Start-Process -FilePath .\tesseract-setup.exe -ArgumentList "/S", "/D=$dest" -Wait
+          for ($i = 0; $i -lt 36 -and -not (Test-Path "$dest\tesseract.exe"); $i++) { Start-Sleep 5 }
+          if (-not (Test-Path "$dest\tesseract.exe")) { 7z x tesseract-setup.exe "-o$dest" -y -x!`$PLUGINSDIR | Out-Null }
+          git checkout -- tesseract_portable/tessdata
+          & .\tesseract_portable\tesseract.exe --version
+
+      - name: Pruebas
+        shell: pwsh
+        run: |
+          python -X faulthandler -m pytest biblioteca/pruebas "$env:CARPETA/pruebas" -q -p no:cacheprovider
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Armar paquete
+        env:
+          DESCARGAS_LECTURA: ${{ secrets.DESCARGAS_LECTURA }}
+        run: python ${{ env.CARPETA }}/empaquetar.py
+
+      - name: Probar el paquete (diagnostico sin Python)
+        shell: pwsh
+        run: |
+          $app = "$env:CARPETA\dist_usb\$env:EXE"
+          $p = Start-Process "$app\$env:EXE.exe" -ArgumentList "--diagnostico", "--silencioso" -Wait -PassThru
+          Get-Content "$app\logs\diagnostico.txt"
+          if ($p.ExitCode -ne 0) { exit 1 }
+          if (Get-Process -Name $env:EXE -ErrorAction SilentlyContinue) { Write-Error "El .exe quedo abierto en segundo plano"; exit 1 }
+          Remove-Item "$app\logs\*" -Force
+
+      - name: Comprimir
+        shell: pwsh
+        run: |
+          Set-Location "$env:CARPETA\dist_usb"
+          7z a -tzip -mx=5 "..\..\$env:EXE.zip" $env:EXE | Out-Null
+          Set-Location ..\..
+          Copy-Item "$env:CARPETA\dist_usb\$env:EXE\version.txt" version.txt
+          "{0:N0} MB" -f ((Get-Item "$env:EXE.zip").Length / 1MB)
+
+      - name: Publicar
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DESCARGAS_TOKEN: ${{ secrets.DESCARGAS_TOKEN }}
+        run: |
+          $fecha = (Get-Date).ToUniversalTime().AddHours(-5).ToString("yyyy-MM-dd HH:mm")
+          $v = Get-Content version.txt
+          $notas = "Version $v, armada el $fecha (hora de Ecuador). Descargue $env:EXE.zip y descomprimalo, o use actualizar.bat si ya lo tiene."
+          gh release delete $env:ETIQUETA --yes --cleanup-tag 2>$null
+          gh release create $env:ETIQUETA "$env:EXE.zip" version.txt --title "$env:EXE $v - $fecha" --notes $notas --latest=false
+          if ($env:DESCARGAS_TOKEN) {
+            $env:GH_TOKEN = $env:DESCARGAS_TOKEN
+            gh release delete $env:ETIQUETA --repo $env:DESCARGAS_REPO --yes --cleanup-tag 2>$null
+            gh release create $env:ETIQUETA "$env:EXE.zip" --repo $env:DESCARGAS_REPO --title "$v" --notes $notas --latest=false   # el titulo = version (lo lee el programa)
+          } else { Write-Output "Sin DESCARGAS_TOKEN: solo se publico en este repo." }

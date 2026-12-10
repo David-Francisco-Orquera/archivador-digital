@@ -113,3 +113,7 @@ __pycache__/
 /envio_whatsapp/build*/
 /envio_whatsapp/dist*/
 /envio_whatsapp/logs/
+!/buscador_sitios/
+/buscador_sitios/build*/
+/buscador_sitios/dist*/
+/buscador_sitios/logs/
