@@ -34,6 +34,16 @@ USO
    menú). Deja REVISION_LO_GUARDADO.xlsx y, si quiere, deja en la lista SOLO lo malo para
    "Continuar donde quedó".
 
+BUSCADORES CON TABLAS LARGAS (ej. convenios, contratos y ordenanzas del Municipio de Ibarra)
+- Basta pegar el link de la página (aunque el buscador venga metido en un cuadro de otro servidor del
+  mismo dominio, como www.ibarra.gob.ec → sigm2.ibarra.gob.ec).
+- El programa pulsa Buscar con todo vacío, recorre TODAS las páginas de la tabla y guarda cada fila:
+  listados\\<buscador>.xlsx y la hoja "Buscadores con tabla" del mapa.
+- Si marca "abrir también la ficha de cada fila", guarda la ficha (monto, plazo, fechas...) y, con
+  "Bajar documentos", el PDF. Es lento (un pedido por fila) y cuenta para el máximo de páginas: siga
+  otro día con "Continuar donde quedó" (no repite lo ya bajado).
+- Consejo para Ibarra: marque "Solo páginas dentro de la carpeta" para no recorrer todo el portal.
+
 MODO NAVEGADOR (para sitios con menús de JavaScript, como SmartGob)
 - Marque "Modo navegador". El programa abre el sitio con un navegador interno (sin mostrarlo), despliega
   los menús, hace clic en menús, pestañas y enlaces, y guarda lo que aparece.

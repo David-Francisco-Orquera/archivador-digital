@@ -124,6 +124,9 @@ class Ventana(vq.VentanaBase):
         self.ver_nav.setChecked(True)
         self.docs = QCheckBox("Bajar documentos (PDF, Word, Excel, PowerPoint, ZIP...)")
         self.docs.setChecked(True)
+        self.fichas = QCheckBox("Buscadores con tablas largas (ej. convenios del Municipio): abrir también la ficha de "
+                                "cada fila y bajar su PDF si «Bajar documentos» está marcado. Lento: un pedido por fila. "
+                                "Sin marcar, igual se guardan TODAS las filas de la tabla")
         self.subdom = QCheckBox("Incluir subdominios (ej. tramites.sitio.gob.ec si empezó en sitio.gob.ec)")
         self.debajo = QCheckBox("Solo páginas dentro de la carpeta de la dirección (ej. solo /tramites/...)")
         self.robots = QCheckBox("Respetar lo que el sitio pide a los programas (robots.txt) — recomendado")
@@ -134,7 +137,7 @@ class Ventana(vq.VentanaBase):
         fl.addRow("Esperar entre una página y otra:", self.espera)
         fl.addRow("No bajar documentos de más de:", self.max_mb)
         fl.addRow("Profundidad (clics desde la dirección):", self.prof)
-        for c in (self.modo_nav, self.ver_nav, self.docs, self.subdom, self.debajo, self.robots, self.cert):
+        for c in (self.modo_nav, self.ver_nav, self.docs, self.fichas, self.subdom, self.debajo, self.robots, self.cert):
             fl.addRow(c)
         v.addWidget(gl)
 
@@ -158,6 +161,7 @@ class Ventana(vq.VentanaBase):
         return nucleo.Ajustes(
             inicio=self.direccion.text().strip(), max_paginas=self.max_pag.value(), espera=self.espera.value(),
             max_mb=self.max_mb.value(), profundidad=self.prof.value(), documentos=self.docs.isChecked(),
+            fichas=self.fichas.isChecked(),
             subdominios=self.subdom.isChecked(), solo_debajo=self.debajo.isChecked(),
             certificado_estricto=not self.cert.isChecked(), navegador=self.modo_nav.isChecked(), ver_navegador=self.ver_nav.isChecked(), navegador_externo=self.cual_nav.currentData() or "", respetar_robots=self.robots.isChecked(),
             login_url=self.login.text().strip() if sesion else "", panel=self.panel.text().strip() if sesion else "",
@@ -172,6 +176,7 @@ class Ventana(vq.VentanaBase):
         self.max_mb.setValue(int(d.get("max_mb", 50)))
         self.prof.setValue(int(d.get("profundidad", 0)))
         self.docs.setChecked(bool(d.get("documentos", True)))
+        self.fichas.setChecked(bool(d.get("fichas", False)))
         self.subdom.setChecked(bool(d.get("subdominios", False)))
         self.debajo.setChecked(bool(d.get("solo_debajo", False)))
         self.robots.setChecked(bool(d.get("respetar_robots", True)))
@@ -561,6 +566,7 @@ def diagnostico(silencioso: bool) -> int:
         dg.prueba("Nunca abre Eliminar ni Cerrar sesión", lambda: _probar_sesion(url))
         dg.prueba("Navegador interno (menús con JavaScript)", lambda: _probar_navegador(url))
         dg.prueba("Entrada con dos paneles (SmartGob)", lambda: _probar_dos_paneles(url))
+        dg.prueba("Buscador con tabla larga dentro de un marco (como el de convenios de Ibarra)", _probar_tablas)
         dg.prueba("Clave cifrada con Windows", _probar_clave)
         dg.prueba("Carpeta de trabajo", lambda: str(rutas.carpeta_trabajo()))
         dg.prueba("Fecha de caducidad", lambda: ULTIMO_DIA)
@@ -612,6 +618,21 @@ def _probar_dos_paneles(url: str) -> bool:
     if not ok:
         raise RuntimeError(msg)
     return True
+
+
+def _probar_tablas():
+    from piezas import scriptcase_prueba
+    srv, base = scriptcase_prueba.arrancar()
+    try:
+        r = nucleo.explorar(None, nucleo.Ajustes(base + "/site/consulta/", espera=0, fichas=True,
+                                                 max_paginas=60), False)
+        if r.get("error"):
+            raise RuntimeError(r["error"])
+        listados = list((r["carpeta"] / "listados").glob("*.xlsx"))
+        return len(listados) >= 1 and bool(scriptcase_prueba.Estado.bajados) and f"{len(scriptcase_prueba.Estado.bajados)} fichas con PDF"
+    finally:
+        srv.shutdown()
+        srv.server_close()
 
 
 def _probar_clave() -> bool | str:

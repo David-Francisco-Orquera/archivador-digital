@@ -31,7 +31,7 @@ if os.name != "nt":   # (pruebas en Linux como administrador)
 from PySide6.QtCore import QEventLoop, QTimer, QUrl
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineScript, QWebEngineSettings
 
-from piezas import rutas
+from piezas import rutas, scriptcase
 
 from . import nucleo, web
 
@@ -450,7 +450,7 @@ class ExploradorNavegador(nucleo.Explorador):
         """True = no se navega ahí (otro sitio o enlace peligroso), pero sí durante el inicio de sesión."""
         if not self.logueado:
             return False
-        if not web.mismo_sitio(url, self.aj.inicio, self.aj.subdominios):
+        if not self.del_sitio(url):
             return True
         return web.es_peligroso(url)
 
@@ -631,6 +631,9 @@ class ExploradorNavegador(nucleo.Explorador):
             return {"error": "No se pudo iniciar sesión: " + msg, "carpeta": self.carpeta}
         if msg:
             self.mensajes.append(msg)
+        from . import VERSION
+        self.anotar(f"VERSIÓN {VERSION}; inicio {aj.inicio}; solo dentro de la carpeta={aj.solo_debajo}; subdominios={aj.subdominios}; "
+                    f"profundidad={aj.profundidad}; máximo={aj.max_paginas}")
         self.anotar(f"ENTRADA: {msg}; dirección actual: {self.js('location.href')}; título: {self.js('document.title')}")
         self.con_sesion = bool(aj.login_url)
         self.elegir_inicio()
@@ -857,14 +860,42 @@ class ExploradorNavegador(nucleo.Explorador):
         self.estados += 1
         self.guardar_campos(clave, titulo)
         limite = self.aj.profundidad
+        # lo que viene METIDO en la pantalla (iframe de otro servidor del mismo dominio, p. ej. los cuadritos de
+        # Ordenanzas/Convenios de ibarra.gob.ec que vienen de sigm2): el navegador no hace clic adentro, así que
+        # esa dirección se abre aparte, al mismo nivel, como parte del sitio
+        marcos = list(web.leer_html(html, real).marcos)
+        marcos += [str(x) for x in (self.js_json("JSON.stringify(Array.from(document.querySelectorAll("
+                                                 "'iframe[src],frame[src]')).map(function(f){return f.src;}))") or [])]
+        if not camino:
+            self.anotar(f"MARCOS en {real}: {len(set(marcos))}")
+        for u in dict.fromkeys(marcos):
+            u = web.normalizar(u)
+            if u and web.mismo_dominio(u, real) and not web.es_peligroso(u):
+                self.agregar_marco(u)
+                if not self.se_sigue(u):
+                    self.anotar(f"MARCO {u}: NO se sigue (reglas de los ajustes)")
+                elif self.idx.agregar(u, prof, clave, "(marco)"):
+                    self.anotar(f"MARCO {u}: se abre aparte")
+                else:
+                    self.anotar(f"MARCO {u}: ya estaba en la lista")
+        if not camino and scriptcase.es_buscador(html):
+            # buscador con tabla larga: se baja TODA la tabla directo (miles de filas), sin clics
+            nota = self._listado(clave, real, titulo)
+            self.idx.marcar(clave, "bien", titulo=titulo[:300], archivo=f"paginas/{nombre}", nota=nota,
+                            bytes_=len(html), clase="pagina")
+            self.anotar(f"TABLA {real}: {nota}")
+            self.idx.confirmar()
+            return "tabla"
+        dentro_marco = self._host(real) in self.hosts_extra
         enlaces = [(e["h"], e["t"]) for e in d.get("enlaces", []) if not e.get("p")]
         enlaces += [(u, "") for u in d.get("abiertos", []) + self.pendientes_extra]
         self.pendientes_extra.clear()
         for u, txt in enlaces:
             u = web.normalizar(u)
-            if not u or (limite and prof + 1 > limite) or not self.se_sigue(u, txt):
+            nivel = prof if dentro_marco and u and self._host(u) == self._host(real) else prof + 1
+            if not u or (limite and nivel > limite) or not self.se_sigue(u, txt):
                 continue
-            self.idx.agregar(u, prof + 1, clave, txt[:200], "documento" if web.extension(u) in web.DOCUMENTOS else "pagina")
+            self.idx.agregar(u, nivel, clave, txt[:200], "documento" if web.extension(u) in web.DOCUMENTOS else "pagina")
         self.idx.confirmar()
         return "nuevo"
 
@@ -895,8 +926,11 @@ class ExploradorNavegador(nucleo.Explorador):
     def explorar_estado(self, base: str, camino: list[str], prof: int, texto_enlace: str, clics: list | None = None) -> None:
         """Guarda la pantalla actual y hace clic en sus menús/pestañas (hasta MAX_CAMINO seguidos)."""
         clics = clics if clics is not None else [0]
-        if self.capturar(base, camino, prof, base, texto_enlace) == "dup":
+        hecho = self.capturar(base, camino, prof, base, texto_enlace)
+        if hecho == "dup":
             self.anotar(f"REPETIDA (mismo contenido) {base} camino={camino}: no se vuelve a recorrer")
+            return
+        if hecho == "tabla":         # la tabla ya se bajó completa: no se hace clic en sus filas
             return
         self.registrar_descargas(base)
         if len(camino) >= MAX_CAMINO or self.parar():
@@ -943,7 +977,7 @@ class ExploradorNavegador(nucleo.Explorador):
             self.quietud(6)
             despues = web.normalizar(str(self.js("location.href") or ""))
             self.anotar(f"CLIC {it['k']}: dirección {'cambió a ' + despues if despues != antes else 'igual'}")
-            if despues and not web.mismo_sitio(despues, self.aj.inicio, self.aj.subdominios):
+            if despues and not self.del_sitio(despues):
                 self.anotar(f"SALIÓ DEL SITIO con ese clic ({despues}): se vuelve")
                 if not self.abrir_camino(base, camino):
                     return

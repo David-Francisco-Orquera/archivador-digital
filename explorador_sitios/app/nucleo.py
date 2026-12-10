@@ -20,7 +20,7 @@ import urllib.robotparser
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from piezas import excel, rutas
+from piezas import excel, rutas, scriptcase
 
 from . import web
 
@@ -47,6 +47,7 @@ class Ajustes:
     navegador_externo: str = ""     # "" = navegador interno; "brave", "chrome" o "edge" = el del equipo (visible)
     ver_navegador: bool = False     # mostrar la ventana del navegador mientras explora (solo para mirar)
     navegador: bool = False         # modo navegador (menús con JavaScript)
+    fichas: bool = False            # buscadores con tabla larga: abrir también la ficha de cada fila (lento)
     panel: str = ""                 # si la página de entrada tiene varios paneles: su nombre (ej. SMART-GOB)
     clave: str = field(default="", repr=False)   # nunca se guarda en ajustes.json
 
@@ -104,6 +105,11 @@ class Indice:
             self.db.execute("CREATE TABLE IF NOT EXISTS textos (url TEXT, titulo TEXT, texto TEXT)")
             self.fts = False
         self.db.execute("CREATE TABLE IF NOT EXISTS campos (url TEXT PRIMARY KEY, titulo TEXT, datos TEXT)")
+        # buscadores con tabla larga (ScriptCase): cada fila de la tabla y, si se pidió, su ficha
+        self.db.execute("CREATE TABLE IF NOT EXISTS listados (app TEXT PRIMARY KEY, nombre TEXT, total INTEGER, "
+                        "guardadas INTEGER, fecha TEXT)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS registros (app TEXT, clave TEXT, orden INTEGER, titulo TEXT, "
+                        "campos TEXT, ficha TEXT, archivo TEXT, nota TEXT, PRIMARY KEY (app, clave))")
         self.db.commit()
 
     def cerrar(self):
@@ -153,10 +159,44 @@ class Indice:
         except (sqlite3.Error, ValueError):
             return []
 
+    def guardar_registro(self, app, clave, orden, titulo, campos: dict):
+        self.db.execute("INSERT INTO registros (app, clave, orden, titulo, campos) VALUES (?,?,?,?,?) "
+                        "ON CONFLICT(app, clave) DO UPDATE SET orden=excluded.orden, titulo=excluded.titulo, "
+                        "campos=excluded.campos", (app, clave, orden, titulo, json.dumps(campos, ensure_ascii=False)))
+
+    def tiene_ficha(self, app, clave) -> bool:
+        r = self.db.execute("SELECT ficha FROM registros WHERE app=? AND clave=?", (app, clave)).fetchone()
+        return bool(r and r[0])
+
+    def guardar_ficha(self, app, clave, campos: list, archivo="", nota=""):
+        self.db.execute("UPDATE registros SET ficha=?, archivo=?, nota=? WHERE app=? AND clave=?",
+                        (json.dumps(campos, ensure_ascii=False), archivo, nota, app, clave))
+
+    def guardar_listado(self, app, nombre, total, guardadas):
+        self.db.execute("INSERT OR REPLACE INTO listados VALUES (?,?,?,?,?)",
+                        (app, nombre, total, guardadas, dt.datetime.now().strftime("%Y-%m-%d %H:%M")))
+
+    def listados(self) -> list[dict]:
+        c = ("app", "nombre", "total", "guardadas", "fecha")
+        return [dict(zip(c, r)) for r in self.db.execute("SELECT * FROM listados ORDER BY nombre")]
+
+    def registros(self, app) -> list[dict]:
+        c = ("titulo", "campos", "ficha", "archivo", "nota")
+        r = []
+        for fila in self.db.execute("SELECT titulo, campos, ficha, archivo, nota FROM registros WHERE app=? "
+                                    "ORDER BY orden", (app,)):
+            d = dict(zip(c, fila))
+            d["campos"] = json.loads(d["campos"] or "{}")
+            d["ficha"] = json.loads(d["ficha"]) if d["ficha"] else []
+            r.append(d)
+        return r
+
     def reiniciar(self):
         self.db.execute("DELETE FROM paginas")
         self.db.execute("DELETE FROM textos")
         self.db.execute("DELETE FROM campos")
+        self.db.execute("DELETE FROM registros")
+        self.db.execute("DELETE FROM listados")
         self.db.commit()
 
     def cuentas(self) -> dict:
@@ -263,6 +303,10 @@ class Explorador:
         base = urllib.parse.urlsplit(aj.inicio).path
         self.variantes: dict[str, set] = {}   # misma página con muchas ?consultas (calendarios infinitos)
         self.prefijo = base if base.endswith("/") else base.rsplit("/", 1)[0] + "/"
+        # otros servidores del mismo dominio cuyo contenido viene METIDO en una página (iframe), p. ej.
+        # www.ibarra.gob.ec muestra el buscador de sigm2.ibarra.gob.ec: se siguen como parte del sitio
+        self.hosts_extra: dict[str, str] = {}   # servidor → carpeta (para «solo dentro de la carpeta»)
+        self.hechas = 0
 
     def parar(self) -> bool:
         """t.parar = se cierra el programa; t.detener = botón Detener (igual guarda el mapa)."""
@@ -273,8 +317,24 @@ class Explorador:
             self.t.avisar(i, n, texto)
 
     # ---------------------------------------------- reglas
+    def _host(self, url: str) -> str:
+        return (urllib.parse.urlsplit(url).hostname or "").lower()
+
+    def agregar_marco(self, url: str) -> None:
+        """Un iframe de otro servidor del MISMO dominio: su servidor pasa a ser parte del sitio."""
+        h = self._host(url)
+        # (aunque «subdominios» esté marcado: el marco es parte de la página pedida y se recorre con SU carpeta)
+        if h and h not in self.hosts_extra and h != self._host(self.aj.inicio):
+            partes = [x for x in urllib.parse.urlsplit(url).path.split("/") if x]
+            self.hosts_extra[h] = "/" + partes[0] + "/" if len(partes) > 1 else "/"
+
+    def del_sitio(self, url: str) -> bool:
+        """Del sitio pedido, o de un servidor del mismo dominio que viene metido en él (marco)."""
+        return web.mismo_sitio(url, self.aj.inicio, self.aj.subdominios) or self._host(url) in self.hosts_extra
+
     def se_sigue(self, url: str, texto: str = "") -> bool:
-        if not web.mismo_sitio(url, self.aj.inicio, self.aj.subdominios):
+        extra = self._host(url) in self.hosts_extra
+        if not self.del_sitio(url):
             return False
         if web.es_peligroso(url, texto):
             return False
@@ -292,7 +352,8 @@ class Explorador:
                 return False
             vistas.add(url)
         if self.aj.solo_debajo and web.extension(url) not in web.DOCUMENTOS:
-            if not urllib.parse.urlsplit(url).path.startswith(self.prefijo):
+            prefijo = self.hosts_extra[self._host(url)] if extra else self.prefijo
+            if not urllib.parse.urlsplit(url).path.startswith(prefijo):
                 return False
         return True
 
@@ -344,6 +405,11 @@ class Explorador:
         else:   # lo que falló porque el sitio sacó la sesión se vuelve a intentar
             self.idx.db.execute("UPDATE paginas SET estado='pendiente' WHERE estado='error' "
                                 "AND nota LIKE 'El sitio pidió iniciar sesión%'")
+            for (u,) in self.idx.db.execute("SELECT url FROM paginas WHERE texto_enlace='(marco)'").fetchall():
+                self.agregar_marco(u)
+            if self.aj.fichas:   # buscadores con filas sin ficha todavía: se vuelven a pasar
+                self.idx.db.execute("UPDATE paginas SET estado='pendiente' WHERE url IN "
+                                    "(SELECT DISTINCT app FROM registros WHERE ficha IS NULL)")
         self.idx.agregar(self.aj.inicio, 0, "", "Inicio")
         self.idx.confirmar()
         self.avisar(0, self.aj.max_paginas, "Conectando...")
@@ -360,13 +426,14 @@ class Explorador:
         self._cargar_robots()
         hechas = 0
         try:
-            while hechas < self.aj.max_paginas and not self.parar():
+            while self.hechas < self.aj.max_paginas and not self.parar():
                 sig = self.idx.siguiente()
                 if not sig:
                     break
                 url, prof, clase, texto_enlace = sig
                 hechas += 1
-                self.avisar(hechas, self.aj.max_paginas, url)
+                self.hechas += 1
+                self.avisar(self.hechas, self.aj.max_paginas, url)
                 try:
                     self.procesar(url, prof, clase, texto_enlace)
                 except Exception as e:  # noqa: BLE001  (una página rara nunca detiene todo el recorrido)
@@ -380,7 +447,7 @@ class Explorador:
         if self.fallos_seguidos >= 3:
             self.mensajes.append("El sitio siguió cerrando la sesión y no se pudo volver a entrar: esas páginas "
                                  "quedaron anotadas. Use «Continuar donde quedó» para reintentarlas.")
-        resumen = {"carpeta": self.carpeta, "hechas": hechas, "detenido": self.parar(), **self.idx.cuentas(),
+        resumen = {"carpeta": self.carpeta, "hechas": self.hechas, "detenido": self.parar(), **self.idx.cuentas(),
                    "mensajes": self.mensajes}
         try:
             resumen.update(exportar(self.carpeta, self.idx))
@@ -406,7 +473,7 @@ class Explorador:
                             nota=f"Más de {self.aj.max_mb:g} MB: no se bajó (descárguelo a mano si lo necesita)")
             return
         final = web.normalizar(r.url) or url
-        if final != url and not web.mismo_sitio(final, self.aj.inicio, self.aj.subdominios):
+        if final != url and not self.del_sitio(final):
             self.idx.marcar(url, "omitido", nota=f"Lleva a otro sitio: {final}")
             return
         tipo = r.tipo.split(";")[0].strip().lower()
@@ -444,15 +511,98 @@ class Explorador:
             nota = "Página armada con JavaScript: casi no tiene texto para este programa"
         nuevos = 0
         limite = self.aj.profundidad
+        for u in pag.marcos:   # lo que viene metido en la página es parte de ella: mismo nivel
+            if web.mismo_dominio(u, final) and not web.es_peligroso(u):
+                self.agregar_marco(u)
+                if self.se_sigue(u) and self.idx.agregar(u, prof, url, "(marco)"):
+                    nuevos += 1
+        if scriptcase.es_buscador(html):
+            nota = self._listado(url, final, titulo)
+        # lo que vino metido en la página pedida (iframe) es lo importante: sus enlaces internos van primero
+        dentro_marco = self._host(final) in self.hosts_extra
         for u, txt in pag.enlaces:
-            if (limite and prof + 1 > limite) or not self.se_sigue(u, txt):
+            nivel = prof if dentro_marco and self._host(u) == self._host(final) else prof + 1
+            if (limite and nivel > limite) or not self.se_sigue(u, txt):
                 continue
             es_doc = web.extension(u) in web.DOCUMENTOS
-            if self.idx.agregar(u, prof + 1, url, txt[:200], "documento" if es_doc else "pagina"):
+            if self.idx.agregar(u, nivel, url, txt[:200], "documento" if es_doc else "pagina"):
                 nuevos += 1
         self.idx.guardar_texto(url, titulo, pag.texto)
         self.idx.marcar(url, "bien", titulo=titulo[:300], archivo=f"paginas/{nombre}", nota=nota,
                         bytes_=len(r.datos), clase="pagina")
+
+    # ---------------------------------------------- buscadores con tabla larga (ScriptCase)
+    def _pedir_sc(self, url, datos, referente):
+        r = self.cli.pedir(url, datos, referente=referente)
+        if r.error:
+            raise scriptcase.ErrorSitio(r.error)
+        if r.demasiado_grande:
+            raise scriptcase.ErrorSitio(f"Más de {self.aj.max_mb:g} MB: no se bajó")
+        return r.datos, r.tipo
+
+    def _listado(self, url: str, final: str, titulo: str) -> str:
+        """Pantalla de búsqueda con tabla: se busca con todo vacío, se recorren TODAS las páginas y se guarda
+        cada fila (y su ficha y PDF si se pidió). Devuelve la nota para el mapa."""
+        b = scriptcase.Buscador(final, pedir=self._pedir_sc)
+        nombre = rutas.nombre_archivo_seguro(re.sub(r"^\W+", "", titulo) or b.app.rstrip("/").rsplit("/", 1)[-1], 80)
+        usados = {l["nombre"] for l in self.idx.listados() if l["app"] != url}
+        if nombre in usados:
+            nombre = rutas.nombre_archivo_seguro(f"{nombre} - {b.app.rstrip('/').rsplit('/', 1)[-1]}", 100)
+        carpeta_docs = self.carpeta / "documentos" / nombre
+        orden = total = fichas = 0
+        problemas: list[str] = []
+        try:
+            for filas, total in b.paginas(self.parar):
+                for f in filas:
+                    orden += 1
+                    campos = {k: v for k, v in f.items() if not k.startswith("_")}
+                    clave = hashlib.sha1(json.dumps(campos, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+                    f["_clave"] = clave
+                    self.idx.guardar_registro(url, clave, orden, scriptcase.titulo_de(f) or next(
+                        iter(campos.values()), ""), campos)
+                self.idx.confirmar()
+                self.avisar(self.hechas, self.aj.max_paginas, f"{nombre}: {orden} de {total} filas")
+                if self.aj.fichas:
+                    fichas += self._fichas(b, url, filas, carpeta_docs, problemas)
+        except scriptcase.ErrorSitio as e:
+            problemas.append(str(e))
+        self.idx.guardar_listado(url, nombre, total, orden)
+        self.idx.confirmar()
+        nota = f"Buscador con tabla: {orden} de {total} filas guardadas"
+        if self.aj.fichas:
+            nota += f", {fichas} fichas nuevas en esta vuelta"
+        if problemas:
+            nota += f". Problemas: {problemas[0]}" + (f" (y {len(problemas) - 1} más)" if len(problemas) > 1 else "")
+        return nota
+
+    def _fichas(self, b, app, filas, carpeta_docs, problemas) -> int:
+        hechas = 0
+        for f in filas:
+            if self.parar() or self.hechas >= self.aj.max_paginas:
+                break
+            if "_ficha" not in f or self.idx.tiene_ficha(app, f["_clave"]):
+                continue
+            self.hechas += 1
+            archivo, nota = "", ""
+            try:
+                ficha = b.ficha(f)
+                if self.aj.documentos and ficha.pdf:
+                    base = Path(ficha.archivo).stem if ficha.archivo else ficha.titulo[:120]
+                    nombre = rutas.nombre_archivo_seguro(base, 150)
+                    if any(carpeta_docs.glob(nombre + ".*")):
+                        nombre += " - " + f["_clave"][:6]
+                    try:
+                        ruta = b.bajar(ficha, carpeta_docs, nombre)
+                        archivo = str(ruta.relative_to(self.carpeta)).replace("\\", "/")
+                    except scriptcase.ErrorSitio as e:
+                        nota = f"PDF: {e}"
+                self.idx.guardar_ficha(app, f["_clave"], ficha.campos, archivo, nota)
+                hechas += 1
+            except scriptcase.ErrorSitio as e:
+                problemas.append(str(e))
+            self.idx.confirmar()
+            self.avisar(self.hechas, self.aj.max_paginas, f"Ficha: {scriptcase.titulo_de(f)[:80]}")
+        return hechas
 
     def _documento(self, url, r, ext, texto_enlace):
         if not self.aj.documentos:
@@ -539,6 +689,7 @@ def exportar(carpeta: Path, idx: Indice | None = None) -> dict:
     try:
         filas = idx.filas()
         campos = idx.todos_campos()
+        listados = [(l, idx.registros(l["app"])) for l in idx.listados()]
     finally:
         if propio:
             idx.cerrar()
@@ -577,6 +728,14 @@ def exportar(carpeta: Path, idx: Indice | None = None) -> dict:
                               c["url"]])
         hojas.append(excel.Hoja("Campos y botones", [("Pantalla", 40), ("Qué es", 10), ("Nombre", 40), ("Tipo", 30),
                                                       ("Opciones / detalle", 60), ("Dirección", 60)], datos))
+    archivos_listado = exportar_listados(carpeta, listados)
+    if listados:
+        hojas.append(excel.Hoja("Buscadores con tabla", [("Buscador", 40), ("Filas guardadas", 12), ("Total en el sitio", 12),
+                                                        ("Con ficha", 10), ("Excel con todas las filas", 50),
+                                                        ("Dirección", 60)],
+                                [[l["nombre"], l["guardadas"], l["total"], sum(1 for r in regs if r["ficha"]),
+                                  str(archivos_listado.get(l["app"], "")), l["app"]] for l, regs in listados],
+                                amarillas={(i, 1) for i, (l, _) in enumerate(listados) if l["guardadas"] < l["total"]}))
     xlsx = carpeta / "MAPA_DEL_SITIO.xlsx"
     try:
         excel.guardar(hojas, xlsx)
@@ -586,6 +745,33 @@ def exportar(carpeta: Path, idx: Indice | None = None) -> dict:
     md = carpeta / "PARA_CLAUDE_mapa.md"
     md.write_text(texto_para_claude(filas, aj, carpeta, campos), encoding="utf-8")
     return {"excel": xlsx, "resumen": md}
+
+
+def exportar_listados(carpeta: Path, listados: list) -> dict:
+    """Un Excel por buscador con tabla: listados\\<nombre>.xlsx con todas las filas (+ ficha y archivo)."""
+    hechos = {}
+    if not listados:
+        return hechos
+    d = carpeta / "listados"
+    d.mkdir(exist_ok=True)
+    for l, regs in listados:
+        claves = list(dict.fromkeys(k for r in regs for k in r["campos"]))
+        etiquetas = list(dict.fromkeys(e for r in regs for e, _ in r["ficha"]))
+        cols = [(scriptcase.nombre_campo(k), 60 if "titulo" in k else 18) for k in claves]
+        cols += [(f"Ficha: {e}", 22) for e in etiquetas] + [("Archivo bajado", 40), ("Nota", 30)]
+        datos = []
+        for r in regs:
+            ficha = dict(r["ficha"])
+            datos.append([r["campos"].get(k, "") for k in claves] + [ficha.get(e, "") for e in etiquetas]
+                         + [r["archivo"] or "", r["nota"] or ""])
+        ruta = d / f"{l['nombre']}.xlsx"
+        try:
+            excel.guardar([excel.Hoja("Filas", cols, datos)], ruta)
+        except PermissionError:
+            ruta = d / f"{l['nombre']} {dt.datetime.now():%H%M%S}.xlsx"
+            excel.guardar([excel.Hoja("Filas", cols, datos)], ruta)
+        hechos[l["app"]] = ruta.relative_to(carpeta)
+    return hechos
 
 
 def texto_para_claude(filas: list[dict], aj: dict, carpeta: Path, campos: list[dict] | None = None) -> str:
