@@ -50,8 +50,7 @@ class Ventana(vq.VentanaBase):
         self.cuerpo.addWidget(tabs, 1)
         tabs.addTab(self._pestana_explorar(), "1. Explorar un sitio")
         tabs.addTab(self._pestana_buscar(), "2. Buscar en lo guardado")
-        tabs.addTab(self._pestana_legales(), "3. Convenios y documentos legales (Ibarra)")
-        tabs.currentChanged.connect(lambda i: (i == 1 and self.cargar_sitios()) or (i == 2 and self.leg_estado()))
+        tabs.currentChanged.connect(lambda i: i == 1 and self.cargar_sitios())
         self._recordar()
 
     # ------------------------------------------------------------------ pestaña Explorar
@@ -125,6 +124,9 @@ class Ventana(vq.VentanaBase):
         self.ver_nav.setChecked(True)
         self.docs = QCheckBox("Bajar documentos (PDF, Word, Excel, PowerPoint, ZIP...)")
         self.docs.setChecked(True)
+        self.fichas = QCheckBox("Buscadores con tablas largas (ej. convenios del Municipio): abrir también la ficha de "
+                                "cada fila y bajar su PDF si «Bajar documentos» está marcado. Lento: un pedido por fila. "
+                                "Sin marcar, igual se guardan TODAS las filas de la tabla")
         self.subdom = QCheckBox("Incluir subdominios (ej. tramites.sitio.gob.ec si empezó en sitio.gob.ec)")
         self.debajo = QCheckBox("Solo páginas dentro de la carpeta de la dirección (ej. solo /tramites/...)")
         self.robots = QCheckBox("Respetar lo que el sitio pide a los programas (robots.txt) — recomendado")
@@ -135,7 +137,7 @@ class Ventana(vq.VentanaBase):
         fl.addRow("Esperar entre una página y otra:", self.espera)
         fl.addRow("No bajar documentos de más de:", self.max_mb)
         fl.addRow("Profundidad (clics desde la dirección):", self.prof)
-        for c in (self.modo_nav, self.ver_nav, self.docs, self.subdom, self.debajo, self.robots, self.cert):
+        for c in (self.modo_nav, self.ver_nav, self.docs, self.fichas, self.subdom, self.debajo, self.robots, self.cert):
             fl.addRow(c)
         v.addWidget(gl)
 
@@ -159,6 +161,7 @@ class Ventana(vq.VentanaBase):
         return nucleo.Ajustes(
             inicio=self.direccion.text().strip(), max_paginas=self.max_pag.value(), espera=self.espera.value(),
             max_mb=self.max_mb.value(), profundidad=self.prof.value(), documentos=self.docs.isChecked(),
+            fichas=self.fichas.isChecked(),
             subdominios=self.subdom.isChecked(), solo_debajo=self.debajo.isChecked(),
             certificado_estricto=not self.cert.isChecked(), navegador=self.modo_nav.isChecked(), ver_navegador=self.ver_nav.isChecked(), navegador_externo=self.cual_nav.currentData() or "", respetar_robots=self.robots.isChecked(),
             login_url=self.login.text().strip() if sesion else "", panel=self.panel.text().strip() if sesion else "",
@@ -173,6 +176,7 @@ class Ventana(vq.VentanaBase):
         self.max_mb.setValue(int(d.get("max_mb", 50)))
         self.prof.setValue(int(d.get("profundidad", 0)))
         self.docs.setChecked(bool(d.get("documentos", True)))
+        self.fichas.setChecked(bool(d.get("fichas", False)))
         self.subdom.setChecked(bool(d.get("subdominios", False)))
         self.debajo.setChecked(bool(d.get("solo_debajo", False)))
         self.robots.setChecked(bool(d.get("respetar_robots", True)))
@@ -511,206 +515,6 @@ class Ventana(vq.VentanaBase):
         QGuiApplication.clipboard().setText("\n".join(L))
         self.estado.setText("Copiado: péguelo en el chat con Claude.")
 
-    # ------------------------------------------------------------------ pestaña Documentos legales (Ibarra)
-    def _pestana_legales(self) -> QWidget:
-        from . import legales
-        w = QWidget()
-        v = QVBoxLayout(w)
-        ayuda = QLabel(
-            "Busca convenios, contratos, ordenanzas, reglamentos, resoluciones y actas del Municipio de Ibarra "
-            "aunque el número o las palabras estén escritos distinto (con o sin guiones, «Nº», tildes, ceros, "
-            "palabras a medias o con una letra cambiada). Solo se baja la LISTA de títulos; el PDF se baja "
-            "únicamente del documento que usted elija.")
-        ayuda.setWordWrap(True)
-        v.addWidget(ayuda)
-        fila = QHBoxLayout()
-        fila.addWidget(QLabel("Buscar en:"))
-        self.leg_cat = QComboBox()
-        for clave, nombre in legales.CATEGORIAS.items():
-            self.leg_cat.addItem(nombre, clave)
-        self.leg_cat.addItem("Todos los tipos", "")
-        fila.addWidget(self.leg_cat)
-        self.leg_txt = QLineEdit()
-        self.leg_txt.setPlaceholderText("Ej.: 161 dpcyg 2025   ·   cogestion barcelona chamanal   ·   nombre de quien firmó")
-        self.leg_txt.returnPressed.connect(self.leg_buscar)
-        fila.addWidget(self.leg_txt, 1)
-        self.b_leg_buscar = self.boton("Buscar", self.leg_buscar, fila)
-        v.addLayout(fila)
-        fila = QHBoxLayout()
-        self.leg_info = QLabel("")
-        self.leg_info.setWordWrap(True)
-        fila.addWidget(self.leg_info, 1)
-        self.b_leg_act = self.boton("Actualizar lista del sitio", lambda: self.leg_actualizar(forzar=True), fila,
-                                    "Vuelve a bajar la lista de títulos (no los PDF) para ver los documentos nuevos")
-        v.addLayout(fila)
-        self.leg_res_info = QLabel("")
-        v.addWidget(self.leg_res_info)
-        self.leg_tabla = QTableWidget(0, 5)
-        self.leg_tabla.setHorizontalHeaderLabels(["Tipo", "Título", "Fecha", "Coincide con", "Parecido"])
-        self.leg_tabla.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.leg_tabla.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.leg_tabla.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        h = self.leg_tabla.horizontalHeader()
-        h.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        h.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        h.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        h.setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
-        h.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
-        self.leg_tabla.setColumnWidth(3, 220)
-        self.leg_tabla.setWordWrap(True)
-        self.leg_tabla.cellDoubleClicked.connect(lambda r, c: self.leg_abrir())
-        v.addWidget(self.leg_tabla, 1)
-        fila = QHBoxLayout()
-        self.b_leg_abrir = self.boton("Ver ficha y bajar el PDF", self.leg_abrir, fila,
-                                      "Baja SOLO este documento (doble clic hace lo mismo)")
-        self.boton("Abrir el buscador del Municipio", lambda: QDesktopServices.openUrl(QUrl(legales.PAGINA_PUBLICA)),
-                   fila)
-        self.boton("Copiar resultados (para pegar a Claude)", self.leg_copiar, fila)
-        self.boton("Guardar resultados en Excel", self.leg_excel, fila)
-        fila.addStretch(1)
-        self.boton("Abrir carpeta de documentos bajados", lambda: self.abrir(legales.carpeta()), fila)
-        v.addLayout(fila)
-        self.leg_resultados: list[dict] = []
-        self.leg_trabajo = None
-        self._leg_despues = None
-        return w
-
-    def _leg_cats(self) -> list[str]:
-        from . import legales
-        c = self.leg_cat.currentData()
-        return [c] if c else list(legales.CATEGORIAS)
-
-    def leg_estado(self) -> dict:
-        from . import legales
-        lista = legales.Lista()
-        try:
-            est = lista.estado()
-        finally:
-            lista.cerrar()
-        self.leg_info.setText(legales.estado_texto(est))
-        return est
-
-    def _leg_ocupado(self, si: bool):
-        for b in (self.b_leg_buscar, self.b_leg_act, self.b_leg_abrir):
-            b.setEnabled(not si)
-
-    def leg_actualizar(self, forzar: bool = False, despues=None):
-        """Baja la lista de títulos que falte (o toda, si forzar). Luego llama a despues()."""
-        import time as _t
-        if self.leg_trabajo is not None:
-            return
-        est = self.leg_estado()
-        viejas = 3 * 24 * 3600
-        cats = [c for c in self._leg_cats() if forzar or c not in est or _t.time() - est[c][0] > viejas]
-        if not cats:
-            return despues() if despues else None
-        from . import legales
-        self._leg_ocupado(True)
-        self._leg_despues = despues
-        self.leg_res_info.setText("Bajando la lista de títulos del sitio del Municipio (solo la lista, no los PDF)...")
-        self.leg_trabajo = self.en_segundo_plano(legales.actualizar, cats, al_terminar=self._leg_lista_lista,
-                                                 al_fallar=self._leg_fallo)
-
-    def _leg_lista_lista(self, r: dict):
-        self.leg_trabajo = None
-        self._leg_ocupado(False)
-        self.leg_estado()
-        if r.get("errores"):
-            self.error("No se pudo bajar la lista de:\n" + "\n".join(r["errores"])
-                       + "\n\nSi ya había una lista guardada, se busca en esa.")
-        despues, self._leg_despues = self._leg_despues, None
-        if despues:
-            despues()
-        else:
-            self.leg_res_info.setText("Lista actualizada: " + ", ".join(f"{n} {c}" for c, n in r["hechas"].items()))
-
-    def _leg_fallo(self, texto):
-        self.leg_trabajo = None
-        self._leg_despues = None
-        self._leg_ocupado(False)
-        self.error(texto)
-
-    def leg_buscar(self):
-        if not self.leg_txt.text().strip():
-            return self.aviso("Escriba lo que recuerde del documento: número, barrio, calle, quién firmó...")
-        self.leg_actualizar(despues=self._leg_buscar_ya)
-
-    def _leg_buscar_ya(self):
-        from . import busqueda_legal, legales
-        lista = legales.Lista()
-        try:
-            filas = lista.filas(self._leg_cats())
-        finally:
-            lista.cerrar()
-        if not filas:
-            self.leg_res_info.setText("No hay lista de títulos: pulse «Actualizar lista del sitio».")
-            return
-        self.leg_resultados = busqueda_legal.Buscador(filas).buscar(self.leg_txt.text())
-        t = self.leg_tabla
-        t.setRowCount(len(self.leg_resultados))
-        for i, r in enumerate(self.leg_resultados):
-            vals = [legales.CATEGORIAS.get(r["cat"], r["cat"]), r["titulo"], r["fecha"],
-                    r["coincide"] + (f"  (no está: {r['faltan']})" if r["faltan"] else ""), f"{r['puntaje']:.0%}"]
-            for j, val in enumerate(vals):
-                it = QTableWidgetItem(val)
-                it.setToolTip(r["titulo"] + (f"\n{r['persona']}" if r.get("persona") else ""))
-                t.setItem(i, j, it)
-        t.resizeRowsToContents()
-        n = len(self.leg_resultados)
-        self.leg_res_info.setText(
-            (f"{n} posibles documentos, del más parecido al menos parecido" if n else
-             "No se encontró nada parecido. Pruebe con menos palabras (solo el número, o solo el barrio).")
-            + (" (se muestran los 500 primeros)" if n >= 500 else "") + f" — revisados {len(filas)} títulos.")
-        if n:
-            t.selectRow(0)
-
-    def _leg_sel(self) -> dict | None:
-        i = self.leg_tabla.currentRow()
-        return self.leg_resultados[i] if 0 <= i < len(self.leg_resultados) else None
-
-    def leg_abrir(self):
-        from . import legales
-        r = self._leg_sel()
-        if r is None:
-            return self.aviso("Elija un documento de la lista.")
-        if self.leg_trabajo is not None:
-            return
-        self._leg_ocupado(True)
-        self.leg_res_info.setText(f"Abriendo «{r['titulo'][:80]}»...")
-        self.leg_trabajo = self.en_segundo_plano(legales.abrir_documento, r["cat"], r["titulo"], r["fecha"],
-                                                 al_terminar=self._leg_abierto, al_fallar=self._leg_fallo)
-
-    def _leg_abierto(self, r: dict):
-        self.leg_trabajo = None
-        self._leg_ocupado(False)
-        f = r["ficha"]
-        texto = "\n".join(f"{e}: {val}" for e, val in f.campos)
-        if r["archivo"] is not None:
-            self.abrir(r["archivo"])
-            self.leg_res_info.setText(f"Bajado: {r['archivo']}")
-            self.aviso(texto + f"\n\nEl PDF se abrió y quedó guardado en:\n{r['archivo']}", "Ficha del documento")
-        else:
-            self.aviso(texto + "\n\nEste documento no tiene PDF en el sitio.", "Ficha del documento")
-
-    def leg_copiar(self):
-        from . import legales
-        if not self.leg_resultados:
-            return
-        L = [f"Búsqueda «{self.leg_txt.text()}» en documentos legales de Ibarra:"]
-        for r in self.leg_resultados[:60]:
-            L.append(f"- [{legales.CATEGORIAS.get(r['cat'], r['cat'])}] {r['titulo']} — {r['fecha']}")
-        QGuiApplication.clipboard().setText("\n".join(L))
-        self.estado.setText("Copiado: péguelo en el chat con Claude.")
-
-    def leg_excel(self):
-        from piezas import rutas as _r
-        from . import legales
-        if not self.leg_resultados:
-            return self.aviso("Primero haga una búsqueda.")
-        nombre = _r.nombre_archivo_seguro("Busqueda " + self.leg_txt.text(), 80) + ".xlsx"
-        ruta = legales.exportar_excel(self.leg_resultados, legales.carpeta() / nombre)
-        self.abrir(ruta)
-
     # ------------------------------------------------------------------ recordar
     def _recordar(self):
         try:
@@ -762,7 +566,7 @@ def diagnostico(silencioso: bool) -> int:
         dg.prueba("Nunca abre Eliminar ni Cerrar sesión", lambda: _probar_sesion(url))
         dg.prueba("Navegador interno (menús con JavaScript)", lambda: _probar_navegador(url))
         dg.prueba("Entrada con dos paneles (SmartGob)", lambda: _probar_dos_paneles(url))
-        dg.prueba("Convenios de Ibarra: lista, búsqueda tolerante y un PDF (copia ficticia)", _probar_legales)
+        dg.prueba("Buscador con tabla larga dentro de un marco (como el de convenios de Ibarra)", _probar_tablas)
         dg.prueba("Clave cifrada con Windows", _probar_clave)
         dg.prueba("Carpeta de trabajo", lambda: str(rutas.carpeta_trabajo()))
         dg.prueba("Fecha de caducidad", lambda: ULTIMO_DIA)
@@ -816,18 +620,16 @@ def _probar_dos_paneles(url: str) -> bool:
     return True
 
 
-def _probar_legales():
-    from . import busqueda_legal, legales, sigm_prueba
-    srv, base = sigm_prueba.arrancar()
+def _probar_tablas():
+    from piezas import scriptcase_prueba
+    srv, base = scriptcase_prueba.arrancar()
     try:
-        s = legales.Sitio(base, espera=0)
-        filas = s.lista("convenio")
-        r = busqueda_legal.Buscador(filas).buscar("Nº161/dpcyg/2025 barcelona")
-        if not r or not r[0]["titulo"].startswith("CONVENIO 161"):
-            return False
-        f = s.ficha("convenio", r[0]["titulo"], r[0]["fecha"])
-        ruta = s.bajar(f, Path(tempfile.mkdtemp(prefix="diag_pdf_")))
-        return ruta.read_bytes().startswith(b"%PDF") and f"{len(filas)} títulos, 1 PDF"
+        r = nucleo.explorar(None, nucleo.Ajustes(base + "/site/consulta/", espera=0, fichas=True,
+                                                 max_paginas=60), False)
+        if r.get("error"):
+            raise RuntimeError(r["error"])
+        listados = list((r["carpeta"] / "listados").glob("*.xlsx"))
+        return len(listados) >= 1 and bool(scriptcase_prueba.Estado.bajados) and f"{len(scriptcase_prueba.Estado.bajados)} fichas con PDF"
     finally:
         srv.shutdown()
         srv.server_close()

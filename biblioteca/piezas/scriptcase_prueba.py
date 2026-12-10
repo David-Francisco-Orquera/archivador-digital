@@ -1,4 +1,7 @@
-"""Copia FICTICIA del buscador de documentos legales del Municipio (sigm2, ScriptCase) en 127.0.0.1.
+"""Sitio FICTICIO hecho «como ScriptCase» en 127.0.0.1, para probar sin internet ni datos reales.
+
+Copia el comportamiento del buscador de documentos legales de Ibarra (sigm2): página pública con un marco
+(/site/consulta/) → menú (/sigm8/consultadocumentos/) → buscadores (convenio: 1203 filas, contrato: 30).
 
 Imita lo que se vio en el sitio real el 2026-12-10: exige Referer de la misma pantalla, búsqueda por
 formulario F1 → index.php?nmgp_opcao=pesq, páginas con muda_qt_linhas / rec, enlaces nm_gp_submit5 cuyos
@@ -40,6 +43,15 @@ def _datos(n=1203) -> list[dict]:
 
 
 DOCS = _datos()
+CONTRATOS = [{"id": 5000 + i, "titulo": f"CONTRATO FICTICIO {i + 1:03d}-2024 PARA OBRA EN BARRIO {BARRIOS[i % 8].upper()}",
+              "fecha": f"{1 + i % 28:02d}/03/2024", "tipo": "OBRA", "nombre": f"CONTRATISTA {i + 1}",
+              "monto": f"{5000 + i}.00 DOLARES"} for i in range(30)]
+TABLAS = {"convenio": DOCS, "contrato": CONTRATOS}
+
+PORTADA = """<html><head><title>Consulta de documentos - Municipio ficticio</title></head><body>
+<h1>Consulta de documentos</h1><iframe src="/sigm8/consultadocumentos/" width="100%"></iframe></body></html>"""
+MENU = """<html><body><table><tr><td>CONVENIOS<a href="/sigm8/search_ad_convenio_lectura">- Buscar</a></td>
+<td>CONTRATOS<a href="/sigm8/search_ad_contrato_lectura">- Buscar</a></td></tr></table></body></html>"""
 PDF = b"%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n"
 
 
@@ -54,7 +66,7 @@ def _app(cat):
 
 
 def _formulario(cat, sci):
-    return f"""<html><head><title>Búsqueda</title></head><body>
+    return f"""<html><head><title>Búsqueda de {cat.capitalize()}s</title></head><body>
 <form name="F1" method="post" action="./" target="nm_iframe_search_ad_{cat}_lectura_pesq">
 <input type="hidden" name="script_case_init" value="{sci}">
 <input type="hidden" name="nmgp_opcao" value="busca">
@@ -69,14 +81,14 @@ def _formulario(cat, sci):
 <iframe name="nm_iframe_search_ad_{cat}_lectura" src=""></iframe></body></html>"""
 
 
-def _filtrados(filtro):
+def _filtrados(cat, filtro):
     f = (filtro or "").lower()
-    return [d for d in DOCS if f in d["titulo"].lower()]
+    return [d for d in TABLAS.get(cat, []) if f in d["titulo"].lower()]
 
 
 def _grilla(cat, sci):
     s = Estado.sesiones[sci]
-    docs = _filtrados(s["filtro"])
+    docs = _filtrados(cat, s["filtro"])
     desde = s["desde"]
     pag = docs[desde - 1: desde - 1 + s["qt"]]
     s["enlaces"] = {}
@@ -143,6 +155,16 @@ class _Manejador(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urllib.parse.urlsplit(self.path)
         q = dict(urllib.parse.parse_qsl(u.query))
+        if u.path == "/site/consulta/":
+            return self._enviar(PORTADA)
+        if u.path == "/sigm8/consultadocumentos/":
+            return self._enviar(MENU)
+        if re.fullmatch(r"/sigm8/search_ad_\w+_lectura", u.path):
+            self.send_response(301)
+            self.send_header("Location", u.path + "/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return None
         m = re.fullmatch(r"/sigm8/search_ad_(\w+?)_lectura/(index\.php)?", u.path)
         if m:
             cat = m.group(1)
@@ -194,7 +216,7 @@ class _Manejador(BaseHTTPRequestHandler):
             s = Estado.sesiones.get(sci)
             if s is None or partes[3] not in s["enlaces"] or datos.get("script_case_init") != sci:
                 return self._enviar("<html><body>Datos inválidos</body></html>")
-            d = next(x for x in DOCS if x["id"] == s["enlaces"][partes[3]])
+            d = next(x for x in DOCS + CONTRATOS if x["id"] == s["enlaces"][partes[3]])
             return self._enviar(_ficha(m.group(1), d))
         self._enviar("no existe", codigo=404)
 
@@ -205,4 +227,4 @@ def arrancar():
     Estado.pedidos_sin_referer = 0
     srv = ThreadingHTTPServer(("127.0.0.1", 0), _Manejador)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return srv, f"http://127.0.0.1:{srv.server_address[1]}/sigm8/"
+    return srv, f"http://127.0.0.1:{srv.server_address[1]}"

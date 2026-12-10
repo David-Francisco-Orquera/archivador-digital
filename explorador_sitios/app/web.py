@@ -77,6 +77,23 @@ def extension(url: str) -> str:
     return m.group(1) if m else ""
 
 
+def dominio_base(host: str) -> str:
+    """ibarra.gob.ec para www.ibarra.gob.ec o sigm2.ibarra.gob.ec (dominios .gob.ec, .com.ec, .co.uk...)."""
+    partes = (host or "").lower().split(".")
+    if len(partes) >= 3 and len(partes[-1]) == 2 and partes[-2] in ("gob", "com", "org", "edu", "net", "co", "ac", "mil"):
+        return ".".join(partes[-3:])
+    return ".".join(partes[-2:])
+
+
+def mismo_dominio(url: str, otra: str) -> bool:
+    """¿Las dos direcciones son del mismo dominio (aunque una sea un subdominio)? 127.0.0.1 solo consigo mismo."""
+    a = urllib.parse.urlsplit(url).hostname or ""
+    b = urllib.parse.urlsplit(otra).hostname or ""
+    if re.fullmatch(r"[\d.]+|localhost", a) or re.fullmatch(r"[\d.]+|localhost", b):
+        return a == b
+    return bool(a and b) and dominio_base(a) == dominio_base(b)
+
+
 def es_peligroso(url: str, texto: str = "") -> bool:
     return bool(PELIGROSOS.search(urllib.parse.unquote(url)) or (texto and PELIGROSOS.search(texto)))
 
@@ -100,6 +117,7 @@ class Pagina:
     formularios: list[Formulario] = field(default_factory=list)
     scripts: int = 0
     pestanas: list[tuple[str, str]] = field(default_factory=list)   # enlaces "#..." (pestañas de entrada)
+    marcos: list[str] = field(default_factory=list)   # direcciones de iframes (contenido metido en la página)
 
     def pide_clave(self) -> bool:
         return any(f.tiene_clave() for f in self.formularios)
@@ -140,6 +158,7 @@ class _Lector(HTMLParser):
             u = normalizar(a["src"], self.base)
             if u:
                 self.p.enlaces.append((u, a.get("title", "")))
+                self.p.marcos.append(u)
         elif tag == "form":
             self._form = Formulario(urllib.parse.urljoin(self.base, a.get("action") or ""),
                                     (a.get("method") or "get").lower())

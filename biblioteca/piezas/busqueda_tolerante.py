@@ -1,4 +1,10 @@
-"""Búsqueda tolerante en la lista de títulos (convenios, contratos, ordenanzas...). Sin internet.
+"""Búsqueda tolerante: encuentra un registro aunque se escriba distinto. Sin internet.
+
+Origen: buscador de convenios de Ibarra (2026-12-10). Uso:
+    from piezas.busqueda_tolerante import Buscador
+    b = Buscador(filas, campos=("titulo", "numero", "persona"))   # filas = lista de dicts
+    for r in b.buscar("Nº161/dpcyg/2025"):                         # r = la fila + puntaje, coincide, faltan
+        ...
 
 Encuentra el documento aunque se escriba distinto a como está en el sitio:
 - sin importar tildes, mayúsculas ni signos: «Nº 161-DPCYG-2025» = «161 dpcyg 2025» = «N° 161/DPCYG/2025»;
@@ -20,7 +26,6 @@ from piezas import textos
 
 VACIAS = {"de", "del", "la", "las", "el", "los", "y", "e", "o", "u", "en", "a", "al", "para", "por", "con",
           "entre", "que", "se", "su", "sus", "un", "una", "lo", "n", "no", "nro", "num", "numero", "nos", "nª"}
-CAMPOS = ("titulo", "numero", "persona", "cedula", "tipo", "fecha")
 
 
 def normalizar(t: str) -> str:
@@ -38,13 +43,15 @@ def palabras(t: str) -> list[str]:
 
 
 class Buscador:
-    def __init__(self, filas: list[dict]):
+    def __init__(self, filas: list[dict], campos: tuple | None = None):
+        """campos: qué claves de cada fila se miran; sin decir, todas las de texto (menos las que empiezan con _)."""
         self.filas = filas
         self.tokens: list[set[str]] = []
         self.pegado: list[str] = []
         df: Counter = Counter()
         for f in filas:
-            texto = " ".join(str(f.get(c) or "") for c in CAMPOS)
+            claves = campos or [k for k in f if not str(k).startswith("_")]
+            texto = " ".join(str(f.get(c) or "") for c in claves if isinstance(f.get(c), (str, int, float)))
             ps = set(palabras(texto))
             self.tokens.append(ps)
             self.pegado.append(normalizar(texto).replace(" ", ""))
