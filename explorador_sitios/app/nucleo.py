@@ -513,11 +513,14 @@ class Explorador:
                     nuevos += 1
         if scriptcase.es_buscador(html):
             nota = self._listado(url, final, titulo)
+        # lo que vino metido en la página pedida (iframe) es lo importante: sus enlaces internos van primero
+        dentro_marco = self._host(final) in self.hosts_extra
         for u, txt in pag.enlaces:
-            if (limite and prof + 1 > limite) or not self.se_sigue(u, txt):
+            nivel = prof if dentro_marco and self._host(u) == self._host(final) else prof + 1
+            if (limite and nivel > limite) or not self.se_sigue(u, txt):
                 continue
             es_doc = web.extension(u) in web.DOCUMENTOS
-            if self.idx.agregar(u, prof + 1, url, txt[:200], "documento" if es_doc else "pagina"):
+            if self.idx.agregar(u, nivel, url, txt[:200], "documento" if es_doc else "pagina"):
                 nuevos += 1
         self.idx.guardar_texto(url, titulo, pag.texto)
         self.idx.marcar(url, "bien", titulo=titulo[:300], archivo=f"paginas/{nombre}", nota=nota,

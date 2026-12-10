@@ -43,7 +43,8 @@ class Ventana(vq.VentanaBase):
         fila.addWidget(self.sitio)
         fila.addWidget(QLabel("Buscar en:"))
         self.donde = QComboBox()
-        self.donde.setMinimumWidth(260)
+        self.donde.setMinimumWidth(380)
+        self.donde.currentIndexChanged.connect(lambda _i: self.resultados and self.txt.text().strip() and self.buscar())
         fila.addWidget(self.donde)
         self.boton("Volver a leer", self.cargar_sitios, fila, "Por si el Explorador bajó algo nuevo")
         fila.addStretch(1)
@@ -117,10 +118,19 @@ class Ventana(vq.VentanaBase):
         self.donde.clear()
         if s is None:
             return
-        for l in s["listados"]:
-            self.donde.addItem(f"{l['nombre']} ({l['guardadas']})", l["app"])
-        self.donde.addItem("Todo lo del sitio", "")
-        self.donde.addItem("Solo páginas y documentos", "paginas")
+        if s["listados"]:
+            total = sum(l["guardadas"] or 0 for l in s["listados"])
+            self.donde.addItem(f"Todas las tablas del sitio: {', '.join(l['nombre'] for l in s['listados'])[:90]} "
+                               f"({total})", "registros")
+            for l in s["listados"]:
+                self.donde.addItem(f"Solo {l['nombre']} ({l['guardadas']})", l["app"])
+            self.donde.addItem("Solo páginas y documentos sueltos del sitio", "paginas")
+            self.donde.addItem("Todo (tablas + páginas)", "")
+            self.info.setText("")
+        else:
+            self.donde.addItem("Páginas y documentos del sitio", "")
+            self.info.setText("Este sitio no tiene buscadores con tabla bajados (convenios, contratos...). Si el sitio "
+                              "los tiene, vuelva a explorarlo con el Explorador de sitios 3.5 o más nuevo.")
 
     def _cargar(self) -> list[dict]:
         s = self._sitio()

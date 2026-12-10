@@ -60,7 +60,8 @@ def _consulta(db, sql, args=()) -> list[tuple]:
 
 
 def cargar(carpeta: Path, donde: str = "") -> list[dict]:
-    """Todo lo buscable de un sitio. donde = '' (todo), la dirección de un listado, o 'paginas'."""
+    """Lo buscable de un sitio. donde = 'registros' (todas las tablas: convenios, contratos...), la dirección
+    de UNA tabla, 'paginas' (páginas y documentos sueltos) o '' (todo)."""
     db = _abrir(carpeta)
     filas: list[dict] = []
     try:
@@ -68,7 +69,7 @@ def cargar(carpeta: Path, donde: str = "") -> list[dict]:
         if donde != "paginas":
             sql = "SELECT app, titulo, campos, ficha, archivo FROM registros"
             args: tuple = ()
-            if donde:
+            if donde and donde != "registros":
                 sql += " WHERE app=?"
                 args = (donde,)
             for app, titulo, campos, ficha, archivo in _consulta(db, sql + " ORDER BY app, orden", args):

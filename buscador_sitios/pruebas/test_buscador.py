@@ -39,8 +39,9 @@ def test_encuentra_y_abre(explorado):
     datos, fake = explorado
     s = nucleo.sitios()
     assert len(s) == 1 and s[0]["listados"] and s[0]["listados"][0]["guardadas"] == 1203
-    filas = nucleo.cargar(s[0]["carpeta"])
-    assert sum(f["clase"] == "registro" for f in filas) == 1203
+    filas = nucleo.cargar(s[0]["carpeta"], "registros")
+    assert len(filas) == sum(l["guardadas"] for l in s[0]["listados"]) and all(f["clase"] == "registro" for f in filas)   # sin páginas del portal
+    assert len(nucleo.cargar(s[0]["carpeta"], s[0]["listados"][0]["app"])) == 1203
     r = nucleo.buscar(filas, "Nº161/dpcyg/2025 barcelona")
     assert r[0]["titulo"].startswith("CONVENIO 161") and r[0]["archivo"]      # el explorador ya bajó su PDF
     assert (s[0]["carpeta"] / r[0]["archivo"]).read_bytes().startswith(b"%PDF")
