@@ -1,7 +1,10 @@
-"""Buscador de sitios: busca, con búsqueda tolerante, en lo que el Explorador de sitios ya DESCARGÓ.
+"""Buscador de sitios: busca, con búsqueda tolerante, en las listas de documentos de un sitio.
 
-No recorre sitios (eso lo hace el Explorador). Lee, SIN cambiar nada, cada
-Documentos\\Explorador de sitios\\<sitio>\\indice.sqlite:
+Funciona SOLO (David 2026-12-10: «programas independientes»): ya trae el sitio de documentos legales de
+Ibarra y él mismo baja sus listas (convenios, contratos...) a Documentos\\Buscador de sitios\\Listas\\<sitio>.
+Se le puede agregar otro sitio parecido (buscadores ScriptCase) pegando su link.
+Si en la PC también está el Explorador de sitios, muestra además lo que el Explorador bajó, leyendo SIN cambiar
+nada cada Documentos\\Explorador de sitios\\<sitio>\\indice.sqlite:
 - registros: filas de buscadores con tabla larga (convenios, contratos...) con su ficha si se bajó;
 - paginas + textos: páginas y documentos guardados.
 
@@ -9,15 +12,27 @@ Si una fila no tiene su PDF bajado, se puede pedir SOLO ese al sitio (piezas.scr
 """
 from __future__ import annotations
 
+import datetime as dt
+import hashlib
+import html as html_mod
 import json
 import os
+import re
 import sqlite3
+import urllib.parse
 from pathlib import Path
 
 from piezas import excel, rutas, scriptcase
 from piezas.busqueda_tolerante import Buscador
 
 EXPLORADOR = "Explorador de sitios"
+IBARRA = "Documentos legales Ibarra"
+_SIGM = "https://sigm2.ibarra.gob.ec/sigm8/search_ad_{}_lectura/"
+CONOCIDOS = {IBARRA: [(_SIGM.format(c), n) for c, n in [
+    ("convenio", "Convenios"), ("contrato", "Contratos"), ("ordenanza", "Ordenanzas"),
+    ("reglamento", "Reglamentos"), ("resolucion_concejo", "Resoluciones de Concejo"),
+    ("acta_concejo", "Actas de Concejo"), ("resolucion_administrativa", "Resoluciones Administrativas")]]}
+DIAS_RENOVAR = 7       # las listas propias se renuevan solas al abrir si tienen más de estos días
 LARGO_TEXTO = 3000     # de cada página/documento se mira el comienzo (título + primeras líneas)
 
 
@@ -27,10 +42,40 @@ def carpeta_explorador() -> Path:
     return Path(otra) if otra else rutas.documentos() / EXPLORADOR
 
 
+def carpeta_listas() -> Path:
+    d = rutas.carpeta_trabajo() / "Listas"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _propios() -> dict[str, list]:
+    """Sitios del propio Buscador: los conocidos + los que el usuario agregó (Listas\\sitios.json)."""
+    r = {k: [list(a) for a in v] for k, v in CONOCIDOS.items()}
+    f = carpeta_listas() / "sitios.json"
+    if f.exists():
+        try:
+            r.update(json.loads(f.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            pass
+    return r
+
+
 def sitios(base: Path | None = None) -> list[dict]:
-    """Sitios ya explorados: [{nombre, carpeta, listados: [{app, nombre, guardadas}]}]."""
-    base = base or carpeta_explorador()
+    """Sitios para buscar: [{nombre, carpeta, propio, apps, listados: [{app, nombre, guardadas, fecha}]}].
+    Primero los propios (aunque su lista aún no se haya bajado), luego los del Explorador si está en la PC."""
     r = []
+    for nombre, apps in _propios().items():
+        carpeta = carpeta_listas() / rutas.nombre_archivo_seguro(nombre, 80)
+        listados = []
+        if (carpeta / "indice.sqlite").exists():
+            db = _abrir(carpeta)
+            try:
+                listados = [{"app": a, "nombre": n, "guardadas": g, "fecha": f} for a, n, g, f in
+                            _consulta(db, "SELECT app, nombre, guardadas, fecha FROM listados ORDER BY rowid")]
+            finally:
+                db.close()
+        r.append({"nombre": nombre, "carpeta": carpeta, "propio": True, "apps": apps, "listados": listados})
+    base = base or carpeta_explorador()
     if not base.is_dir():
         return r
     for d in sorted(base.iterdir()):
@@ -41,9 +86,167 @@ def sitios(base: Path | None = None) -> list[dict]:
             listados = _consulta(db, "SELECT app, nombre, guardadas FROM listados ORDER BY nombre")
         finally:
             db.close()
-        r.append({"nombre": d.name, "carpeta": d,
-                  "listados": [{"app": a, "nombre": n, "guardadas": g} for a, n, g in listados]})
+        r.append({"nombre": f"{d.name} (bajado con el Explorador)", "carpeta": d, "propio": False, "apps": [],
+                  "listados": [{"app": a, "nombre": n, "guardadas": g, "fecha": ""} for a, n, g in listados]})
     return r
+
+
+def viejo(s: dict, dias: int = DIAS_RENOVAR) -> bool:
+    """¿Hay que bajar (o renovar) la lista de un sitio propio?"""
+    if not s.get("propio"):
+        return False
+    if not s["listados"]:
+        return True
+    fechas = [l["fecha"] for l in s["listados"] if l.get("fecha")]
+    try:
+        return not fechas or dt.datetime.now() - dt.datetime.strptime(min(fechas), "%Y-%m-%d %H:%M") > \
+            dt.timedelta(days=dias)
+    except ValueError:
+        return True
+
+
+# ---------------------------------------------------------------------- bajar las listas (sin el Explorador)
+class _Pedir:
+    """Conexión simple; si el certificado del sitio falla (pasa en sitios municipales), sigue sin revisarlo:
+    solo se LEE información pública."""
+
+    def __init__(self):
+        self.cli = scriptcase.Cliente()
+        self.relajado = False
+
+    def __call__(self, url, datos=None, referente=""):
+        try:
+            return self.cli(url, datos, referente)
+        except scriptcase.ErrorSitio as e:
+            if self.relajado or "CERTIFICATE" not in str(e).upper() and "SSL" not in str(e).upper():
+                raise
+            self.cli = scriptcase.Cliente(certificado_estricto=False)
+            self.relajado = True
+            return self.cli(url, datos, referente)
+
+
+def _crear_indice(carpeta: Path) -> sqlite3.Connection:
+    carpeta.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(str(carpeta / "indice.sqlite"))
+    db.execute("CREATE TABLE IF NOT EXISTS listados (app TEXT PRIMARY KEY, nombre TEXT, total INTEGER, "
+               "guardadas INTEGER, fecha TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS registros (app TEXT, clave TEXT, orden INTEGER, titulo TEXT, "
+               "campos TEXT, ficha TEXT, archivo TEXT, nota TEXT, PRIMARY KEY (app, clave))")
+    return db
+
+
+def bajar_listas(t, s: dict, pedir=None, parar=None) -> dict:
+    """Baja del sitio TODAS las filas de cada buscador del sitio propio s (1000 por pedido).
+    Si un buscador falla, se queda su lista anterior. Devuelve {nombre: filas o el problema}."""
+    parar = parar or (lambda: bool(getattr(t, "parar", False)))
+    db = _crear_indice(s["carpeta"])
+    pedir = pedir or _Pedir()
+    res: dict[str, object] = {}
+    try:
+        for k, (app, nombre) in enumerate(s["apps"]):
+            if parar():
+                break
+            filas_app: list[tuple] = []
+            total = 0
+            try:
+                b = scriptcase.Buscador(app, pedir=pedir)
+                for filas, total in b.paginas(parar):
+                    for f in filas:
+                        campos = {c: v for c, v in f.items() if not c.startswith("_")}
+                        clave = hashlib.sha1(json.dumps(campos, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+                        titulo = scriptcase.titulo_de(f) or next(iter(campos.values()), "")
+                        filas_app.append((app, clave, len(filas_app) + 1, titulo, json.dumps(campos, ensure_ascii=False)))
+                    if t is not None:
+                        t.avisar(k, len(s["apps"]), f"{nombre}: {len(filas_app)} de {total}")
+            except scriptcase.ErrorSitio as e:
+                res[nombre] = str(e)
+                continue
+            if parar() or not filas_app:
+                res.setdefault(nombre, "No se terminó de bajar" if filas_app else "El sitio no dio ninguna fila")
+                continue
+            db.execute("DELETE FROM registros WHERE app=?", (app,))
+            db.executemany("INSERT OR IGNORE INTO registros (app, clave, orden, titulo, campos) VALUES (?,?,?,?,?)",
+                           filas_app)
+            db.execute("INSERT OR REPLACE INTO listados VALUES (?,?,?,?,?)",
+                       (app, nombre, total, len(filas_app), dt.datetime.now().strftime("%Y-%m-%d %H:%M")))
+            db.commit()
+            res[nombre] = len(filas_app)
+    finally:
+        db.close()
+    if t is not None:
+        t.avisar(len(s["apps"]), len(s["apps"]), "Listo")
+    return res
+
+
+_ENLACE = re.compile(r"""<(?:a|iframe|frame)\b[^>]*?\b(?:href|src)\s*=\s*["']([^"'#]+)["'][^>]*>(.*?)(?:</a>|</iframe>|$)""",
+                     re.I | re.S)
+
+
+def _dominio(u: str) -> str:
+    h = urllib.parse.urlsplit(u).hostname or ""
+    partes = h.split(".")
+    return ".".join(partes[-3:] if len(partes) > 3 and partes[-2] in ("gob", "gov", "com", "org", "edu") else
+                    partes[-2:]) if not h.replace(".", "").isdigit() and h != "localhost" else "local"
+
+
+def descubrir(t, link: str, pedir=None, max_paginas: int = 40) -> list[tuple[str, str]]:
+    """Desde un link (la pantalla de búsqueda o la página que la muestra) encuentra los buscadores con tabla
+    del sitio: [(dirección, nombre)]. Mira la página, sus marcos (iframe) y sus enlaces, 2 niveles."""
+    pedir = pedir or _Pedir()
+    vistos: set[str] = set()
+    hallados: dict[str, str] = {}
+    pendientes = [(link.strip(), "", 0)]
+    dom = _dominio(link)
+    while pendientes and len(vistos) < max_paginas:
+        url, texto, nivel = pendientes.pop(0)
+        app = scriptcase.direccion_app(url)
+        if url in vistos or app in hallados:
+            continue
+        vistos.add(url)
+        if t is not None:
+            t.avisar(len(vistos), max_paginas, f"Mirando {url[:90]}  ({len(hallados)} buscadores hallados)")
+        try:
+            datos, tipo = pedir(url, None, url)
+        except scriptcase.ErrorSitio:
+            continue
+        if "html" not in (tipo or "html").lower():
+            continue
+        pagina = scriptcase._texto(datos, tipo)
+        if scriptcase.es_buscador(pagina):
+            m = re.search(r"<title>(.*?)</title>", pagina, re.I | re.S)
+            titulo = re.sub(r"\s+", " ", html_mod.unescape(m.group(1))).strip() if m else ""
+            enlace = re.sub(r"\s+", " ", html_mod.unescape(re.sub(r"<[^>]+>", " ", texto))).strip(" -:")
+            nombre = re.sub(r"^(Búsqueda|Busqueda|Buscar|Consulta)\s+(de\s+)?", "", titulo or enlace, flags=re.I)
+            nombre = (nombre or app.rstrip("/").rsplit("/", 1)[-1])[:60]
+            usados = set(hallados.values())
+            base_n, k = nombre, 2
+            while nombre in usados:
+                nombre, k = f"{base_n} {k}", k + 1
+            hallados[app] = nombre
+            continue
+        if nivel >= 2:
+            continue
+        for m in _ENLACE.finditer(pagina):
+            u = urllib.parse.urljoin(url, html_mod.unescape(m.group(1)))
+            if not u.startswith("http") or _dominio(u) != dom:
+                continue
+            es_marco = m.group(0)[:7].lower().startswith(("<iframe", "<frame"))
+            if es_marco or re.search(r"search|busca|consulta|lectura|grid|cons_", u, re.I):
+                pendientes.insert(0, (u, m.group(2) or "", nivel + 1)) if es_marco else \
+                    pendientes.append((u, m.group(2) or "", nivel + 1))
+    return list(hallados.items())
+
+
+def agregar_sitio(nombre: str, apps: list[tuple[str, str]]) -> None:
+    f = carpeta_listas() / "sitios.json"
+    datos = {}
+    if f.exists():
+        try:
+            datos = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            datos = {}
+    datos[nombre] = [list(a) for a in apps]
+    f.write_text(json.dumps(datos, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
 def _abrir(carpeta: Path) -> sqlite3.Connection:

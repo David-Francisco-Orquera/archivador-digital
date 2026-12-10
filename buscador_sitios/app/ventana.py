@@ -7,8 +7,8 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-                               QTableWidget, QTableWidgetItem)
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
+                               QLineEdit, QTableWidget, QTableWidgetItem)
 
 from piezas import rutas
 from piezas import ventana_qt as vq
@@ -19,7 +19,8 @@ from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, nucleo  # noqa: F401
 
 rutas.NOMBRE = NOMBRE
 
-AYUDA = ("Busca en lo que el Explorador de sitios ya descargó (por ejemplo los convenios del Municipio). "
+AYUDA = ("Busca en las listas de documentos de un sitio (ya trae los convenios, contratos, ordenanzas... del "
+         "Municipio de Ibarra; la lista se baja sola y se renueva cada semana). "
          "Encuentra aunque esté escrito distinto: «161 dpcyg 2025» = «Nº 161-DPCYG-2025», «033» = «33», sin tildes, "
          "plural o singular, palabras a medias, juntas o separadas, mal escritas o como suenan (Karanki = Caranqui), "
          "siglas (GAD), fechas («marzo 2021», «12/03/2021»), en cualquier orden. Si una palabra no está, igual "
@@ -48,7 +49,10 @@ class Ventana(vq.VentanaBase):
         self.donde.setMinimumWidth(380)
         self.donde.currentIndexChanged.connect(lambda _i: self.resultados and self.txt.text().strip() and self.buscar())
         fila.addWidget(self.donde)
-        self.boton("Volver a leer", self.cargar_sitios, fila, "Por si el Explorador bajó algo nuevo")
+        self.b_bajar = self.boton("Bajar / actualizar lista", self.bajar_lista, fila,
+                                  "Baja del sitio la lista completa (necesita internet; unos minutos)")
+        self.boton("Agregar sitio parecido...", self.agregar_sitio, fila,
+                   "Pegue el link de la consulta de documentos de otro sitio hecho parecido")
         fila.addStretch(1)
         self.cuerpo.addLayout(fila)
 
@@ -91,6 +95,9 @@ class Ventana(vq.VentanaBase):
         self.boton("Carpeta de lo bajado aquí", lambda: self.abrir(rutas.carpeta_trabajo()), fila)
         self.cuerpo.addLayout(fila)
         self.cargar_sitios()
+        s = self._sitio()
+        if s is not None and nucleo.viejo(s):      # sin lista o con más de una semana: se baja sola
+            self.bajar_lista(silencioso=bool(s["listados"]))
 
     # ------------------------------------------------------------------ sitios
     def cargar_sitios(self):
@@ -101,15 +108,12 @@ class Ventana(vq.VentanaBase):
         for s in self.lista_sitios:
             self.sitio.addItem(s["nombre"])
         i = self.sitio.findText(actual)
-        if i < 0:   # de entrada, el que tenga buscadores con tabla
-            i = next((k for k, s in enumerate(self.lista_sitios) if s["listados"]), 0)
+        if i < 0:
+            i = 0      # de entrada, el primero: documentos legales de Ibarra
         self.sitio.setCurrentIndex(i)
         self.sitio.blockSignals(False)
         self.clave_cargada = None
         self.cambiar_sitio()
-        if not self.lista_sitios:
-            self.info.setText(f"Todavía no hay sitios explorados en {nucleo.carpeta_explorador()}. "
-                              "Primero explore el sitio con el Explorador de sitios.")
 
     def _sitio(self) -> dict | None:
         i = self.sitio.currentIndex()
@@ -120,19 +124,82 @@ class Ventana(vq.VentanaBase):
         self.donde.clear()
         if s is None:
             return
+        self.b_bajar.setEnabled(bool(s["propio"]) and self.trabajo is None)
         if s["listados"]:
             total = sum(l["guardadas"] or 0 for l in s["listados"])
             self.donde.addItem(f"Todas las tablas del sitio: {', '.join(l['nombre'] for l in s['listados'])[:90]} "
                                f"({total})", "registros")
             for l in s["listados"]:
                 self.donde.addItem(f"Solo {l['nombre']} ({l['guardadas']})", l["app"])
-            self.donde.addItem("Solo páginas y documentos sueltos del sitio", "paginas")
-            self.donde.addItem("Todo (tablas + páginas)", "")
-            self.info.setText("")
+            if not s["propio"]:
+                self.donde.addItem("Solo páginas y documentos sueltos del sitio", "paginas")
+                self.donde.addItem("Todo (tablas + páginas)", "")
+            fechas = [l["fecha"] for l in s["listados"] if l.get("fecha")]
+            self.info.setText(f"Lista bajada el {min(fechas)}." if fechas else "")
+        elif s["propio"]:
+            self.info.setText("La lista de este sitio todavía no se ha bajado: pulse «Bajar / actualizar lista» "
+                              "(necesita internet, tarda unos minutos y luego ya busca sin internet).")
         else:
             self.donde.addItem("Páginas y documentos del sitio", "")
             self.info.setText("Este sitio no tiene buscadores con tabla bajados (convenios, contratos...). Si el sitio "
                               "los tiene, vuelva a explorarlo con el Explorador de sitios 3.5 o más nuevo.")
+
+    def bajar_lista(self, silencioso: bool = False):
+        s = self._sitio()
+        if s is None or not s["propio"] or self.trabajo is not None:
+            return
+        self.b_bajar.setEnabled(False)
+        self._silencioso = silencioso
+        self.info.setText(f"Bajando la lista de «{s['nombre']}» del sitio... (puede seguir buscando en la anterior)"
+                          if s["listados"] else f"Bajando la lista de «{s['nombre']}» del sitio... (unos minutos)")
+        self.trabajo = self.en_segundo_plano(nucleo.bajar_listas, s, al_terminar=self._lista_bajada,
+                                             al_fallar=self._fallo)
+
+    def _lista_bajada(self, res: dict):
+        self.trabajo = None
+        self.clave_cargada = None
+        self.cargar_sitios()
+        malos = {k: v for k, v in res.items() if not isinstance(v, int)}
+        bien = sum(v for v in res.values() if isinstance(v, int))
+        texto = f"Lista al día: {bien} documentos." + ("".join(f"\n- {k}: {v}" for k, v in malos.items())
+                                                       if malos else "")
+        if malos and not bien:
+            texto = "No se pudo bajar la lista (se queda la anterior, si había):" + \
+                "".join(f"\n- {k}: {v}" for k, v in malos.items())
+        self.estado.setText(texto.splitlines()[0])
+        if malos and not getattr(self, "_silencioso", False):
+            self.aviso(texto, "Lista del sitio")
+
+    def agregar_sitio(self):
+        if self.trabajo is not None:
+            return self.aviso("Espere a que termine lo que está haciendo.")
+        link, ok = QInputDialog.getText(self, "Agregar sitio parecido",
+                                        "Pegue el link de la página donde se consultan los documentos\n"
+                                        "(la que tiene el buscador con la tabla):")
+        if not ok or not link.strip().startswith("http"):
+            return
+        nombre, ok = QInputDialog.getText(self, "Agregar sitio parecido", "Nombre para este sitio:",
+                                          text=nucleo._dominio(link) if hasattr(nucleo, "_dominio") else "")
+        if not ok or not nombre.strip():
+            return
+        self._nuevo = nombre.strip()
+        self.trabajo = self.en_segundo_plano(nucleo.descubrir, link.strip(), al_terminar=self._descubierto,
+                                             al_fallar=self._fallo)
+
+    def _descubierto(self, apps: list):
+        self.trabajo = None
+        if not apps:
+            return self.aviso("En ese link no encontré buscadores con tabla como los de Ibarra. Pruebe con el link "
+                              "de la página que muestra el buscador (o mándelo a Claude para enseñarle ese sitio).")
+        if not self.pregunta(f"Encontré {len(apps)} buscadores:\n" + "\n".join(f"- {n}" for _, n in apps) +
+                             "\n\n¿Lo agrego y bajo sus listas ahora?"):
+            return
+        nucleo.agregar_sitio(self._nuevo, apps)
+        self.cargar_sitios()
+        i = self.sitio.findText(self._nuevo)
+        if i >= 0:
+            self.sitio.setCurrentIndex(i)
+        self.bajar_lista()
 
     def _cargar(self) -> list[dict]:
         s = self._sitio()
@@ -210,6 +277,8 @@ class Ventana(vq.VentanaBase):
     def _fallo(self, texto: str):
         self.trabajo = None
         self.b_abrir.setEnabled(True)
+        s = self._sitio()
+        self.b_bajar.setEnabled(bool(s and s["propio"]))
         self.error(texto.strip().splitlines()[-1] if "ErrorSitio" in texto else texto)
 
     def ver_ficha(self):
@@ -251,7 +320,7 @@ def diagnostico(silencioso: bool) -> int:
     try:
         app = base + "/sigm8/search_ad_convenio_lectura/"
         dg.prueba("Índice de prueba como el del Explorador", lambda: _indice_prueba(tmp / "explorador" / "sitio", app))
-        dg.prueba("Encontrar sitios explorados", lambda: len(nucleo.sitios()) == 1)
+        dg.prueba("Encontrar sitios explorados", lambda: len([x for x in nucleo.sitios() if not x["propio"]]) == 1)
         filas = dg.prueba("Leer lo descargado", lambda: nucleo.cargar(tmp / "explorador" / "sitio")) or []
         r = dg.prueba("Búsqueda tolerante (Nº161/dpcyg/2025)",
                       lambda: nucleo.buscar(filas, "Nº161/dpcyg/2025 barcelona")) or []
@@ -259,6 +328,14 @@ def diagnostico(silencioso: bool) -> int:
         dg.prueba("Bajar solo ese PDF del sitio",
                   lambda: nucleo.bajar_del_sitio(None, r[0], "sitio")["archivo"].read_bytes().startswith(b"%PDF"))
         dg.prueba("Guardar Excel", lambda: nucleo.guardar_excel(r, tmp / "r.xlsx").exists())
+        apps = dg.prueba("Encontrar los buscadores desde el link (sin el Explorador)",
+                         lambda: nucleo.descubrir(None, base + "/site/consulta/")) or []
+        dg.prueba("Son los 2 de la copia ficticia", lambda: len(apps) == 2)
+        propio = {"nombre": "Prueba", "carpeta": tmp / "listas" / "Prueba", "propio": True, "apps": apps}
+        dg.prueba("Bajar las listas completas (sin el Explorador)",
+                  lambda: sum(v for v in nucleo.bajar_listas(None, propio).values() if isinstance(v, int)) == 1233)
+        dg.prueba("Buscar en la lista propia", lambda: nucleo.buscar(nucleo.cargar(propio["carpeta"]),
+                                                                     "161 dpcyg")[0]["titulo"].startswith("CONVENIO 161"))
         dg.prueba("Conexión simple", lambda: scriptcase.Cliente is not None)
         dg.prueba("Carpeta de trabajo", lambda: str(rutas.carpeta_trabajo()))
         dg.prueba("Fecha de caducidad", lambda: ULTIMO_DIA)
