@@ -1,0 +1,188 @@
+"""Pruebas con Excel FICTICIOS (nunca datos reales). Correr: python -m pytest matriz_pp/pruebas -q"""
+import io
+import json
+import sys
+from pathlib import Path
+
+AQUI = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(AQUI))
+for arriba in (AQUI.parent, AQUI.parent.parent):
+    if (arriba / "biblioteca" / "piezas").is_dir():
+        sys.path.insert(0, str(arriba / "biblioteca"))
+        break
+
+import openpyxl  # noqa: E402
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _documentos(tmp_path, monkeypatch):
+    from piezas import rutas
+    monkeypatch.setattr(rutas, "documentos", lambda: tmp_path / "Documentos")
+
+
+@pytest.fixture
+def datos(tmp_path):
+    from app import ficticio
+    return ficticio.todo(tmp_path / "entrada")
+
+
+# ------------------------------------------------------------------ lectura
+def test_codigos():
+    from app.lectura import contratos_en, convenios_en, procesos_en
+    assert procesos_en("LICO-GAD- IBARRA-2026-024 CONSORCIO") == ["LICO-GADM-IBARRA-2026-024"]
+    assert procesos_en("COTO-GADM-IBARRA-2024-004-2783") == ["COTO-GADM-IBARRA-2024-004"]
+    assert procesos_en("MCO-GAD-I-001-2020-2783") == ["MCO-GAD-I-001-2020"]
+    assert contratos_en("CONTRATO DA.UEC-2025-115 acta") == ["DA-UEC-2025-115"]
+    assert convenios_en("CONVENIO No.28-PSM-2025, 13-06-2025") == ["028-PSM-2025"]
+
+
+def test_lee_hoja_y_para_en_total_general(datos):
+    from app import lectura
+    obras, avisos = lectura.leer_parroquias(datos["parroquias"])
+    assert [o.barrio for o in obras] == ["BARRIO UNO", "BARRIO DOS", "BARRIO TRES"]
+    o = obras[0]
+    assert o.valores == {2024: 1000, 2025: 2000, 2026: 0}
+    assert o.col_valor[2024] == 5 and o.col_obs[2024] == 6
+    assert "DA-UEC-2099-001" in o.observaciones[2024]
+
+
+def test_anio_suelto_a_la_derecha_no_es_cabecera(tmp_path):
+    from app import lectura
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "X"
+    ws.append(["No.", "Barrio", "PRIORIDAD", "SECTOR", 2025, "OBSERVACIONES", 2026, "OBSERVACIONES", "TOTAL",
+               None, "nota", 2022])
+    ws.append([1, "B", "Obra", "VIALIDAD", 10, None, 20, None, 30, None, 2024, 2025])
+    wb.save(tmp_path / "x.xlsx")
+    obras, _ = lectura.leer_parroquias(tmp_path / "x.xlsx")
+    assert obras[0].valores == {2025: 10, 2026: 20}
+
+
+# ------------------------------------------------------------------ cruce
+def test_cruce_verde_amarillo_y_fuera_de_matriz(datos):
+    from app import nucleo
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
+    uno = [r for r in p.filas if r["barrio"] == "BARRIO UNO"]
+    assert {r["proceso"] for r in uno} == {"COTO-GADM-IBARRA-2099-001"}
+    assert all(nucleo.color_fila(r) == nucleo.VERDE for r in uno)
+    assert sum(r["valor"] for r in uno) == 3000           # = priorizado en la hoja del contrato: sin aviso
+    tres = next(r for r in p.filas if r["barrio"] == "BARRIO TRES")
+    assert nucleo.color_fila(tres) == nucleo.AMARILLO and "no tiene contrato" in tres["revisar"]
+    dos = next(r for r in p.filas if r["barrio"] == "BARRIO DOS")
+    assert dos["estado"].startswith("PENDIENTE")
+    assert [x["proceso"] for x in p.no_en_matriz] == ["MCO-GADM-IBARRA-2099-003"]   # el del hospital no cuenta
+    assert p.numeracion[-1]["faltan"] == "001, 002"
+
+
+def test_sin_contratos_ni_sercop_igual_funciona(datos):
+    from app import nucleo
+    p = nucleo.cargar(None, datos["parroquias"])
+    assert len(p.filas) == 4 and not p.no_en_matriz
+
+
+def test_hallazgos_detecta_total_y_circular(tmp_path, datos):
+    from app import nucleo
+    wb = openpyxl.load_workbook(datos["parroquias"])
+    ws = wb["PRUEBA NORTE"]
+    ws["G9"] = 1500                     # el total 2025 ya no coincide con las filas (2000)
+    ws["H6"] = "=-H6"                   # fórmula que se usa a sí misma
+    wb.save(tmp_path / "mal.xlsx")
+    p = nucleo.cargar(None, tmp_path / "mal.xlsx")
+    texto = " ".join(p.hallazgos)
+    assert "2025" in texto and "2,000.00" in texto and "H6" in texto
+
+
+# ------------------------------------------------------------------ exportar
+def test_exportar_conserva_formato_y_agrega_hojas(tmp_path, datos):
+    from app import nucleo
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
+    salida = nucleo.exportar(p, tmp_path / "out" / "export.xlsx")
+    a = openpyxl.load_workbook(datos["parroquias"])
+    b = openpyxl.load_workbook(salida)
+    assert b.sheetnames[:2] == a.sheetnames
+    assert {"CRUCE SERCOP", "SERCOP NO EN MATRIZ"} <= set(b.sheetnames)
+    wa, wb_ = a["PRUEBA NORTE"], b["PRUEBA NORTE"]
+    for fila in wa.iter_rows(max_row=8):
+        for c in fila:
+            assert wb_[c.coordinate].value == c.value                 # nada se movió ni se borró
+            assert wb_[c.coordinate].fill.fgColor.rgb == c.fill.fgColor.rgb
+    assert "A2:K2" in {str(m) for m in wb_.merged_cells.ranges}
+    assert wb_["F5"].comment is not None and "COTO-GADM-IBARRA-2099-001" in wb_["F5"].comment.text
+    assert wb_.max_row < 30                                             # filas vacías del final recortadas
+    assert Path(datos["parroquias"]).exists()                           # el original sigue ahí
+
+
+# ------------------------------------------------------------------ vista de la hoja
+def test_vista_excel_colores_y_combinadas(datos):
+    from app import vista_excel
+    h = vista_excel.cargar_hoja(datos["parroquias"], "PRUEBA NORTE")
+    assert h.celdas[(3, 1)].fondo == "FFFF00"
+    assert h.celdas[(4, 9)].fondo == "FFCCFF"
+    assert (2, 1, 1, 11) in h.combinadas
+    assert h.celdas[(5, 5)].texto == "1.000"
+
+
+def test_matiz_de_tema():
+    from app import vista_excel
+    assert vista_excel.con_matiz("000000", 0.5) == "808080"
+    assert vista_excel.con_matiz("FFFFFF", -0.05) == "F2F2F2"
+
+
+# ------------------------------------------------------------------ SERCOP (sin internet: respuestas simuladas)
+class _Resp(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_sercop_actualizar_con_api_simulada(tmp_path, monkeypatch):
+    from app import sercop
+    monkeypatch.setattr(sercop, "ESPERA", 0)
+    monkeypatch.setattr(sercop, "PALABRAS", ["OBRAS"])
+    llamadas = []
+
+    def abrir(req, timeout):
+        llamadas.append(req.full_url)
+        pagina = 1 if "page=1" in req.full_url else 2
+        data = [{"ocid": "ocds-x-COTO-GADM-IBARRA-2099-001-1", "title": "COTO-GADM-IBARRA-2099-001-1",
+                 "description": "OBRA", "date": "2099-01-01", "amount": "5",
+                 "buyer": "GOBIERNO AUTONOMO DESCENTRALIZADO DE SAN MIGUEL DE IBARRA"}] if pagina == 1 else []
+        return _Resp(json.dumps({"total": 1, "pages": 1, "data": data}).encode())
+    r = sercop.actualizar(None, tmp_path / "sercop", 2099, 2099, abrir=abrir)
+    assert r["procesos"] == 1 and r["errores"] == 0
+    assert "COTO-GADM-IBARRA-2099-001" in r["ruta"].read_text(encoding="utf-8-sig")
+    n = len(llamadas)
+    sercop.actualizar(None, tmp_path / "sercop", 2099, 2099, abrir=abrir)   # 2.ª vez: todo de lo guardado
+    assert len(llamadas) == n
+
+
+# ------------------------------------------------------------------ pantalla y diagnóstico
+def test_ventana_carga_y_filtra(datos, monkeypatch):
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])  # noqa: F841
+    from app import nucleo, ventana, vista_excel
+    w = ventana.Ventana()
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
+    monkeypatch.setattr(ventana.Ventana, "aviso", lambda *a, **k: None)
+    w.mostrar(p)
+    assert w.tabla.rowCount() == 4
+    w.f_ver.setCurrentIndex(2)                         # solo amarillo
+    assert w.tabla.rowCount() == 1
+    w.f_ver.setCurrentIndex(0)
+    w.f_buscar.setText("barrio uno")
+    assert w.tabla.rowCount() == 2
+    h = vista_excel.cargar_hoja(p.ruta_parroquias, "PRUEBA NORTE")
+    w._dibujar(h, marcar=(5, 2025))
+    assert w.matriz.currentRow() == 4 and w.matriz.currentColumn() == 6
+    w.close()
+
+
+def test_diagnostico():
+    from app import ventana
+    assert ventana.diagnostico(True) == 0

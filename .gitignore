@@ -113,3 +113,9 @@ __pycache__/
 /envio_whatsapp/build*/
 /envio_whatsapp/dist*/
 /envio_whatsapp/logs/
+
+# Programa aparte "Matriz PP": solo el codigo (nunca matrices reales ni listas del SERCOP)
+!/matriz_pp/
+/matriz_pp/build*/
+/matriz_pp/dist*/
+/matriz_pp/logs/

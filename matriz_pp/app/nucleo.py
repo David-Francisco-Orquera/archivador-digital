@@ -1,0 +1,316 @@
+"""Lógica del programa, SIN ventana (se prueba con pytest): cargar las matrices, cruzar con contratos y SERCOP,
+buscar posibles errores y exportar una COPIA del Excel con el mismo formato, más hojas nuevas al final.
+Nunca se modifica el Excel original."""
+from __future__ import annotations
+
+import collections
+import datetime as dt
+import re
+import shutil
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import openpyxl
+from openpyxl.comments import Comment
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
+
+from . import cruce as C
+from . import lectura as L
+
+VERDE, AMARILLO, NARANJA, AZUL = "E2EFDA", "FFF2CC", "FCE4D6", "1F4E78"
+PISTAS_PP = ["ALPACHACA", "CARANQUI", "PRIORATO", "SAGRARIO", "SAN FRANCISCO", "AMBUQUI", "ANGOCHAGUA", "CAROLINA",
+             "ESPERANZA", "LITA", "SALINAS", "SAN ANTONIO", "PRESUPUESTO PARTICIPATIVO", "CASA COMUNAL",
+             "CASA BARRIAL", "BARRIO"]
+
+
+@dataclass
+class Proyecto:
+    ruta_parroquias: Path
+    ruta_contratos: Path | None = None
+    ruta_sercop: Path | None = None
+    rutas_fi: list = field(default_factory=list)
+    obras: list = field(default_factory=list)
+    filas: list = field(default_factory=list)          # cruce: una por obra y año
+    no_en_matriz: list = field(default_factory=list)
+    numeracion: list = field(default_factory=list)
+    hallazgos: list = field(default_factory=list)
+    fi: list = field(default_factory=list)              # comparación FI vs matriz
+    avisos: list = field(default_factory=list)
+    n_sercop: int = 0
+    n_municipio: int = 0
+
+    def parroquias(self) -> list[str]:
+        return sorted({o.parroquia for o in self.obras})
+
+    def hoja_de(self, parroquia: str) -> str:
+        return next((o.hoja for o in self.obras if o.parroquia == parroquia), parroquia)
+
+    def anios(self) -> list[int]:
+        return sorted({r["anio"] for r in self.filas})
+
+
+def color_fila(r: dict) -> str | None:
+    if r["metodo"].startswith("SUGERIDO"):
+        return NARANJA
+    if r["revisar"]:
+        return AMARILLO
+    if r["sercop_desc"]:
+        return VERDE
+    return None
+
+
+def cargar(t, ruta_parroquias, ruta_contratos=None, ruta_sercop=None, rutas_fi=()) -> Proyecto:
+    def paso(i, texto):
+        if t is not None:
+            t.avisar(i, 6, texto)
+    p = Proyecto(Path(ruta_parroquias), Path(ruta_contratos) if ruta_contratos else None,
+                 Path(ruta_sercop) if ruta_sercop else None, [Path(x) for x in rutas_fi])
+    paso(1, "Leyendo las hojas de cada parroquia")
+    p.obras, p.avisos = L.leer_parroquias(p.ruta_parroquias)
+    cab, det = {}, []
+    if p.ruta_contratos:
+        paso(2, "Leyendo contratos y convenios")
+        cab, det, _ = L.leer_contratos(p.ruta_contratos)
+    sercop = {}
+    if p.ruta_sercop and p.ruta_sercop.exists():
+        paso(3, "Leyendo procesos del SERCOP")
+        sercop, p.n_sercop, p.n_municipio = C.leer_sercop(p.ruta_sercop)
+    paso(4, "Cruzando")
+    p.filas = C.cruzar(p.obras, cab, det, sercop)
+    if sercop:
+        ref = C.referenciados(p.obras, p.ruta_contratos) if p.ruta_contratos else {
+            x for o in p.obras for tx in o.observaciones.values() for x in L.procesos_en(tx)}
+        p.no_en_matriz = procesos_no_en_matriz(sercop, ref)
+        p.numeracion = C.huecos(sercop)
+    paso(5, "Buscando posibles errores en las matrices")
+    p.hallazgos = buscar_hallazgos(p.ruta_parroquias, p.obras)
+    if p.ruta_contratos:
+        p.hallazgos += formulas_rotas(p.ruta_contratos)
+    for f in p.rutas_fi:
+        paso(6, f"Comparando {f.name}")
+        try:
+            p.fi += comparar_fi(f, p.obras)
+        except Exception as e:  # noqa: BLE001
+            p.avisos.append(f"No se pudo leer el FI {f.name}: {e}")
+    return p
+
+
+def procesos_no_en_matriz(sercop: dict, referenciados: set) -> list[dict]:
+    out = []
+    for c, s in sorted(sercop.items(), key=lambda x: x[1]["fecha"]):
+        if c.split("-")[0] in C.TIPOS_OBRA and c not in referenciados:
+            d = L.norm(s["descripcion"])
+            pistas = [x for x in PISTAS_PP if re.search(r"\b" + L.norm(x) + r"\b", d)]
+            out.append({"proceso": c, "fecha": s["fecha"][:10], "tipo": s["tipo"], "descripcion": s["descripcion"],
+                        "monto": float(s["monto"] or 0), "proveedor": s["proveedor"],
+                        "pista": ("Menciona " + ", ".join(pistas)) if pistas else ""})
+    return out
+
+
+# ------------------------------------------------------------------ posibles errores
+def formulas_rotas(ruta) -> list[str]:
+    wb = openpyxl.load_workbook(ruta)
+    out = []
+    for ws in wb.worksheets:
+        rotas, propias = [], []
+        for fila in ws.iter_rows():
+            for c in fila:
+                if isinstance(c.value, str) and c.value.startswith("="):
+                    if "#REF!" in c.value:
+                        rotas.append(c.coordinate)
+                    elif re.search(r"(?<![A-Z$])\$?" + re.sub(r"(\d+)", r"\\$?\1", c.column_letter) + r"\$?" + str(c.row) + r"(?!\d)",
+                                   c.value[1:]):
+                        propias.append(f"{c.coordinate} ({c.value})")
+        if rotas:
+            out.append(f"{Path(ruta).name} › {ws.title}: fórmulas rotas (#REF!) en {', '.join(rotas[:12])}"
+                       + (f" y {len(rotas) - 12} más" if len(rotas) > 12 else ""))
+        if propias:
+            out.append(f"{Path(ruta).name} › {ws.title}: fórmula que se usa a sí misma (referencia circular): "
+                       + ", ".join(propias[:5]))
+    return out
+
+
+def buscar_hallazgos(ruta, obras) -> list[str]:
+    out = []
+    wb = openpyxl.load_workbook(ruta, data_only=True)
+    for ws in wb.worksheets:
+        if ws.title.strip().upper() in ("RESUMEN",) or ws.title.upper().startswith("PUEBLOS"):
+            continue
+        mias = [o for o in obras if o.hoja == ws.title]
+        if not mias:
+            continue
+        fila_total = None
+        for fila in ws.iter_rows():
+            if any(isinstance(c.value, str) and L.norm(c.value) in ("TOTAL GENERAL", "TOTAL PARROQUIAL") for c in fila[:4]):
+                fila_total = fila[0].row
+                break
+        if fila_total is None:
+            out.append(f"{ws.title}: no se encontró la fila «TOTAL GENERAL» para comparar sumas.")
+            continue
+        cols = {}
+        for o in mias:
+            cols.update(o.col_valor)
+        for anio, col in sorted(cols.items()):
+            suma = round(sum(o.valores.get(anio, 0) for o in mias), 2)
+            total = L.num(ws.cell(fila_total, col).value)
+            if total is None:
+                continue
+            if abs(suma - total) > 1:
+                out.append(f"{ws.title} {anio}: las filas suman {suma:,.2f} pero el TOTAL GENERAL dice {total:,.2f} "
+                           f"(diferencia {suma - total:,.2f}). Revise qué filas incluye la fórmula del total.")
+    if norm_hoja := [ws.title for ws in wb.worksheets if L.norm(ws.title) == "LA ESPERENZA"]:
+        out.append(f"La hoja se llama «{norm_hoja[0]}»; el programa la trata como LA ESPERANZA.")
+    out += formulas_rotas(ruta)
+    return out
+
+
+# ------------------------------------------------------------------ FI vs matriz
+def comparar_fi(ruta_fi, obras) -> list[dict]:
+    p_fi, a_fi, tot_fi, fi = L.leer_fi(ruta_fi)
+    cand = [o for o in obras if L.norm(o.parroquia) == L.norm(p_fi)]
+    pares = []
+    for r in fi:
+        for o in cand:
+            pb = max(C.parecido(r["barrio"], o.barrio), C.parecido(o.barrio, r["barrio"]))
+            po = max(C.parecido(r["obra"], o.obra), C.parecido(o.obra, r["obra"]))
+            igual = 1.0 if abs((o.valores.get(a_fi) or 0) - r["valor"]) < 0.5 else 0.0
+            if pb >= 0.5 or po >= 0.5 or (igual and po >= 0.25):
+                pares.append((0.4 * pb + 0.4 * po + 0.2 * igual, r["fila"], o.fila, r, o, po, igual))
+    pares.sort(key=lambda x: -x[0])
+    usados_fi, usados_m, asig = set(), set(), {}
+    for p, ffi, fm, r, o, po, igual in pares:
+        if ffi not in usados_fi and fm not in usados_m and (p >= 0.45 or (igual and po >= 0.25)):
+            asig[ffi] = (o, p, po)
+            usados_fi.add(ffi)
+            usados_m.add(fm)
+    out = []
+    for r in fi:
+        o, p, po = asig.get(r["fila"], (None, None, None))
+        vm = o.valores.get(a_fi) if o else None
+        nota = []
+        if not o:
+            nota.append("no se encontró en la matriz")
+        elif vm is None:
+            nota.append(f"la matriz no tiene columna {a_fi}")
+        elif abs((vm or 0) - r["valor"]) > 0.009:
+            nota.append(f"diferencia {r['valor'] - (vm or 0):,.2f}")
+        if o and po is not None and po < 0.3:
+            nota.append("mismo barrio, pero la obra escrita es distinta (¿cambio de priorización?)")
+        out.append({"fi": Path(ruta_fi).name, "parroquia": p_fi, "anio": a_fi, "fila_fi": r["fila"],
+                    "seccion": r["seccion"], "barrio_fi": r["barrio"], "obra_fi": r["obra"], "valor_fi": r["valor"],
+                    "fila_matriz": o.fila if o else None, "barrio_matriz": o.barrio if o else "",
+                    "obra_matriz": o.obra if o else "", "valor_matriz": vm, "revisar": "; ".join(nota)})
+    for o in cand:
+        if o.fila not in usados_m and o.valores.get(a_fi):
+            out.append({"fi": Path(ruta_fi).name, "parroquia": p_fi, "anio": a_fi, "fila_fi": None, "seccion": "",
+                        "barrio_fi": "", "obra_fi": "", "valor_fi": None, "fila_matriz": o.fila,
+                        "barrio_matriz": o.barrio, "obra_matriz": o.obra, "valor_matriz": o.valores[a_fi],
+                        "revisar": "en la matriz tiene valor, pero no está en el FI"})
+    return out
+
+
+# ------------------------------------------------------------------ exportar
+COLS_CRUCE = [("Parroquia", "parroquia", 13), ("Fila", "fila", 6), ("Barrio/Comunidad", "barrio", 20),
+              ("Obra priorizada", "obra", 38), ("Año", "anio", 6), ("Valor", "valor", 12),
+              ("Observación (matriz)", "observacion", 40), ("Estado (deducido)", "estado", 18),
+              ("Contrato", "contrato", 16), ("Proceso SERCOP", "proceso", 26), ("Convenio", "convenio", 14),
+              ("Cómo se cruzó", "metodo", 22), ("Obra en la hoja del contrato", "detalle_obra", 32),
+              ("SERCOP: descripción", "sercop_desc", 40), ("SERCOP: monto", "sercop_monto", 13),
+              ("SERCOP: fecha", "sercop_fecha", 11), ("SERCOP: tipo", "sercop_tipo", 15), ("Revisar", "revisar", 40)]
+
+
+def _hoja_nueva(wb, nombre, columnas, filas, colores=None, nota=""):
+    if nombre in wb.sheetnames:
+        del wb[nombre]
+    ws = wb.create_sheet(nombre)
+    fino = Side(style="thin", color="BFBFBF")
+    borde = Border(left=fino, right=fino, top=fino, bottom=fino)
+    r0 = 1
+    if nota:
+        ws.cell(1, 1, nota).font = Font(italic=True, color="595959")
+        r0 = 3
+    for j, (titulo, _k, ancho) in enumerate(columnas, 1):
+        c = ws.cell(r0, j, titulo)
+        c.fill, c.font, c.border = PatternFill("solid", fgColor=AZUL), Font(color="FFFFFF", bold=True), borde
+        c.alignment = Alignment(wrap_text=True, vertical="center")
+        ws.column_dimensions[get_column_letter(j)].width = ancho
+    for i, f in enumerate(filas, r0 + 1):
+        relleno = colores(f) if colores else None
+        for j, (_t, k, _a) in enumerate(columnas, 1):
+            v = f.get(k)
+            c = ws.cell(i, j, v if v not in (None, "") else None)
+            c.border, c.alignment = borde, Alignment(wrap_text=True, vertical="top")
+            if isinstance(v, float):
+                c.number_format = "#,##0.00"
+            if relleno:
+                c.fill = PatternFill("solid", fgColor=relleno)
+    ws.freeze_panes = ws.cell(r0 + 1, 3)
+    ws.auto_filter.ref = f"A{r0}:{get_column_letter(len(columnas))}{r0 + max(1, len(filas))}"
+    return ws
+
+
+def recortar_filas_vacias(ws, margen: int = 10) -> int:
+    """Quita las filas vacías con formato del final (algunas hojas llegan a la fila 3300 sin datos)."""
+    ultima = 0
+    for fila in ws.iter_rows():
+        if any(c.value is not None for c in fila):
+            ultima = fila[0].row
+    sobra = ws.max_row - (ultima + margen)
+    if sobra > 20:
+        ws.delete_rows(ultima + margen + 1, sobra)
+        return sobra
+    return 0
+
+
+def exportar(p: Proyecto, salida) -> Path:
+    """COPIA del Excel de parroquias con el mismo formato y fórmulas + notas del SERCOP + hojas nuevas al final."""
+    salida = Path(salida)
+    salida.parent.mkdir(parents=True, exist_ok=True)
+    tmp = salida.with_suffix(".tmp.xlsx")
+    shutil.copyfile(p.ruta_parroquias, tmp)
+    wb = openpyxl.load_workbook(tmp)
+    por_id = {o.id: o for o in p.obras}
+    for r in p.filas:
+        if not r["sercop_desc"]:
+            continue
+        o = por_id.get(r["id"])
+        if not o or r["anio"] not in o.col_obs:
+            continue
+        celda = wb[o.hoja].cell(o.fila, o.col_obs[r["anio"]])
+        texto = (f"SERCOP {r['proceso']}\n{r['sercop_desc'][:180]}\nMonto: {r['sercop_monto']:,.2f}  "
+                 f"Fecha: {r['sercop_fecha']}  Tipo: {r['sercop_tipo']}")
+        if celda.comment is None:
+            celda.comment = Comment(texto, "Matriz PP", width=320, height=130)
+    for ws in wb.worksheets:
+        recortar_filas_vacias(ws)
+    _hoja_nueva(wb, "CRUCE SERCOP", COLS_CRUCE, p.filas, color_fila,
+                nota=f"Generado por Matriz PP el {dt.datetime.now():%d/%m/%Y %H:%M}. Verde = código en la matriz y "
+                     "proceso en el SERCOP; amarillo = revisar; naranja = sugerido (no escrito en la matriz).")
+    if p.no_en_matriz:
+        _hoja_nueva(wb, "SERCOP NO EN MATRIZ",
+                    [("Proceso", "proceso", 27), ("Fecha", "fecha", 11), ("Tipo", "tipo", 14),
+                     ("Descripción", "descripcion", 70), ("Monto", "monto", 14), ("Proveedor", "proveedor", 28),
+                     ("¿Posible PP?", "pista", 40)],
+                    p.no_en_matriz, lambda f: AMARILLO if f["pista"] else None,
+                    nota="Procesos de obra del Municipio en el SERCOP que no se nombran en ninguna matriz.")
+    if p.hallazgos:
+        _hoja_nueva(wb, "POSIBLES ERRORES", [("Lo que encontró el programa (no se corrigió nada)", "t", 140)],
+                    [{"t": h} for h in p.hallazgos])
+    wb.save(salida)
+    tmp.unlink(missing_ok=True)
+    return salida
+
+
+def resumen(p: Proyecto) -> list[dict]:
+    out = []
+    for par in p.parroquias():
+        fs = [r for r in p.filas if r["parroquia"] == par and r["valor"]]
+        out.append({"parroquia": par, "obras": len({r["id"] for r in p.filas if r["parroquia"] == par}),
+                    "con_valor": len(fs), "verde": sum(1 for r in fs if color_fila(r) == VERDE),
+                    "revisar": sum(1 for r in p.filas if r["parroquia"] == par and r["revisar"]),
+                    "sugeridas": sum(1 for r in fs if r["metodo"].startswith("SUGERIDO")),
+                    "sin_contrato": sum(1 for r in fs if not r["metodo"]),
+                    "valor": float(sum(r["valor"] for r in fs)),
+                    "estados": collections.Counter(r["estado"] or "(sin observación)" for r in fs)})
+    return out
