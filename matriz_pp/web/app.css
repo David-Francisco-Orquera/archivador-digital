@@ -227,3 +227,25 @@ table.excel tr.obra-fila:hover td.nf { background: #cfe0ff; }
 .tabla-fi td { word-wrap: break-word; }
 .tabla-fi tr.fi-revisar td:first-child { box-shadow: inset 3px 0 0 var(--revisar); }
 .tabla-alta { max-height: 640px; }
+
+/* reparar */
+.arreglo { border-top: 1px solid var(--borde); padding: 12px 2px; }
+.arreglo:first-of-type { border-top: 0; }
+.arreglo p { margin: 6px 0; color: var(--texto-2); line-height: 1.45; }
+.arreglo-cab { display: flex; gap: 8px; align-items: center; }
+.celda-ref { font-weight: 600; }
+.cambio { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12.5px; }
+.cambio code, .opcion code { font-family: Consolas, "Cascadia Mono", monospace; border-radius: 6px; padding: 2px 7px; word-break: break-all; }
+.cambio .antes { background: var(--alerta-suave); color: var(--alerta-texto); text-decoration: line-through; }
+.cambio .despues { background: var(--ejecutado-suave); color: var(--ejecutado-texto); }
+.flecha { color: var(--texto-3); }
+.opciones { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.opcion { display: inline-flex; gap: 6px; align-items: center; border: 1px solid var(--borde-2); border-radius: 10px; padding: 7px 12px; cursor: pointer; background: var(--tarjeta); }
+.opcion:has(input:checked) { border-color: var(--acento); background: var(--acento-suave); }
+.opcion code { background: var(--tarjeta-2); }
+.arreglo.decidir { background: transparent; }
+.barra-reparar { position: sticky; bottom: 0; display: flex; gap: 14px; align-items: center; padding: 14px 16px; margin-top: 6px;
+  background: var(--tarjeta); border: 1px solid var(--borde); border-radius: var(--radio); box-shadow: 0 -4px 14px rgba(0,0,0,.06); }
+.tarjeta.listo { border-color: var(--ejecutado); background: var(--ejecutado-suave); }
+.tarjeta.listo h2 { color: var(--ejecutado-texto); }
+.ruta { font-family: Consolas, monospace; font-size: 12.5px; padding: 4px 0; color: var(--texto); word-break: break-all; }

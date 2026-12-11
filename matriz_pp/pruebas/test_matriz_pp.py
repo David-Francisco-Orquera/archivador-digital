@@ -271,8 +271,8 @@ def test_servidor_pide_clave_y_entrega_datos(datos, tmp_path):
         assert len(json.loads(pedir("/api/datos"))["obras"]) == 3
         h = json.loads(pedir("/api/hoja?nombre=PRUEBA%20NORTE"))
         assert h["filas"] > 5 and any(c[3] == "FFFF00" for c in h["celdas"])
-        s.estado.al_exportar = lambda: nucleo.exportar(p, tmp_path / "web.xlsx")
-        assert json.loads(pedir("/api/exportar", metodo="POST"))["ruta"].endswith("web.xlsx")
+        s.estado.al_exportar = lambda: nucleo.exportar_todo(p, tmp_path / "Exportados")
+        assert len(json.loads(pedir("/api/exportar", metodo="POST"))["rutas"]) == 2
     finally:
         s.apagar()
 
@@ -287,3 +287,85 @@ def test_resumen_de_la_matriz(tmp_path):
     ws.append(["LITA ", 0.59, 0.41])
     wb.save(tmp_path / "r.xlsx")
     assert lectura.leer_resumen(tmp_path / "r.xlsx") == {"LITA": 0.59}
+
+
+
+# ------------------------------------------------------------------ reparar Excel
+@pytest.fixture
+def matriz_danada(tmp_path, datos):
+    """La matriz ficticia con los errores típicos de las reales."""
+    wb = openpyxl.load_workbook(datos["parroquias"])
+    ws = wb["PRUEBA NORTE"]
+    ws["E8"] = "=SUM(E5:E6)"          # el total deja afuera la fila 7 (que tiene 500)
+    ws["G8"] = "=SUM(G5:G6)"          # deja afuera la fila 7 (que está en 0): seguro
+    ws["J7"] = "=E7+#REF!+G7"         # fórmula rota en una columna de OBSERVACIONES
+    ws["H6"] = "=-H6"                 # se usa a sí misma, ningún total depende: seguro
+    ws["M5"] = "=I5+#REF!"            # fórmula rota fuera de las obras
+    wb.save(tmp_path / "danada.xlsx")
+    return tmp_path / "danada.xlsx"
+
+
+def test_diagnostico_de_reparacion(matriz_danada):
+    from app import lectura, reparar
+    obras, _ = lectura.leer_parroquias(matriz_danada)
+    a = {x.celda: x for x in reparar.diagnosticar(matriz_danada, obras)}
+    assert a["E8"].tipo == "decidir" and a["E8"].despues == "=SUM(E5:E7)" and "500" in a["E8"].motivo
+    assert a["G8"].tipo == "auto" and a["G8"].despues == "=SUM(G5:G7)"
+    assert a["J7"].tipo == "auto" and a["J7"].despues == ""
+    assert a["H6"].tipo == "auto" and a["H6"].despues == "0"
+    assert a["M5"].tipo == "decidir"
+
+
+def test_reparar_crea_copia_y_no_toca_el_original(tmp_path, matriz_danada):
+    from app import nucleo, reparar
+    antes = matriz_danada.read_bytes()
+    p = nucleo.cargar(None, matriz_danada)
+    plan = nucleo.plan_reparacion(p)
+    e8 = next(x for x in plan if x.celda == "E8")
+    res = nucleo.aplicar_reparacion(p, tmp_path / "Reparados", {e8.id: "sugerencia"}, recalcular=lambda r: False)
+    assert matriz_danada.read_bytes() == antes                      # el original, intacto
+    wb = openpyxl.load_workbook(res["parroquias"])
+    ws = wb["PRUEBA NORTE"]
+    assert ws["E8"].value == "=SUM(E5:E7)" and ws["G8"].value == "=SUM(G5:G7)"
+    assert ws["J7"].value is None and ws["H6"].value == 0 and ws["M5"].value == "=I5+#REF!"
+    assert "antes: =SUM(E5:E6)" in ws["E8"].comment.text and "SIN CORREGIR" in ws["M5"].comment.text
+    cambios = wb[reparar.HOJA_CAMBIOS]
+    textos = [c.value for c in cambios["D"]]
+    assert "=SUM(E5:E6)" in textos and cambios["D4"].data_type == "s"    # la fórmula vieja queda como texto
+    assert res["recalculado"] is False
+    assert nucleo.nombre_base(res["parroquias"]) == "danada"
+
+
+def test_api_reparar(datos, matriz_danada, tmp_path):
+    import urllib.request
+    from app import nucleo, servidor
+    s = servidor.Servidor()
+    try:
+        s.estado.poner(nucleo.cargar(None, matriz_danada))
+        llamado = {}
+
+        def al_reparar(decisiones):
+            llamado["d"] = decisiones
+            return {"rutas": [], "cambios": [], "recalculado": True}
+        s.estado.al_reparar = al_reparar
+        base = f"http://127.0.0.1:{s.http.server_address[1]}"
+        req = urllib.request.Request(base + "/api/reparaciones", headers={"X-Clave": s.clave})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            plan = json.loads(r.read())["arreglos"]
+        assert any(x["celda"] == "E8" and x["tipo"] == "decidir" for x in plan)
+        req = urllib.request.Request(base + "/api/reparar", method="POST", data=json.dumps({"decisiones": {"P1": "dejar"}}).encode(),
+                                     headers={"X-Clave": s.clave, "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            assert json.loads(r.read())["recalculado"] is True
+        assert llamado["d"] == {"P1": "dejar"}
+    finally:
+        s.apagar()
+
+
+def test_exportar_todo_saca_las_dos_matrices(tmp_path, datos):
+    from app import nucleo
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
+    hechos = nucleo.exportar_todo(p, tmp_path / "Exportados")
+    assert len(hechos) == 2 and all(h.exists() for h in hechos)
+    wb = openpyxl.load_workbook(hechos[1])
+    assert "COTO-GADM-IBARRA-2099-001" in wb["RESUMEN"]["B5"].comment.text

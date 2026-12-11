@@ -33,7 +33,8 @@ class Estado:
         self.datos: dict | None = None
         self.version = 0
         self.hojas: dict[str, dict] = {}
-        self.al_exportar = None          # función(ruta) que pone la ventana: exporta y abre
+        self.al_exportar = None          # función() que pone la ventana: exporta y devuelve las rutas
+        self.al_reparar = None           # función(decisiones) que pone la ventana: repara, recarga y devuelve el resultado
 
     def poner(self, p: nucleo.Proyecto) -> None:
         d = nucleo.datos_web(p)
@@ -89,6 +90,10 @@ def _manejador(estado: Estado, clave: str):
                         return self._json({"version": estado.version, "cargado": estado.datos is not None})
                     if u.path == "/api/datos":
                         return self._json(estado.datos or {"parroquias": [], "obras": []})
+                    if u.path == "/api/reparaciones":
+                        if estado.proyecto is None:
+                            return self._json({"arreglos": []})
+                        return self._json({"arreglos": [a.dict() for a in nucleo.plan_reparacion(estado.proyecto)]})
                     if u.path == "/api/hoja":
                         nombre = parse_qs(u.query).get("nombre", [""])[0]
                         return self._json(estado.hoja(nombre))
@@ -110,12 +115,22 @@ def _manejador(estado: Estado, clave: str):
         def do_POST(self):  # noqa: N802
             if not self._autorizado():
                 return
-            if urlparse(self.path).path == "/api/exportar":
-                if estado.proyecto is None:
-                    return self._json({"error": "Todavía no se cargaron las matrices."}, 400)
+            ruta_api = urlparse(self.path).path
+            if ruta_api in ("/api/exportar", "/api/reparar") and estado.proyecto is None:
+                return self._json({"error": "Todavía no se cargaron las matrices."}, 400)
+            if ruta_api == "/api/exportar":
                 try:
-                    ruta = estado.al_exportar() if estado.al_exportar else None
-                    return self._json({"ruta": str(ruta) if ruta else ""})
+                    rutas_ = estado.al_exportar() if estado.al_exportar else []
+                    return self._json({"rutas": [str(r) for r in rutas_ or []]})
+                except Exception as e:  # noqa: BLE001
+                    return self._json({"error": str(e)}, 500)
+            if ruta_api == "/api/reparar":
+                try:
+                    largo = int(self.headers.get("Content-Length") or 0)
+                    cuerpo = json.loads(self.rfile.read(largo).decode("utf-8") or "{}") if largo else {}
+                    if estado.al_reparar is None:
+                        return self._json({"error": "No disponible"}, 400)
+                    return self._json(estado.al_reparar(cuerpo.get("decisiones") or {}))
                 except Exception as e:  # noqa: BLE001
                     return self._json({"error": str(e)}, 500)
             return self._json({"error": "no existe"}, 404)

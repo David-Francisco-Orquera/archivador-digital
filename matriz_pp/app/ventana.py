@@ -9,7 +9,7 @@ import threading
 import tempfile
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog,
                                QLabel, QLineEdit, QListWidget, QSplitter, QTableWidget, QTableWidgetItem,
@@ -90,6 +90,11 @@ def _celda(texto, fondo: str | None = None, derecha: bool = False, letra: str | 
     return it
 
 
+class _Puente(QObject):
+    """Lleva el proyecto recargado desde el hilo del tablero a la ventana (Qt solo se toca en su hilo)."""
+    recargado = Signal(object)
+
+
 class Ventana(vq.VentanaBase):
     def __init__(self):
         super().__init__(NOMBRE, VERSION, ancho=1500, alto=900)
@@ -117,6 +122,9 @@ class Ventana(vq.VentanaBase):
         acciones = QHBoxLayout()
         self.servidor = servidor.Servidor()
         self.servidor.estado.al_exportar = self._exportar_desde_tablero
+        self.servidor.estado.al_reparar = self._reparar_desde_tablero
+        self.puente = _Puente()
+        self.puente.recargado.connect(self._al_recargar)
         cierre.al_cerrar(self.servidor.apagar)
         self._tablero_abierto = False
         self.boton("Cargar y cruzar", self.cargar, acciones, "Lee los Excel y los cruza con contratos y SERCOP")
@@ -124,6 +132,8 @@ class Ventana(vq.VentanaBase):
                        "Abre la vista bonita en su navegador (Edge, Chrome, Firefox...): tablero, fichas y Excel al lado")
         b.setStyleSheet("QPushButton { background: #2563eb; color: white; font-weight: bold; padding: 6px 16px; "
                         "border-radius: 6px; } QPushButton:hover { background: #1d4ed8; }")
+        self.boton("Reparar Excel...", lambda: self.abrir_tablero("/reparar"), acciones,
+                   "Revisa fórmulas y totales, y crea una COPIA reparada (su Excel no se toca)")
         self.boton("Actualizar SERCOP...", self.actualizar_sercop, acciones,
                    "Baja de la API pública del SERCOP los procesos de los años que elija (tarda)")
         self.b_detener = self.boton("Detener SERCOP", self.detener_sercop, acciones,
@@ -254,17 +264,40 @@ class Ventana(vq.VentanaBase):
         self.en_segundo_plano(nucleo.cargar, par, self._ruta("contratos"), self._ruta("sercop"), self._ruta("fi"),
                               al_terminar=self.mostrar)
 
-    def abrir_tablero(self):
+    def abrir_tablero(self, ir: str = ""):
         self._tablero_abierto = True
-        servidor.abrir_en_navegador(self.servidor.direccion)
+        servidor.abrir_en_navegador(self.servidor.direccion + (f"&ir={ir}" if ir else ""))
 
     def _exportar_desde_tablero(self):
-        """La llama el tablero (desde el hilo del servidor): exporta y abre el Excel."""
+        """La llama el tablero (desde el hilo del servidor): exporta todas las matrices y abre la carpeta."""
+        hechos = nucleo.exportar_todo(self.servidor.estado.proyecto, rutas.carpeta_trabajo() / "Exportados")
+        if hechos:
+            self._abrir_archivo(hechos[0].parent)
+        return hechos
+
+    def _reparar_desde_tablero(self, decisiones: dict) -> dict:
+        """Copias reparadas → recalcular → el programa pasa a usarlas y el tablero se actualiza solo."""
         p = self.servidor.estado.proyecto
-        nombre = f"{Path(p.ruta_parroquias).stem} actualizado {dt.datetime.now():%Y-%m-%d %H%M}.xlsx"
-        destino = nucleo.exportar(p, rutas.carpeta_trabajo() / "Exportados" / rutas.nombre_archivo_seguro(nombre))
-        self._abrir_archivo(destino)
-        return destino
+        res = nucleo.aplicar_reparacion(p, rutas.carpeta_trabajo() / "Reparados", decisiones)
+        nueva_par = res["parroquias"] or p.ruta_parroquias
+        nueva_con = res["contratos"] or p.ruta_contratos
+        p2 = nucleo.cargar(None, nueva_par, nueva_con, p.ruta_sercop, p.rutas_fi)
+        self.servidor.estado.poner(p2)
+        self.puente.recargado.emit(p2)
+        return {"rutas": [str(x) for x in (res["parroquias"], res["contratos"]) if x], "cambios": res["cambios"],
+                "recalculado": res["recalculado"]}
+
+    def _al_recargar(self, p: nucleo.Proyecto):
+        self.aj["parroquias"] = str(p.ruta_parroquias)
+        if p.ruta_contratos:
+            self.aj["contratos"] = str(p.ruta_contratos)
+        guardar_ajustes(self.aj)
+        for k in ("parroquias", "contratos"):
+            self.campos[k].setText(self._texto_ruta(k))
+        self.hojas_cache.clear()
+        self.proy = p
+        self.llenar_resumen()
+        self.llenar_obras()
 
     @staticmethod
     def _abrir_archivo(ruta) -> None:
@@ -504,10 +537,10 @@ class Ventana(vq.VentanaBase):
     def exportar(self):
         if not self.proy:
             return self.aviso("Primero pulse «Cargar y cruzar».")
-        nombre = f"{Path(self.proy.ruta_parroquias).stem} actualizado {dt.datetime.now():%Y-%m-%d %H%M}.xlsx"
-        destino = rutas.carpeta_trabajo() / "Exportados" / rutas.nombre_archivo_seguro(nombre)
         proy = self.proy
-        self.en_segundo_plano(lambda t: nucleo.exportar(proy, destino), al_terminar=self.abrir)
+        carpeta = rutas.carpeta_trabajo() / "Exportados"
+        self.en_segundo_plano(lambda t: nucleo.exportar_todo(proy, carpeta),
+                              al_terminar=lambda hechos: self.abrir(carpeta))
 
 
 def diagnostico(silencioso: bool) -> int:
@@ -519,7 +552,9 @@ def diagnostico(silencioso: bool) -> int:
     dg.prueba("Obra con proceso SERCOP", lambda: bool(p) and any(r["sercop_desc"] for r in p.filas))
     dg.prueba("Proceso fuera de la matriz", lambda: bool(p) and len(p.no_en_matriz) == 1)
     dg.prueba("Vista de la hoja", lambda: vista_excel.cargar_hoja(d["parroquias"], "PRUEBA NORTE").filas > 0)
-    dg.prueba("Exportar copia", lambda: nucleo.exportar(p, tmp / "export.xlsx").exists())
+    dg.prueba("Exportar copias", lambda: len(nucleo.exportar_todo(p, tmp / "Exportados")) == 2)
+    dg.prueba("Reparar (copia)", lambda: nucleo.aplicar_reparacion(p, tmp / "Reparados", {}, recalcular=lambda r: True)
+              is not None)
 
     def tablero():
         import urllib.request

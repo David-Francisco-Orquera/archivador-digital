@@ -17,6 +17,7 @@ from openpyxl.utils import get_column_letter
 
 from . import cruce as C
 from . import lectura as L
+from . import reparar as R
 
 VERDE, AMARILLO, NARANJA, AZUL = "E2EFDA", "FFF2CC", "FCE4D6", "1F4E78"
 PISTAS_PP = ["ALPACHACA", "CARANQUI", "PRIORATO", "SAGRARIO", "SAN FRANCISCO", "AMBUQUI", "ANGOCHAGUA", "CAROLINA",
@@ -39,6 +40,7 @@ class Proyecto:
     avisos: list = field(default_factory=list)
     n_sercop: int = 0
     n_municipio: int = 0
+    sercop: dict = field(default_factory=dict)          # código de proceso -> fila del SERCOP
 
     def parroquias(self) -> list[str]:
         return sorted({o.parroquia for o in self.obras})
@@ -76,6 +78,7 @@ def cargar(t, ruta_parroquias, ruta_contratos=None, ruta_sercop=None, rutas_fi=(
     if p.ruta_sercop and p.ruta_sercop.exists():
         paso(3, "Leyendo procesos del SERCOP")
         sercop, p.n_sercop, p.n_municipio = C.leer_sercop(p.ruta_sercop)
+        p.sercop = sercop
     paso(4, "Cruzando")
     p.filas = C.cruzar(p.obras, cab, det, sercop)
     if sercop:
@@ -113,6 +116,8 @@ def formulas_rotas(ruta) -> list[str]:
     wb = openpyxl.load_workbook(ruta)
     out = []
     for ws in wb.worksheets:
+        if ws.title == R.HOJA_CAMBIOS:
+            continue
         rotas, propias = [], []
         for fila in ws.iter_rows():
             for c in fila:
@@ -300,6 +305,82 @@ def exportar(p: Proyecto, salida) -> Path:
     wb.save(salida)
     tmp.unlink(missing_ok=True)
     return salida
+
+
+def exportar_contratos(p: Proyecto, salida) -> Path | None:
+    """COPIA de contratos y convenios con el mismo formato + nota del SERCOP en cada proceso que se encontró."""
+    if not p.ruta_contratos:
+        return None
+    salida = Path(salida)
+    salida.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(p.ruta_contratos, salida)
+    wb = openpyxl.load_workbook(salida)
+    for ws in wb.worksheets:
+        for fila in ws.iter_rows(max_row=min(ws.max_row, 400)):
+            for c in fila:
+                if not isinstance(c.value, str) or c.comment is not None:
+                    continue
+                for cod in L.procesos_en(c.value):
+                    s = p.sercop.get(cod)
+                    if s:
+                        c.comment = Comment(f"SERCOP {cod}\n{s['descripcion'][:180]}\nMonto: {float(s['monto'] or 0):,.2f}"
+                                            f"  Fecha: {s['fecha'][:10]}  Tipo: {s['tipo']}", "Matriz PP",
+                                            width=320, height=120)
+                        break
+    try:
+        wb.calculation.fullCalcOnLoad = True
+    except AttributeError:
+        pass
+    wb.save(salida)
+    return salida
+
+
+def exportar_todo(p: Proyecto, carpeta) -> list[Path]:
+    """Todas las matrices cargadas salen corregidas y con sus fuentes (hoy 2; a futuro las 5 de la Dirección).
+    Los FI son solo datos de entrada: no se exportan."""
+    hora = dt.datetime.now().strftime("%Y-%m-%d %H%M")
+    carpeta = Path(carpeta)
+    hechos = [exportar(p, carpeta / f"{nombre_base(p.ruta_parroquias)} actualizado {hora}.xlsx")]
+    c = exportar_contratos(p, carpeta / f"{nombre_base(p.ruta_contratos)} actualizado {hora}.xlsx") \
+        if p.ruta_contratos else None
+    return hechos + ([c] if c else [])
+
+
+def nombre_base(ruta) -> str:
+    """«PARROQUIAS_AVANCE reparado 2026-12-11 1520» → «PARROQUIAS_AVANCE» (para no encadenar nombres)."""
+    return re.sub(r"\s+(reparado|actualizado)\b.*$", "", Path(ruta).stem) or Path(ruta).stem
+
+
+# ------------------------------------------------------------------ reparar
+def plan_reparacion(p: Proyecto) -> list:
+    arreglos = R.diagnosticar(p.ruta_parroquias, p.obras, "P")
+    if p.ruta_contratos:
+        arreglos += R.diagnosticar(p.ruta_contratos, (), "C")
+    return arreglos
+
+
+def aplicar_reparacion(p: Proyecto, carpeta, decisiones: dict | None = None, recalcular=None) -> dict:
+    """Crea copias reparadas (nunca toca los originales), las recalcula con Excel si se puede y
+    devuelve sus rutas para que el programa pase a usarlas."""
+    from piezas import office
+    recalcular = recalcular or office.recalcular_excel
+    hora = dt.datetime.now().strftime("%Y-%m-%d %H%M")
+    carpeta = Path(carpeta)
+    arreglos = plan_reparacion(p)
+    out = {"parroquias": None, "contratos": None, "cambios": [], "recalculado": True}
+    for clave, ruta in (("parroquias", p.ruta_parroquias), ("contratos", p.ruta_contratos)):
+        mios = [a for a in arreglos if ruta and a.archivo == ruta.name]
+        if not ruta or not mios:
+            continue
+        base = nombre_base(ruta)
+        destino, hechos = R.reparar(ruta, carpeta / f"{base} reparado {hora}.xlsx", mios, decisiones)
+        out[clave] = destino
+        out["cambios"] += [dict(h, archivo=ruta.name) for h in hechos]
+        try:
+            out["recalculado"] = bool(recalcular(destino)) and out["recalculado"]
+        except Exception:  # noqa: BLE001
+            out["recalculado"] = False
+    return out
 
 
 def resumen(p: Proyecto) -> list[dict]:

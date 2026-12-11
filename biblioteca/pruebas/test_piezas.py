@@ -399,3 +399,38 @@ def test_actualizacion_lleva_llave_de_lectura(tmp_path, monkeypatch):
     assert cfg == {"programa": "Prog", "exe": "Prog.exe", "archivo": "Prog.zip", "conservar": [],
                    "repo": "dueno/descargas", "etiqueta": "prog", "token": "llave-de-prueba"}
     assert (tmp_path / "actualizar.bat").exists() and (tmp_path / "actualizar.ps1").exists()
+
+
+# ------------------------------------------------------------------ office.recalcular_excel
+def test_recalcular_excel_sin_office_deja_el_archivo_igual(tmp_path, monkeypatch):
+    import openpyxl
+    from piezas import office
+    monkeypatch.setattr(office, "libreoffice", lambda: None)
+
+    class SinExcel:
+        def __enter__(self):
+            raise office.SinOffice("sin Excel")
+
+        def __exit__(self, *a):
+            return False
+    monkeypatch.setattr(office, "abrir_excel", lambda: SinExcel())
+    wb = openpyxl.Workbook()
+    wb.active["A1"], wb.active["A2"] = 2, "=A1*3"
+    ruta = tmp_path / "l.xlsx"
+    wb.save(ruta)
+    antes = ruta.read_bytes()
+    assert office.recalcular_excel(ruta) is False
+    assert ruta.read_bytes() == antes
+
+
+def test_recalcular_excel_con_libreoffice(tmp_path):
+    import openpyxl
+    from piezas import office
+    if not office.libreoffice() or os.name == "nt":
+        pytest.skip("sin LibreOffice")
+    wb = openpyxl.Workbook()
+    wb.active["A1"], wb.active["A2"] = 2, "=A1*3"
+    ruta = tmp_path / "l.xlsx"
+    wb.save(ruta)
+    assert office.recalcular_excel(ruta) is True
+    assert openpyxl.load_workbook(ruta, data_only=True).active["A2"].value == 6

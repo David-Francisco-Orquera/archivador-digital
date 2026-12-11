@@ -2,6 +2,7 @@
 /* Matriz PP — página local. Sin internet ni librerías externas. Los datos vienen del programa (127.0.0.1). */
 
 const CLAVE = (location.hash.match(/clave=([\w-]+)/) || [])[1] || sessionStorage.getItem("clave") || "";
+const IR = (location.hash.match(/[&?]ir=([\w/%-]+)/) || [])[1] || "";
 if (CLAVE) sessionStorage.setItem("clave", CLAVE);
 
 const GRUPOS = {
@@ -34,7 +35,7 @@ function aviso(t, ms = 3500) {
   clearTimeout(aviso.t); aviso.t = setTimeout(() => a.classList.remove("ver"), ms);
 }
 async function api(ruta, opciones = {}) {
-  const r = await fetch(ruta, { ...opciones, headers: { "X-Clave": CLAVE } });
+  const r = await fetch(ruta, { ...opciones, headers: { "X-Clave": CLAVE, "Content-Type": "application/json" } });
   const j = await r.json();
   if (!r.ok) throw new Error(j.error || "Error");
   return j;
@@ -353,7 +354,8 @@ function vistaAlertas() {
   const d = S.datos, v = $("#vista");
   const conPista = d.no_en_matriz.filter((x) => x.pista).length;
   v.innerHTML = `
-    <div class="encabezado"><div><h1>Alertas</h1><p class="sub">Lo que el programa encontró para revisar. Nada se cambió en sus archivos.</p></div></div>
+    <div class="encabezado"><div><h1>Alertas</h1><p class="sub">Lo que el programa encontró para revisar. Nada se cambió en sus archivos.</p></div>
+      <a class="boton primario" href="#/reparar">Reparar Excel →</a></div>
     <div>
       <div class="tarjeta" style="margin-bottom:16px"><h2>Posibles errores en las matrices (${d.hallazgos.length})</h2>
         ${d.hallazgos.length ? `<ul class="lista-alertas">${d.hallazgos.map((h) => `<li>${esc(h)}</li>`).join("")}</ul>` : '<p class="sub">No se encontraron problemas en fórmulas ni totales.</p>'}</div>
@@ -375,6 +377,62 @@ function vistaAlertas() {
       </tbody></table></div>` : `<p class="sub">${d.con_sercop ? "Todos los procesos de obra aparecen en las matrices." : "No se cargó la lista del SERCOP."}</p>`}</div>`;
 }
 
+/* ------------------------------------------------------------------ reparar Excel */
+const OPCION = { dejar: "Dejar como está", sugerencia: "Usar la sugerencia", cero: "Poner 0" };
+async function vistaReparar(resultado) {
+  const v = $("#vista");
+  v.innerHTML = '<div class="vacio"><div class="girando"></div><p>Revisando fórmulas y totales...</p></div>';
+  let arreglos = [];
+  try { arreglos = (await api("/api/reparaciones")).arreglos; }
+  catch (e) { v.innerHTML = `<div class="vacio"><p>No se pudo revisar: ${esc(e.message)}</p></div>`; return; }
+  const auto = arreglos.filter((a) => a.tipo === "auto"), decidir = arreglos.filter((a) => a.tipo === "decidir");
+  const porArchivo = (lista) => [...new Set(lista.map((a) => a.archivo))];
+  const celda = (a) => `<span class="celda-ref">${esc(a.hoja)} › ${esc(a.celda)}</span>`;
+  const antesDespues = (a, despues) => `<div class="cambio"><code class="antes">${esc(a.antes) || "(vacía)"}</code><span class="flecha">→</span><code class="despues">${esc(despues) || "(vacía)"}</code></div>`;
+  v.innerHTML = `
+    ${resultado ? `<div class="tarjeta listo" style="margin-bottom:16px"><h2>✓ Copia reparada creada y en uso</h2>
+      <p class="sub" style="margin:0 0 8px">El tablero ya muestra los valores de la copia. Sus archivos originales no se tocaron.
+      ${resultado.recalculado ? "Excel recalculó los totales." : "No se encontró Excel para recalcular: abra la copia y guárdela una vez para que los totales se actualicen."}</p>
+      ${resultado.rutas.map((r) => `<div class="ruta">${esc(r)}</div>`).join("")}
+      <p class="sub" style="margin:8px 0 0">${resultado.cambios.filter((c) => c.tipo === "CORREGIDO").length} celdas corregidas · ${resultado.cambios.filter((c) => c.tipo !== "CORREGIDO").length} quedaron como estaban (con nota). Cada cambio está en la hoja «CAMBIOS MATRIZ PP» de la copia.</p></div>` : ""}
+    <div class="encabezado"><div><h1>Reparar Excel</h1>
+      <p class="sub">Se crea una <b>copia reparada</b> en Documentos\\Matriz PP\\Reparados y el programa pasa a usarla. Sus archivos originales nunca se tocan.</p></div></div>
+    <div class="kpis">
+      <div class="kpi"><small><i class="punto c-ejecutado"></i>Se arreglan solos</small><b>${auto.length}</b><span>seguros: no cambian dinero</span></div>
+      <div class="kpi"><small><i class="punto" style="background:var(--revisar)"></i>Necesitan su decisión</small><b>${decidir.length}</b><span>elija qué hacer en cada uno</span></div>
+    </div>
+    ${!arreglos.length ? '<div class="tarjeta"><h2>Todo en orden</h2><p class="sub">No se encontraron fórmulas rotas ni totales incompletos.</p></div>' : ""}
+    ${decidir.length ? `<div class="tarjeta" style="margin-bottom:16px"><h2>Necesitan su decisión</h2>
+      ${porArchivo(decidir).map((arch) => `<div class="grupo-barrio">${esc(arch)}</div>` + decidir.filter((a) => a.archivo === arch).map((a) => `
+        <div class="arreglo decidir">
+          <div class="arreglo-cab">${celda(a)}</div>
+          <p>${esc(a.motivo)}</p>
+          ${antesDespues(a, a.despues || "?")}
+          <div class="opciones" role="radiogroup" aria-label="Qué hacer con ${esc(a.hoja)} ${esc(a.celda)}">
+            ${a.opciones.map((o, i) => `<label class="opcion"><input type="radio" name="${a.id}" value="${o}" ${i === 0 ? "checked" : ""}>
+              ${OPCION[o]}${o === "sugerencia" ? ` <code>${esc(a.despues)}</code>` : ""}</label>`).join("")}
+          </div>
+        </div>`).join("")).join("")}</div>` : ""}
+    ${auto.length ? `<div class="tarjeta" style="margin-bottom:16px"><h2>Se arreglan solos</h2>
+      ${porArchivo(auto).map((arch) => `<div class="grupo-barrio">${esc(arch)}</div>` + auto.filter((a) => a.archivo === arch).map((a) => `
+        <div class="arreglo"><div class="arreglo-cab"><span class="etiqueta e-ejecutado">✓</span> ${celda(a)}</div>
+          <p>${esc(a.motivo)}</p>${antesDespues(a, a.despues)}</div>`).join("")).join("")}</div>` : ""}
+    ${arreglos.length ? `<div class="barra-reparar"><button class="boton primario" id="b-reparar">Crear copia reparada y usarla</button>
+      <span class="sub">Los de «su decisión» se aplican según lo que eligió arriba.</span></div>` : ""}`;
+  const b = $("#b-reparar");
+  if (b) b.onclick = async () => {
+    const decisiones = {};
+    decidir.forEach((a) => { const r = document.querySelector(`input[name="${a.id}"]:checked`); decisiones[a.id] = r ? r.value : "dejar"; });
+    b.disabled = true; b.textContent = "Reparando y recalculando...";
+    try {
+      const r = await api("/api/reparar", { method: "POST", body: JSON.stringify({ decisiones }) });
+      await cargar();
+      vistaReparar(r);
+      aviso("Copia reparada creada; el tablero ya usa los valores nuevos.", 6000);
+    } catch (e) { aviso("No se pudo reparar: " + e.message, 7000); b.disabled = false; b.textContent = "Crear copia reparada y usarla"; }
+  };
+}
+
 /* ------------------------------------------------------------------ rutas y carga */
 function rutaActual() {
   const h = location.hash.replace(/^#/, "");
@@ -385,6 +443,7 @@ function rutaActual() {
   if (partes[0] === "p") return { vista: "parroquia", par: partes[1] };
   if (partes[0] === "comparar") return { vista: "comparar", par: partes[1], fila: Number(q.get("fila")) || null };
   if (partes[0] === "alertas") return { vista: "alertas" };
+  if (partes[0] === "reparar") return { vista: "reparar" };
   return { vista: "tablero" };
 }
 function mostrar() {
@@ -395,6 +454,7 @@ function mostrar() {
   if (r.vista === "parroquia") vistaParroquia(r.par);
   else if (r.vista === "comparar") vistaComparar(r.par, r.fila);
   else if (r.vista === "alertas") vistaAlertas();
+  else if (r.vista === "reparar") vistaReparar();
   else vistaTablero();
   $("#vista").scrollTop = 0;
 }
@@ -418,10 +478,10 @@ async function cargar() {
 }
 $("#b-exportar").onclick = async () => {
   const b = $("#b-exportar"); b.disabled = true; b.textContent = "Exportando...";
-  try { const r = await api("/api/exportar", { method: "POST" }); aviso("Excel guardado: " + r.ruta, 6000); }
+  try { const r = await api("/api/exportar", { method: "POST" }); aviso(`Listo: ${r.rutas.length} Excel guardados en «Exportados» (se abrió la carpeta).`, 6000); }
   catch (e) { aviso("No se pudo exportar: " + e.message, 6000); }
   finally { b.disabled = false; b.textContent = "Exportar Excel"; }
 };
-if (location.hash.startsWith("#clave=")) history.replaceState(null, "", "#/");
+if (location.hash.startsWith("#clave=")) history.replaceState(null, "", "#" + (IR ? decodeURIComponent(IR) : "/"));
 cargar();
 setInterval(cargar, 3000);

@@ -29,7 +29,9 @@ USO
    Tablero por parroquia, ficha de cada obra, «Programa y Excel» (las obras junto a la hoja tal como está
    en su Excel) y «Alertas». El botón «Abrir tablero» lo vuelve a abrir. La ventana también muestra las
    tablas clásicas (verde = con proceso SERCOP, amarillo = revisar, naranja = sugerido).
-5. «Exportar Excel» guarda en Documentos\\{NOMBRE}\\Exportados una COPIA de su matriz con el mismo
+5. «Reparar Excel» (en el tablero) revisa fórmulas y totales y crea una COPIA reparada en
+   Documentos\\{NOMBRE}\\Reparados; el programa pasa a usarla. Su Excel original nunca se toca.
+6. «Exportar Excel» guarda en Documentos\\{NOMBRE}\\Exportados una COPIA de su matriz con el mismo
    formato, notas del SERCOP en las observaciones y hojas nuevas al final. Su Excel no se toca.
 
 ACTUALIZAR
@@ -39,5 +41,5 @@ el programa, cambia los archivos y lo vuelve a abrir. Sus datos (Documentos\\{NO
 
 if __name__ == "__main__":
     armar(Paquete(nombre=EXE, script=AQUI / "MatrizPP.pyw", carpeta=AQUI, version=VERSION, titulo=NOMBRE,
-                  leeme=LEEME, datos=[(AQUI / "web", "web")], con_tesseract=False, usa_office=False,
+                  leeme=LEEME, datos=[(AQUI / "web", "web")], con_tesseract=False, usa_office=True,
                   actualizacion={"repo": DESCARGAS, "etiqueta": ETIQUETA}))
