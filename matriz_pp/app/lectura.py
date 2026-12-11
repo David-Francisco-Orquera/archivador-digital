@@ -218,3 +218,24 @@ def leer_fi(ruta):
                           "tipo": v[3], "obra": str(v[4]).strip(), "sector": str(v[5] or "").strip(),
                           "valor": num(v[6]), "obs": str(v[8] or "").strip()})
     return parroquia, anio, total, filas
+
+
+# ---------- hoja RESUMEN de la matriz (lo que la Dirección reporta como ejecutado) ----------
+def leer_resumen(ruta) -> dict:
+    """{PARROQUIA (normalizada): fracción ejecutada} tal como la escribió la Dirección en la hoja RESUMEN."""
+    wb = openpyxl.load_workbook(ruta, data_only=True)
+    hoja = next((ws for ws in wb.worksheets if norm(ws.title) == "RESUMEN"), None)
+    out = {}
+    if hoja is None:
+        return out
+    col = None
+    for fila in hoja.iter_rows(values_only=True):
+        if col is None:
+            for i, v in enumerate(fila):
+                if norm(v) == "EJECUTADO":
+                    col = i
+            continue
+        nombre, v = (fila[0] if fila else None), (fila[col] if col < len(fila) else None)
+        if isinstance(nombre, str) and isinstance(v, (int, float)) and 0 <= v <= 1:
+            out[norm(nombre)] = float(v)
+    return out

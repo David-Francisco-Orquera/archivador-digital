@@ -1,0 +1,404 @@
+"use strict";
+/* Matriz PP — página local. Sin internet ni librerías externas. Los datos vienen del programa (127.0.0.1). */
+
+const CLAVE = (location.hash.match(/clave=([\w-]+)/) || [])[1] || sessionStorage.getItem("clave") || "";
+if (CLAVE) sessionStorage.setItem("clave", CLAVE);
+
+const GRUPOS = {
+  ejecutado: "Ejecutado", en_marcha: "En marcha", pendiente: "Pendiente",
+  alerta: "Alerta", convenio: "Convenio", gasto: "Gasto corriente"
+};
+const ORDEN_GRUPOS = ["ejecutado", "en_marcha", "pendiente", "alerta", "convenio", "gasto"];
+const S = { datos: null, version: -1, hojas: {}, anio: "todos", grupo: "todos", buscar: "", par: "", fila: null };
+
+/* ------------------------------------------------------------------ utilidades */
+const $ = (s, r = document) => r.querySelector(s);
+const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmt = new Intl.NumberFormat("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const dinero = (v) => (v === null || v === undefined || v === "" ? "—" : "$ " + fmt.format(Number(v)));
+const corto = (v) => {
+  v = Number(v) || 0;
+  if (Math.abs(v) >= 1e6) return "$ " + fmt.format(Math.round(v / 1e4) / 100).replace(/,00$/, "") + " M";
+  if (Math.abs(v) >= 1e3) return "$ " + new Intl.NumberFormat("de-DE", { maximumFractionDigits: 1 }).format(v / 1e3) + " mil";
+  return dinero(v);
+};
+const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
+const sinTildes = (t) => String(t || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toUpperCase();
+function contraste(hex) {
+  if (!hex) return "#000";
+  const r = parseInt(hex.slice(0, 2), 16), g = parseInt(hex.slice(2, 4), 16), b = parseInt(hex.slice(4, 6), 16);
+  return 0.299 * r + 0.587 * g + 0.114 * b >= 140 ? "#000" : "#fff";
+}
+function aviso(t, ms = 3500) {
+  const a = $("#aviso"); a.textContent = t; a.classList.add("ver");
+  clearTimeout(aviso.t); aviso.t = setTimeout(() => a.classList.remove("ver"), ms);
+}
+async function api(ruta, opciones = {}) {
+  const r = await fetch(ruta, { ...opciones, headers: { "X-Clave": CLAVE } });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || "Error");
+  return j;
+}
+
+/* ------------------------------------------------------------------ tema */
+function ponerTema(t) {
+  document.documentElement.dataset.tema = t;
+  localStorage.setItem("tema", t);
+  $("#b-tema").textContent = t === "oscuro" ? "☀ Claro" : "☾ Oscuro";
+}
+ponerTema(localStorage.getItem("tema") || (matchMedia("(prefers-color-scheme: dark)").matches ? "oscuro" : "claro"));
+$("#b-tema").onclick = () => ponerTema(document.documentElement.dataset.tema === "oscuro" ? "claro" : "oscuro");
+
+/* ------------------------------------------------------------------ cálculos con filtros */
+function aniosDe(o) { return S.anio === "todos" ? o.anios : o.anios.filter((a) => String(a.anio) === S.anio); }
+function sumaGrupos(obras) {
+  const g = {}; let total = 0;
+  for (const o of obras) for (const a of aniosDe(o)) { g[a.grupo] = (g[a.grupo] || 0) + (a.valor || 0); total += a.valor || 0; }
+  return { g, total };
+}
+function grupoDeObra(o) {
+  const as = aniosDe(o).filter((a) => a.valor) ;
+  const ult = (as.length ? as : aniosDe(o)).slice(-1)[0];
+  return ult ? ult.grupo : o.grupo;
+}
+function pasaFiltros(o) {
+  if (!aniosDe(o).length) return false;
+  if (S.anio !== "todos" && !aniosDe(o).some((a) => a.valor || a.observacion)) return false;
+  if (S.grupo === "revisar" && !aniosDe(o).some((a) => a.revisar)) return false;
+  if (S.grupo !== "todos" && S.grupo !== "revisar" && grupoDeObra(o) !== S.grupo) return false;
+  if (S.buscar) {
+    const t = sinTildes([o.barrio, o.obra, o.sector, ...o.anios.map((a) => a.contrato + " " + a.proceso + " " + a.observacion)].join(" "));
+    if (!sinTildes(S.buscar).split(/\s+/).every((w) => t.includes(w))) return false;
+  }
+  return true;
+}
+function barra(g, total) {
+  return '<div class="barra-apilada" role="img" aria-label="Distribución por estado">' +
+    ORDEN_GRUPOS.filter((k) => g[k]).map((k) =>
+      `<i class="c-${k}" style="width:${(g[k] / total) * 100}%" title="${GRUPOS[k]}: ${dinero(g[k])}"></i>`).join("") + "</div>";
+}
+function leyenda() {
+  return '<div class="leyenda">' + ORDEN_GRUPOS.map((k) => `<span><i class="punto c-${k}"></i>${GRUPOS[k]}</span>`).join("") +
+    '<span title="Se deduce de las palabras en la observación de la matriz">· estado según la observación de la matriz</span></div>';
+}
+function chipsAnio() {
+  const anios = ["todos", ...S.datos.anios.map(String)];
+  return '<div class="chips" role="group" aria-label="Año">' + anios.map((a) =>
+    `<button class="chip ${S.anio === a ? "activo" : ""}" data-anio="${a}">${a === "todos" ? "Todos los años" : a}</button>`).join("") + "</div>";
+}
+function chipsGrupo() {
+  const op = [["todos", "Todo"], ["ejecutado", "Ejecutado"], ["en_marcha", "En marcha"], ["pendiente", "Pendiente"],
+    ["alerta", "Alerta"], ["convenio", "Convenio"], ["revisar", "A revisar"]];
+  return '<div class="chips" role="group" aria-label="Estado">' + op.map(([k, t]) =>
+    `<button class="chip ${S.grupo === k ? "activo" : ""}" data-grupo="${k}">${t}</button>`).join("") + "</div>";
+}
+function enganchar(raiz, alCambiar) {
+  raiz.querySelectorAll("[data-anio]").forEach((b) => (b.onclick = () => { S.anio = b.dataset.anio; alCambiar(); }));
+  raiz.querySelectorAll("[data-grupo]").forEach((b) => (b.onclick = () => { S.grupo = b.dataset.grupo; alCambiar(); }));
+  const q = raiz.querySelector(".buscar");
+  if (q) q.oninput = () => { S.buscar = q.value; clearTimeout(enganchar.t); enganchar.t = setTimeout(() => alCambiar(true), 180); };
+}
+
+/* ------------------------------------------------------------------ vistas */
+function vistaTablero() {
+  const d = S.datos, todas = d.obras;
+  const { g, total } = sumaGrupos(todas);
+  const revisar = todas.reduce((s, o) => s + aniosDe(o).filter((a) => a.revisar).length, 0);
+  const v = $("#vista");
+  v.innerHTML = `
+    <div class="encabezado"><div><h1>Tablero del Presupuesto Participativo</h1>
+      <p class="sub">${d.parroquias.length} parroquias · ${todas.length} obras priorizadas · ${esc(d.archivo)}</p></div>${chipsAnio()}</div>
+    <div class="kpis">
+      <div class="kpi"><small>Inversión priorizada</small><b>${corto(total)}</b><span>${dinero(total)}</span></div>
+      <div class="kpi"><small><i class="punto c-ejecutado"></i>Obra terminada</small><b>${pct(g.ejecutado || 0, total)} %</b><span>${corto(g.ejecutado || 0)}</span></div>
+      <div class="kpi"><small><i class="punto c-en_marcha"></i>En marcha</small><b>${pct(g.en_marcha || 0, total)} %</b><span>${corto(g.en_marcha || 0)}</span></div>
+      <div class="kpi"><small><i class="punto c-pendiente"></i>Pendiente</small><b>${pct(g.pendiente || 0, total)} %</b><span>${corto(g.pendiente || 0)}</span></div>
+      <div class="kpi"><small><i class="punto" style="background:var(--revisar)"></i>Para revisar</small><b>${revisar}</b><span>obra-año con algo raro</span></div>
+    </div>
+    ${leyenda()}
+    <div class="parroquias">${d.parroquias.map((p) => {
+      const obras = todas.filter((o) => o.parroquia === p.nombre);
+      const s = sumaGrupos(obras), rv = obras.reduce((n, o) => n + aniosDe(o).filter((a) => a.revisar).length, 0);
+      return `<button class="parroquia" data-par="${esc(p.nombre)}">
+        <div class="fila1"><h3>${esc(p.nombre)}</h3>${p.resumen !== null && p.resumen !== undefined
+          ? `<span class="pct" title="Lo que dice la hoja RESUMEN de la matriz">${Math.round(p.resumen * 100)}<small>% ejecutado</small></span>`
+          : `<span class="pct">${pct(s.g.ejecutado || 0, s.total)}<small>% terminado</small></span>`}</div>
+        <div class="monto">${dinero(s.total)}</div>${s.total ? barra(s.g, s.total) : '<div class="barra-apilada"></div>'}
+        ${p.resumen !== null && p.resumen !== undefined ? `<div class="suya">% de su hoja RESUMEN · obra terminada según observaciones: ${pct(s.g.ejecutado || 0, s.total)} %</div>` : ""}
+        <div class="datos"><span>${obras.length} obras</span><span>${p.con_sercop} con proceso SERCOP</span>
+        ${rv ? `<span class="etiqueta e-revisar">${rv} a revisar</span>` : ""}</div></button>`;
+    }).join("")}</div>`;
+  enganchar(v, vistaTablero);
+  v.querySelectorAll("[data-par]").forEach((b) => (b.onclick = () => (location.hash = "#/p/" + encodeURIComponent(b.dataset.par))));
+}
+
+function tarjetaObra(o) {
+  const as = aniosDe(o);
+  const g = grupoDeObra(o), total = as.reduce((s, a) => s + (a.valor || 0), 0);
+  const paso = (as.filter((a) => a.valor).slice(-1)[0] || o).paso;
+  const rv = as.filter((a) => a.revisar).length;
+  return `<button class="obra" data-id="${esc(o.id)}">
+    <span class="franja c-${g}"></span>
+    <span><div class="nombre">${esc(o.obra)}</div><div class="barrio">${esc(o.barrio)} · ${esc(o.sector)} · fila ${o.fila}</div>
+      ${rv ? `<div class="aviso-revisar">▲ ${rv} cosa(s) para revisar</div>` : ""}</span>
+    <span class="anios">${as.filter((a) => a.valor || a.observacion).map((a) =>
+      `<span class="anio e-${a.grupo}" title="${esc(a.estado)}"><b>${a.anio}</b>${a.valor ? corto(a.valor) : "—"}</span>`).join("")}</span>
+    <span class="derecha"><b>${dinero(total)}</b><span class="etiqueta e-${g}">${esc(GRUPOS[g])}</span>
+      ${paso !== null && paso !== undefined ? `<div class="pasitos" title="${esc(S.datos.etapas[paso] || "")}">${S.datos.etapas.map((_, i) => `<i class="${i <= paso ? "si" : ""}"></i>`).join("")}</div>` : ""}</span>
+  </button>`;
+}
+
+function vistaParroquia(par, soloLista) {
+  const d = S.datos, todas = d.obras.filter((o) => o.parroquia === par);
+  const obras = todas.filter(pasaFiltros);
+  const { g, total } = sumaGrupos(todas);
+  const v = $("#vista");
+  const lista = () => {
+    let html = "", barrio = null;
+    const orden = [...obras].sort((a, b) => a.fila - b.fila);
+    for (const o of orden) {
+      if (o.seccion !== barrio) { barrio = o.seccion; html += `<div class="grupo-barrio">${esc(barrio || "Obras")}</div>`; }
+      html += tarjetaObra(o);
+    }
+    return html || '<div class="vacio"><p>No hay obras con esos filtros.</p></div>';
+  };
+  if (soloLista && $("#lista-obras")) {
+    $("#lista-obras").innerHTML = lista(); $("#n-obras").textContent = obras.length + " obras";
+  } else {
+    v.innerHTML = `
+      <a class="volver" href="#/">← Todas las parroquias</a>
+      <div class="encabezado"><div><h1>${esc(par)}</h1><p class="sub">${todas.length} obras · ${dinero(total)} · ${pct(g.ejecutado || 0, total)} % terminado según las observaciones${(() => { const r = d.parroquias.find((x) => x.nombre === par); return r && r.resumen != null ? ` · ${Math.round(r.resumen * 100)} % ejecutado según su RESUMEN` : ""; })()}</p></div>
+        <a class="boton" href="#/comparar/${encodeURIComponent(par)}">Ver junto al Excel →</a></div>
+      <div class="tarjeta" style="margin-bottom:16px">${total ? barra(g, total) : ""}<div style="margin-top:10px">${leyenda()}</div></div>
+      <div class="filtros">${chipsAnio()}</div>
+      <div class="filtros">${chipsGrupo()}<input class="buscar" placeholder="Buscar barrio, obra, contrato o proceso" value="${esc(S.buscar)}" aria-label="Buscar">
+        <span id="n-obras" class="sub" style="margin:0">${obras.length} obras</span></div>
+      <div class="obras" id="lista-obras">${lista()}</div>`;
+  }
+  enganchar(v, (suave) => vistaParroquia(par, suave === true));
+  v.querySelectorAll(".obra").forEach((b) => (b.onclick = () => abrirFicha(b.dataset.id)));
+}
+
+/* ------------------------------------------------------------------ ficha de obra */
+function abrirFicha(id) {
+  const o = S.datos.obras.find((x) => x.id === id);
+  if (!o) return;
+  const con = o.anios.filter((a) => a.valor || a.observacion);
+  const ult = (con.filter((a) => a.valor).slice(-1)[0]) || con.slice(-1)[0] || o;
+  const total = o.anios.reduce((s, a) => s + (a.valor || 0), 0);
+  const conSercop = con.find((a) => a.sercop_desc), conContrato = con.find((a) => a.contrato || a.proceso || a.convenio);
+  const revisar = con.filter((a) => a.revisar);
+  const pasos = ult.paso === null || ult.paso === undefined ? "" : `<div class="ruta-pasos">${S.datos.etapas.map((e, i) =>
+    `<div class="paso ${i <= ult.paso ? "si" : ""} ${i === ult.paso ? "actual" : ""}"><div class="bola">${i < ult.paso ? "✓" : i + 1}</div>${esc(e)}</div>`).join("")}</div>`;
+  $("#ficha-cuerpo").innerHTML = `
+    <div class="sub">${esc(o.parroquia)} · ${esc(o.barrio)} · fila ${o.fila} de la hoja «${esc(o.hoja)}»</div>
+    <h2 id="ficha-titulo">${esc(o.obra)}</h2>
+    <span class="etiqueta e-${ult.grupo}">${esc(ult.estado)}</span> <span class="etiqueta e-pendiente">${esc(o.sector)}</span>
+    ${pasos || `<div class="caja" style="margin-top:16px">Este rubro no sigue el camino de una obra (${esc(GRUPOS[ult.grupo] || "")}).</div>`}
+    ${revisar.length ? `<div class="caja revisar"><h4>Para revisar</h4>${revisar.map((a) => `<div><b>${a.anio}:</b> ${esc(a.revisar)}</div>`).join("")}</div>` : ""}
+    <div class="caja"><h4>Dinero por año · total ${dinero(total)}</h4>
+      <table class="tabla"><thead><tr><th>Año</th><th class="num">Valor</th><th>Estado</th><th>Observación en la matriz</th></tr></thead><tbody>
+      ${con.map((a) => `<tr><td>${a.anio}</td><td class="num">${dinero(a.valor)}</td><td><span class="etiqueta e-${a.grupo}">${esc(a.estado)}</span></td><td>${esc(a.observacion) || "—"}</td></tr>`).join("")}
+      </tbody></table></div>
+    ${conContrato ? `<div class="caja"><h4>Contrato</h4><dl class="dato">
+      <dt>Contrato</dt><dd>${esc(conContrato.contrato) || "—"}</dd><dt>Proceso SERCOP</dt><dd>${esc(conContrato.proceso) || "—"}</dd>
+      ${conContrato.convenio ? `<dt>Convenio</dt><dd>${esc(conContrato.convenio)}</dd>` : ""}
+      ${conContrato.detalle_obra ? `<dt>En la hoja ${esc(conContrato.detalle_hoja)}</dt><dd>${esc(conContrato.detalle_obra)} (priorizado ${dinero(conContrato.priorizado_contrato)})</dd>` : ""}
+      <dt>Cómo se cruzó</dt><dd>${esc(conContrato.metodo) || "—"}</dd></dl></div>` : ""}
+    ${conSercop ? `<div class="caja"><h4>Portal de Compras Públicas (SERCOP)</h4><dl class="dato">
+      <dt>Descripción</dt><dd>${esc(conSercop.sercop_desc)}</dd><dt>Monto</dt><dd>${dinero(conSercop.sercop_monto)}</dd>
+      <dt>Fecha</dt><dd>${esc(conSercop.sercop_fecha)}</dd><dt>Tipo</dt><dd>${esc(conSercop.sercop_tipo)}</dd></dl></div>` : ""}
+    <div class="fila-botones"><a class="boton primario" href="#/comparar/${encodeURIComponent(o.parroquia)}?fila=${o.fila}">Ver en el Excel</a>
+      <button class="boton" data-cerrar>Cerrar</button></div>`;
+  const f = $("#ficha"); f.classList.add("abierta"); f.setAttribute("aria-hidden", "false");
+  f.querySelectorAll("[data-cerrar]").forEach((b) => (b.onclick = cerrarFicha));
+  f.querySelectorAll("a[href^='#/comparar']").forEach((a) => a.addEventListener("click", cerrarFicha));
+}
+function cerrarFicha() { const f = $("#ficha"); f.classList.remove("abierta"); f.setAttribute("aria-hidden", "true"); }
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") cerrarFicha(); });
+
+/* ------------------------------------------------------------------ programa y Excel lado a lado */
+async function vistaComparar(par, fila) {
+  const d = S.datos;
+  par = par || S.par || (d.parroquias[0] || {}).nombre;
+  if (!par) return;
+  S.par = par;
+  const hojaNombre = (d.parroquias.find((p) => p.nombre === par) || {}).hoja || par;
+  const v = $("#vista");
+  v.innerHTML = `<div class="comparar">
+    <div class="filtros"><select id="c-par" aria-label="Parroquia">${d.parroquias.map((p) =>
+      `<option ${p.nombre === par ? "selected" : ""}>${esc(p.nombre)}</option>`).join("")}</select>
+      ${chipsAnio()}<input class="buscar" placeholder="Buscar barrio u obra" value="${esc(S.buscar)}" aria-label="Buscar"></div>
+    <div class="dividido" id="dividido">
+      <section class="panel lista-c" aria-label="Obras del programa"><div class="panel-titulo">Programa <small id="c-n"></small></div><div id="c-lista"></div></section>
+      <div class="asa" id="asa" title="Arrastre para cambiar el ancho" role="separator" aria-orientation="vertical"></div>
+      <section class="panel excel-caja" aria-label="Hoja de Excel"><div class="panel-titulo" style="background:var(--tarjeta)">Excel · hoja «${esc(hojaNombre)}» <small>así está en su archivo (solo lectura)</small></div>
+        <div id="c-excel"><div class="vacio"><div class="girando"></div><p>Dibujando la hoja...</p></div></div></section>
+    </div></div>`;
+  $("#c-par").onchange = (e) => { location.hash = "#/comparar/" + encodeURIComponent(e.target.value); };
+  const pintarLista = () => {
+    const obras = d.obras.filter((o) => o.parroquia === par).filter(pasaFiltros).sort((a, b) => a.fila - b.fila);
+    $("#c-n").textContent = obras.length + " obras";
+    $("#c-lista").innerHTML = obras.map((o) => {
+      const g = grupoDeObra(o), t = aniosDe(o).reduce((s, a) => s + (a.valor || 0), 0);
+      return `<div class="item ${S.fila === o.fila ? "sel" : ""}" data-fila="${o.fila}" data-id="${esc(o.id)}" tabindex="0">
+        <span class="franja c-${g}"></span><div><div class="t1">${esc(o.obra)}</div><div class="t2">${esc(o.barrio)} · ${dinero(t)}</div></div>
+        <div class="fila-n">fila ${o.fila}<br><span class="etiqueta e-${g}">${esc(GRUPOS[g])}</span></div></div>`;
+    }).join("") || '<div class="vacio"><p>Sin obras con esos filtros.</p></div>';
+    $("#c-lista").querySelectorAll(".item").forEach((it) => {
+      it.onclick = () => marcar(Number(it.dataset.fila), true);
+      it.ondblclick = () => abrirFicha(it.dataset.id);
+      it.onkeydown = (e) => { if (e.key === "Enter") abrirFicha(it.dataset.id); };
+    });
+  };
+  enganchar(v, () => { pintarLista(); });
+  pintarLista();
+  // asa para cambiar el ancho
+  const asa = $("#asa"), div = $("#dividido");
+  asa.onpointerdown = (e) => {
+    asa.setPointerCapture(e.pointerId);
+    const mover = (ev) => { const r = div.getBoundingClientRect(); const p = Math.min(70, Math.max(20, ((ev.clientX - r.left) / r.width) * 100)); div.style.setProperty("--izq", p + "%"); };
+    asa.onpointermove = mover; asa.onpointerup = () => { asa.onpointermove = null; };
+  };
+  try {
+    const h = S.hojas[hojaNombre] || (S.hojas[hojaNombre] = await api("/api/hoja?nombre=" + encodeURIComponent(hojaNombre)));
+    if (S.par !== par) return;
+    dibujarExcel(h, par);
+    if (fila) marcar(fila, true);
+  } catch (e) {
+    $("#c-excel").innerHTML = `<div class="vacio"><p>No se pudo dibujar la hoja: ${esc(e.message)}</p></div>`;
+  }
+}
+
+function letraCol(n) { let s = ""; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; }
+
+function dibujarExcel(h, par) {
+  const celdas = new Map(), tapadas = new Set(), span = new Map();
+  for (const c of h.celdas) celdas.set(c[0] + ":" + c[1], c);
+  for (const [f, c, alto, ancho] of h.combinadas) {
+    span.set(f + ":" + c, [alto, ancho]);
+    for (let i = 0; i < alto; i++) for (let j = 0; j < ancho; j++) if (i || j) tapadas.add((f + i) + ":" + (c + j));
+  }
+  const filasObra = new Set(S.datos.obras.filter((o) => o.parroquia === par).map((o) => o.fila));
+  const ancho = (c) => Math.round(Math.min(60, h.anchos[c] || 9) * 7.2 + 10);
+  let totalAncho = 40;
+  for (let c = 1; c <= h.columnas; c++) totalAncho += ancho(c);
+  let html = `<table class="excel" style="width:${totalAncho}px"><colgroup><col style="width:40px">`;
+  for (let c = 1; c <= h.columnas; c++) html += `<col style="width:${ancho(c)}px">`;
+  html += '</colgroup><thead><tr><th class="esquina"></th>';
+  for (let c = 1; c <= h.columnas; c++) html += `<th>${letraCol(c)}</th>`;
+  html += "</tr></thead><tbody>";
+  for (let f = 1; f <= h.filas; f++) {
+    const alto = Math.min(66, Math.max(20, (h.altos[f] || 15) * 1.33));
+    html += `<tr data-f="${f}" class="${filasObra.has(f) ? "obra-fila" : ""}" style="height:${alto}px"><td class="nf">${f}</td>`;
+    for (let c = 1; c <= h.columnas; c++) {
+      const k = f + ":" + c;
+      if (tapadas.has(k)) continue;
+      const x = celdas.get(k), sp = span.get(k);
+      const at = sp ? `${sp[0] > 1 ? ` rowspan="${sp[0]}"` : ""}${sp[1] > 1 ? ` colspan="${sp[1]}"` : ""}` : "";
+      if (!x) { html += `<td data-c="${c}"${at}></td>`; continue; }
+      const [, , texto, fondo, letra, neg, der] = x;
+      const colorTexto = letra && contraste(letra) !== contraste(fondo || "FFFFFF") ? "#" + letra : contraste(fondo || "FFFFFF");
+      html += `<td data-c="${c}"${at} class="${neg ? "neg" : ""} ${der ? "der" : ""}" style="${fondo ? `background:#${fondo};` : ""}color:${colorTexto}" title="${esc(texto)}"><span class="tx">${esc(texto)}</span></td>`;
+    }
+    html += "</tr>";
+  }
+  html += "</tbody></table>";
+  const caja = $("#c-excel");
+  caja.innerHTML = html;
+  caja.querySelectorAll("tr.obra-fila").forEach((tr) => (tr.onclick = () => marcar(Number(tr.dataset.f), false)));
+}
+
+function marcar(fila, desdeLista) {
+  S.fila = fila;
+  document.querySelectorAll("#c-lista .item").forEach((it) => it.classList.toggle("sel", Number(it.dataset.fila) === fila));
+  document.querySelectorAll("table.excel tr.marcada").forEach((tr) => tr.classList.remove("marcada"));
+  document.querySelectorAll("table.excel td.celda-marcada").forEach((td) => td.classList.remove("celda-marcada"));
+  const tr = document.querySelector(`table.excel tr[data-f="${fila}"]`);
+  const o = S.datos.obras.find((x) => x.parroquia === S.par && x.fila === fila);
+  if (tr) {
+    tr.classList.add("marcada");
+    if (o && S.anio !== "todos" && o.col_valor[S.anio]) {
+      const td = tr.querySelector(`td[data-c="${o.col_valor[S.anio]}"]`); if (td) td.classList.add("celda-marcada");
+    }
+    if (desdeLista) tr.scrollIntoView({ block: "center", behavior: "smooth" });
+  }
+  if (!desdeLista) {
+    const it = document.querySelector(`#c-lista .item[data-fila="${fila}"]`);
+    if (it) it.scrollIntoView({ block: "center", behavior: "smooth" });
+  }
+}
+
+/* ------------------------------------------------------------------ alertas */
+function vistaAlertas() {
+  const d = S.datos, v = $("#vista");
+  const conPista = d.no_en_matriz.filter((x) => x.pista).length;
+  v.innerHTML = `
+    <div class="encabezado"><div><h1>Alertas</h1><p class="sub">Lo que el programa encontró para revisar. Nada se cambió en sus archivos.</p></div></div>
+    <div class="dos">
+      <div class="tarjeta"><h2>Posibles errores en las matrices (${d.hallazgos.length})</h2>
+        ${d.hallazgos.length ? `<ul class="lista-alertas">${d.hallazgos.map((h) => `<li>${esc(h)}</li>`).join("")}</ul>` : '<p class="sub">No se encontraron problemas en fórmulas ni totales.</p>'}</div>
+      <div class="tarjeta"><h2>Formato de inversión (FI) vs matriz</h2>
+        ${d.fi.length ? `<div class="tabla-alta"><table class="tabla"><thead><tr><th>Barrio FI</th><th class="num">FI</th><th class="num">Matriz</th><th>Revisar</th></tr></thead><tbody>
+        ${[...d.fi].sort((a, b) => (b.revisar ? 1 : 0) - (a.revisar ? 1 : 0)).map((f) => `<tr><td>${esc(f.barrio_fi || f.barrio_matriz)}<div class="sub clamp2" style="font-size:12px" title="${esc(f.obra_fi || f.obra_matriz)}">${esc(f.obra_fi || f.obra_matriz)}</div></td><td class="num">${dinero(f.valor_fi)}</td><td class="num">${dinero(f.valor_matriz)}</td>
+          <td>${f.revisar ? `<span class="etiqueta e-revisar">${esc(f.revisar)}</span>` : '<span class="etiqueta e-ejecutado">coincide</span>'}</td></tr>`).join("")}
+        </tbody></table></div>` : '<p class="sub">No se cargó ningún FI.</p>'}</div>
+    </div>
+    <div class="tarjeta" style="margin-top:16px"><h2>Procesos de obra en el SERCOP que no aparecen en ninguna matriz (${d.no_en_matriz.length})</h2>
+      <p class="sub" style="margin:-6px 0 12px">${conPista} mencionan una parroquia, un barrio o el presupuesto participativo: pueden ser obras del PP sin registrar.</p>
+      ${d.no_en_matriz.length ? `<div class="tabla-alta"><table class="tabla"><thead><tr><th>Proceso</th><th>Fecha</th><th>Descripción</th><th class="num">Monto</th><th>Pista</th></tr></thead><tbody>
+      ${d.no_en_matriz.map((x) => `<tr><td style="white-space:nowrap">${esc(x.proceso)}</td><td style="white-space:nowrap">${esc(x.fecha)}</td><td style="min-width:340px">${esc(x.descripcion)}</td>
+        <td class="num">${dinero(x.monto)}</td><td>${x.pista ? `<span class="etiqueta e-revisar">${esc(x.pista)}</span>` : ""}</td></tr>`).join("")}
+      </tbody></table></div>` : `<p class="sub">${d.con_sercop ? "Todos los procesos de obra aparecen en las matrices." : "No se cargó la lista del SERCOP."}</p>`}</div>`;
+}
+
+/* ------------------------------------------------------------------ rutas y carga */
+function rutaActual() {
+  const h = location.hash.replace(/^#/, "");
+  if (h.startsWith("clave=")) return { vista: "tablero" };
+  const [camino, consulta] = h.split("?");
+  const partes = camino.split("/").filter(Boolean).map(decodeURIComponent);
+  const q = new URLSearchParams(consulta || "");
+  if (partes[0] === "p") return { vista: "parroquia", par: partes[1] };
+  if (partes[0] === "comparar") return { vista: "comparar", par: partes[1], fila: Number(q.get("fila")) || null };
+  if (partes[0] === "alertas") return { vista: "alertas" };
+  return { vista: "tablero" };
+}
+function mostrar() {
+  if (!S.datos) return;
+  const r = rutaActual();
+  document.querySelectorAll(".menu a").forEach((a) => a.classList.toggle("activo",
+    a.dataset.ruta === (r.vista === "parroquia" ? "tablero" : r.vista)));
+  if (r.vista === "parroquia") vistaParroquia(r.par);
+  else if (r.vista === "comparar") vistaComparar(r.par, r.fila);
+  else if (r.vista === "alertas") vistaAlertas();
+  else vistaTablero();
+  $("#vista").scrollTop = 0;
+}
+window.addEventListener("hashchange", () => { cerrarFicha(); mostrar(); });
+
+async function cargar() {
+  try {
+    const e = await api("/api/estado");
+    if (!e.cargado) {
+      $("#vista").innerHTML = '<div class="vacio"><h2>Todavía no hay datos</h2><p>En la ventana de Matriz PP elija la matriz por parroquias y pulse «Cargar y cruzar».<br>Esta página se actualiza sola.</p></div>';
+    } else if (e.version !== S.version) {
+      S.datos = await api("/api/datos"); S.version = e.version; S.hojas = {};
+      $("#archivo").textContent = S.datos.archivo;
+      const n = S.datos.hallazgos.length + S.datos.no_en_matriz.filter((x) => x.pista).length;
+      $("#n-alertas").textContent = n ? String(n) : "";
+      mostrar();
+    }
+  } catch (err) {
+    if (!S.datos) $("#vista").innerHTML = `<div class="vacio"><h2>No hay conexión con el programa</h2><p>Abra esta página desde el botón «Abrir tablero» de Matriz PP.<br>(${esc(err.message)})</p></div>`;
+  }
+}
+$("#b-exportar").onclick = async () => {
+  const b = $("#b-exportar"); b.disabled = true; b.textContent = "Exportando...";
+  try { const r = await api("/api/exportar", { method: "POST" }); aviso("Excel guardado: " + r.ruta, 6000); }
+  catch (e) { aviso("No se pudo exportar: " + e.message, 6000); }
+  finally { b.disabled = false; b.textContent = "Exportar Excel"; }
+};
+if (location.hash.startsWith("#clave=")) history.replaceState(null, "", "#/");
+cargar();
+setInterval(cargar, 3000);

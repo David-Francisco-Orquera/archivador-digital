@@ -229,3 +229,61 @@ def test_letra_contrasta_con_el_fondo():
     assert ventana.letra_para(None) == "000000"          # celda sin color = papel blanco
     it = ventana._celda("x", "000000", letra="000000")   # letra negra sobre negro: se corrige
     assert it.foreground().color().name().upper() == "#FFFFFF"
+
+
+
+# ------------------------------------------------------------------ tablero en el navegador
+def test_datos_web_agrupa_por_obra(datos):
+    from app import nucleo
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
+    d = nucleo.datos_web(p)
+    uno = next(o for o in d["obras"] if o["barrio"] == "BARRIO UNO")
+    assert [a["anio"] for a in uno["anios"]] == [2024, 2025] and uno["total"] == 3000
+    assert uno["grupo"] == "ejecutado" and uno["paso"] == 5 and uno["con_sercop"]
+    dos = next(o for o in d["obras"] if o["barrio"] == "BARRIO DOS")
+    assert dos["grupo"] == "pendiente" and dos["paso"] == 1
+    par = d["parroquias"][0]
+    assert par["nombre"] == "PRUEBA NORTE" and par["grupos"]["ejecutado"] == 3000
+    assert nucleo.etapa("CONVENIO") == (None, "convenio")
+
+
+def test_servidor_pide_clave_y_entrega_datos(datos, tmp_path):
+    import urllib.error
+    import urllib.request
+    from app import nucleo, servidor
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
+    s = servidor.Servidor()
+    try:
+        base = f"http://127.0.0.1:{s.http.server_address[1]}"
+
+        def pedir(ruta, clave=True, metodo="GET"):
+            req = urllib.request.Request(base + ruta, method=metodo, headers={"X-Clave": s.clave} if clave else {})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.read()
+        assert b"Matriz PP" in pedir("/", clave=False)                  # la página se sirve
+        assert b"vistaTablero" in pedir("/app.js", clave=False)
+        with pytest.raises(urllib.error.HTTPError):                     # los datos, solo con la clave
+            pedir("/api/datos", clave=False)
+        with pytest.raises(urllib.error.HTTPError):
+            pedir("/../app/nucleo.py", clave=False)
+        assert json.loads(pedir("/api/estado"))["cargado"] is False
+        s.estado.poner(p)
+        assert len(json.loads(pedir("/api/datos"))["obras"]) == 3
+        h = json.loads(pedir("/api/hoja?nombre=PRUEBA%20NORTE"))
+        assert h["filas"] > 5 and any(c[3] == "FFFF00" for c in h["celdas"])
+        s.estado.al_exportar = lambda: nucleo.exportar(p, tmp_path / "web.xlsx")
+        assert json.loads(pedir("/api/exportar", metodo="POST"))["ruta"].endswith("web.xlsx")
+    finally:
+        s.apagar()
+
+
+def test_resumen_de_la_matriz(tmp_path):
+    from app import lectura
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "RESUMEN"
+    ws.append(["EJECUCIÓN DEL PP"])
+    ws.append(["PARROQUIA", "EJECUTADO", "POR EJECUTAR"])
+    ws.append(["LITA ", 0.59, 0.41])
+    wb.save(tmp_path / "r.xlsx")
+    assert lectura.leer_resumen(tmp_path / "r.xlsx") == {"LITA": 0.59}

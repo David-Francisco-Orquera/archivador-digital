@@ -16,3 +16,14 @@ def _sin_cuadros(monkeypatch):
     for nombre in ("getOpenFileName", "getOpenFileNames", "getSaveFileName"):
         monkeypatch.setattr(QFileDialog, nombre, staticmethod(falla))
     monkeypatch.setattr(QInputDialog, "getInt", staticmethod(falla))
+
+
+@pytest.fixture(autouse=True)
+def _sin_navegador(monkeypatch):
+    """Las pruebas nunca abren el navegador ni archivos."""
+    try:
+        from app import servidor, ventana
+    except Exception:  # noqa: BLE001
+        return
+    monkeypatch.setattr(servidor, "abrir_en_navegador", lambda url: None)
+    monkeypatch.setattr(ventana.Ventana, "_abrir_archivo", staticmethod(lambda ruta: None))

@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Matriz PP</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="barra">
+  <a class="marca" href="#/">
+    <span class="logo" aria-hidden="true">PP</span>
+    <span><b>Matriz PP</b><small id="archivo">Presupuesto Participativo · Ibarra</small></span>
+  </a>
+  <nav class="menu" aria-label="Secciones">
+    <a href="#/" data-ruta="tablero">Tablero</a>
+    <a href="#/comparar" data-ruta="comparar">Programa y Excel</a>
+    <a href="#/alertas" data-ruta="alertas">Alertas <span class="contador" id="n-alertas"></span></a>
+  </nav>
+  <div class="acciones">
+    <button class="boton" id="b-tema" title="Cambiar tema claro / oscuro" aria-label="Cambiar tema"></button>
+    <button class="boton primario" id="b-exportar">Exportar Excel</button>
+  </div>
+</header>
+<main id="vista" tabindex="-1">
+  <div class="vacio"><div class="girando"></div><p>Cargando...</p></div>
+</main>
+<aside id="ficha" class="ficha" aria-hidden="true">
+  <div class="ficha-fondo" data-cerrar></div>
+  <div class="ficha-panel" role="dialog" aria-modal="true" aria-labelledby="ficha-titulo">
+    <button class="cerrar" data-cerrar aria-label="Cerrar">×</button>
+    <div id="ficha-cuerpo"></div>
+  </div>
+</aside>
+<div id="aviso" class="aviso" role="status" aria-live="polite"></div>
+<script src="app.js"></script>
+</body>
+</html>

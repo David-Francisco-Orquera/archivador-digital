@@ -25,8 +25,10 @@ USO
    contratos y convenios, los formatos de inversión (FI) y la lista del SERCOP.
 3. «Actualizar SERCOP...» baja los procesos del Municipio desde la API pública de datos abiertos del
    SERCOP (la primera vez tarda; lo ya bajado se guarda y no se repite).
-4. «Cargar y cruzar». A la izquierda: las obras (verde = con proceso SERCOP, amarillo = revisar,
-   naranja = sugerido). A la derecha: la matriz tal como está en su Excel. Clic en una obra = la marca.
+4. «Cargar y cruzar»: se abre el TABLERO en su navegador (Edge, Chrome, Firefox, el que tenga; sin internet).
+   Tablero por parroquia, ficha de cada obra, «Programa y Excel» (las obras junto a la hoja tal como está
+   en su Excel) y «Alertas». El botón «Abrir tablero» lo vuelve a abrir. La ventana también muestra las
+   tablas clásicas (verde = con proceso SERCOP, amarillo = revisar, naranja = sugerido).
 5. «Exportar Excel» guarda en Documentos\\{NOMBRE}\\Exportados una COPIA de su matriz con el mismo
    formato, notas del SERCOP en las observaciones y hojas nuevas al final. Su Excel no se toca.
 
@@ -37,5 +39,5 @@ el programa, cambia los archivos y lo vuelve a abrir. Sus datos (Documentos\\{NO
 
 if __name__ == "__main__":
     armar(Paquete(nombre=EXE, script=AQUI / "MatrizPP.pyw", carpeta=AQUI, version=VERSION, titulo=NOMBRE,
-                  leeme=LEEME, con_tesseract=False, usa_office=False,
+                  leeme=LEEME, datos=[(AQUI / "web", "web")], con_tesseract=False, usa_office=False,
                   actualizacion={"repo": DESCARGAS, "etiqueta": ETIQUETA}))

@@ -15,12 +15,12 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QGridL
                                QLabel, QLineEdit, QListWidget, QSplitter, QTableWidget, QTableWidgetItem,
                                QTabWidget, QTextEdit, QVBoxLayout, QWidget)
 
-from piezas import rutas
+from piezas import cierre, rutas
 from piezas import ventana_qt as vq
 from piezas.caducidad import Caducidad
 from piezas.diagnostico import Diagnostico
 
-from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, ficticio, nucleo, sercop, vista_excel  # noqa: F401
+from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, ficticio, nucleo, sercop, servidor, vista_excel  # noqa: F401
 
 rutas.NOMBRE = NOMBRE
 FILTRO_XLSX = "Excel (*.xlsx *.xlsm)"
@@ -115,7 +115,15 @@ class Ventana(vq.VentanaBase):
         self.cuerpo.addLayout(caja)
 
         acciones = QHBoxLayout()
+        self.servidor = servidor.Servidor()
+        self.servidor.estado.al_exportar = self._exportar_desde_tablero
+        cierre.al_cerrar(self.servidor.apagar)
+        self._tablero_abierto = False
         self.boton("Cargar y cruzar", self.cargar, acciones, "Lee los Excel y los cruza con contratos y SERCOP")
+        b = self.boton("Abrir tablero", self.abrir_tablero, acciones,
+                       "Abre la vista bonita en su navegador (Edge, Chrome, Firefox...): tablero, fichas y Excel al lado")
+        b.setStyleSheet("QPushButton { background: #2563eb; color: white; font-weight: bold; padding: 6px 16px; "
+                        "border-radius: 6px; } QPushButton:hover { background: #1d4ed8; }")
         self.boton("Actualizar SERCOP...", self.actualizar_sercop, acciones,
                    "Baja de la API pública del SERCOP los procesos de los años que elija (tarda)")
         self.b_detener = self.boton("Detener SERCOP", self.detener_sercop, acciones,
@@ -246,8 +254,38 @@ class Ventana(vq.VentanaBase):
         self.en_segundo_plano(nucleo.cargar, par, self._ruta("contratos"), self._ruta("sercop"), self._ruta("fi"),
                               al_terminar=self.mostrar)
 
+    def abrir_tablero(self):
+        self._tablero_abierto = True
+        servidor.abrir_en_navegador(self.servidor.direccion)
+
+    def _exportar_desde_tablero(self):
+        """La llama el tablero (desde el hilo del servidor): exporta y abre el Excel."""
+        p = self.servidor.estado.proyecto
+        nombre = f"{Path(p.ruta_parroquias).stem} actualizado {dt.datetime.now():%Y-%m-%d %H%M}.xlsx"
+        destino = nucleo.exportar(p, rutas.carpeta_trabajo() / "Exportados" / rutas.nombre_archivo_seguro(nombre))
+        self._abrir_archivo(destino)
+        return destino
+
+    @staticmethod
+    def _abrir_archivo(ruta) -> None:
+        import os
+        if os.name == "nt":
+            try:
+                os.startfile(str(ruta))  # noqa: S606
+            except OSError:
+                pass
+
+    def guardar_estado(self) -> None:
+        self.alto_sercop.set()          # si estaba bajando del SERCOP, que pare y guarde
+
     def mostrar(self, p: nucleo.Proyecto):
         self.proy = p
+        try:
+            self.servidor.estado.poner(p)
+        except Exception as e:  # noqa: BLE001
+            self.error(f"No se pudo preparar el tablero: {e}")
+        if not self._tablero_abierto:
+            self.abrir_tablero()
         for combo, items in ((self.f_parroquia, ["Todas"] + p.parroquias()),
                              (self.f_anio, ["Todos"] + [str(a) for a in p.anios()])):
             combo.blockSignals(True)

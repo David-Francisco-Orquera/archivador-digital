@@ -314,3 +314,72 @@ def resumen(p: Proyecto) -> list[dict]:
                     "valor": float(sum(r["valor"] for r in fs)),
                     "estados": collections.Counter(r["estado"] or "(sin observación)" for r in fs)})
     return out
+
+
+# ------------------------------------------------------------------ datos para la página (tablero)
+ETAPAS = ["Priorizada", "Proyectos", "Proceso SERCOP", "Adjudicada", "En ejecución", "Acta provisional",
+          "Acta definitiva"]
+_ETAPA = {"": 0, "SIN ESTADO": 0, "PENDIENTE (EN ESTUDIOS / ENVIADO)": 1, "EN PROCESO SERCOP": 2,
+          "ADJUDICADO": 3, "CON CONTRATO (sin estado escrito)": 3, "EN EJECUCIÓN": 4, "EJECUTADO": 5,
+          "ACTA PROVISIONAL": 5, "EN LIQUIDACIÓN": 5, "ACTA DEFINITIVA": 6}
+_GRUPO_ESPECIAL = {"CONVENIO": "convenio", "GASTO CORRIENTE": "gasto", "CAMBIO DE PRIORIZACIÓN": "alerta",
+                   "SUSPENDIDO": "alerta", "NO SE EJECUTÓ": "alerta"}
+
+
+def etapa(estado: str) -> tuple[int | None, str]:
+    """(paso 0..6 o None, grupo): grupo = ejecutado / en_marcha / pendiente / alerta / convenio / gasto."""
+    if estado in _GRUPO_ESPECIAL:
+        return None, _GRUPO_ESPECIAL[estado]
+    paso = _ETAPA.get(estado, 0)
+    return paso, "ejecutado" if paso >= 5 else "en_marcha" if paso >= 2 else "pendiente"
+
+
+def datos_web(p: Proyecto) -> dict:
+    """Todo lo que la página necesita, ya agrupado por obra (una obra = una fila de la matriz)."""
+    por_id: dict[str, dict] = {}
+    for o in p.obras:
+        por_id[o.id] = {"id": o.id, "parroquia": o.parroquia, "hoja": o.hoja, "fila": o.fila, "seccion": o.seccion,
+                        "barrio": o.barrio, "obra": o.obra, "sector": o.sector, "anios": [], "total": 0.0,
+                        "col_valor": {str(k): v for k, v in o.col_valor.items()}}
+    for r in p.filas:
+        o = por_id.get(r["id"])
+        if o is None:
+            continue
+        paso, grupo = etapa(r["estado"])
+        o["anios"].append({"anio": r["anio"], "valor": r["valor"], "estado": r["estado"] or "Sin observación",
+                           "paso": paso, "grupo": grupo, "observacion": r["observacion"], "contrato": r["contrato"],
+                           "proceso": r["proceso"], "convenio": r["convenio"], "metodo": r["metodo"],
+                           "detalle_hoja": r["detalle_hoja"], "detalle_obra": r["detalle_obra"],
+                           "priorizado_contrato": r["priorizado_contrato"], "sercop_desc": r["sercop_desc"],
+                           "sercop_monto": r["sercop_monto"], "sercop_fecha": r["sercop_fecha"],
+                           "sercop_tipo": r["sercop_tipo"], "revisar": r["revisar"], "color": color_fila(r) or ""})
+        o["total"] += r["valor"] or 0
+    obras = [o for o in por_id.values() if o["anios"]]
+    for o in obras:
+        o["anios"].sort(key=lambda a: a["anio"])
+        con_valor = [a for a in o["anios"] if a["valor"]] or o["anios"]
+        ultimo = con_valor[-1]
+        o["estado"], o["paso"], o["grupo"] = ultimo["estado"], ultimo["paso"], ultimo["grupo"]
+        o["revisar"] = sum(1 for a in o["anios"] if a["revisar"])
+        o["con_sercop"] = any(a["sercop_desc"] for a in o["anios"])
+    try:
+        resumen = L.leer_resumen(p.ruta_parroquias)
+    except Exception:  # noqa: BLE001
+        resumen = {}
+    parroquias = []
+    for par in p.parroquias():
+        mias = [o for o in obras if o["parroquia"] == par]
+        grupos = collections.Counter()
+        for o in mias:
+            for a in o["anios"]:
+                grupos[a["grupo"]] += a["valor"] or 0
+        parroquias.append({"nombre": par, "hoja": p.hoja_de(par), "obras": len(mias),
+                           "total": round(sum(grupos.values()), 2), "grupos": dict(grupos),
+                           "revisar": sum(o["revisar"] for o in mias),
+                           "con_sercop": sum(1 for o in mias if o["con_sercop"]),
+                           "resumen": resumen.get(L.norm(par))})
+    return {"archivo": p.ruta_parroquias.name, "parroquias": parroquias, "obras": obras, "etapas": ETAPAS,
+            "anios": p.anios(), "no_en_matriz": p.no_en_matriz, "hallazgos": p.hallazgos, "fi": p.fi,
+            "avisos": p.avisos, "n_sercop": p.n_sercop, "n_municipio": p.n_municipio,
+            "con_sercop": bool(p.ruta_sercop and p.ruta_sercop.exists()),
+            "con_contratos": bool(p.ruta_contratos)}
