@@ -41,6 +41,22 @@ async function api(ruta, opciones = {}) {
   return j;
 }
 
+/* números que suben solos (0 → valor) */
+function animarNumeros(raiz = document) {
+  const reducir = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  raiz.querySelectorAll("[data-num]").forEach((el) => {
+    const fin = Number(el.dataset.num) || 0;
+    if (reducir || !fin) { el.textContent = String(fin); return; }
+    const t0 = performance.now(), dur = 700;
+    const paso = (t) => {
+      const k = Math.min(1, (t - t0) / dur), e = 1 - Math.pow(1 - k, 3);
+      el.textContent = String(Math.round(fin * e));
+      if (k < 1) requestAnimationFrame(paso);
+    };
+    requestAnimationFrame(paso);
+  });
+}
+
 /* ------------------------------------------------------------------ tema */
 function ponerTema(t) {
   document.documentElement.dataset.tema = t;
@@ -89,8 +105,8 @@ function textoEjecutado(p, s) {
 }
 function barra(g, total) {
   return '<div class="barra-apilada" role="img" aria-label="Distribución por estado">' +
-    ORDEN_GRUPOS.filter((k) => g[k]).map((k) =>
-      `<i class="c-${k}" style="width:${(g[k] / total) * 100}%" title="${GRUPOS[k]}: ${dinero(g[k])}"></i>`).join("") + "</div>";
+    ORDEN_GRUPOS.filter((k) => g[k]).map((k, i) =>
+      `<i class="c-${k}" style="width:${(g[k] / total) * 100}%;--i:${i}" title="${GRUPOS[k]}: ${dinero(g[k])}"></i>`).join("") + "</div>";
 }
 function leyenda() {
   return '<div class="leyenda">' + ORDEN_GRUPOS.map((k) => `<span><i class="punto c-${k}"></i>${GRUPOS[k]}</span>`).join("") +
@@ -130,34 +146,35 @@ function vistaTablero() {
     <div class="encabezado"><div><h1>Tablero del Presupuesto Participativo</h1>
       <p class="sub">${d.parroquias.length} parroquias · ${todas.length} obras priorizadas · ${esc(d.archivo)}</p></div>${chipsAnio()}</div>
     <div class="kpis">
-      <div class="kpi"><small>Inversión priorizada</small><b>${corto(total)}</b><span>${dinero(total)}</span></div>
-      <div class="kpi"><small><i class="punto c-ejecutado"></i>Ejecutado según la matriz${S.anio === "todos" ? "" : " " + S.anio}</small><b>${ejecM === null ? "—" : ejecM + " %"}</b><span>promedio de las parroquias, según su inversión</span></div>
-      <div class="kpi"><small><i class="punto c-ejecutado"></i>Obra terminada (observaciones)</small><b>${pct(g.ejecutado || 0, total)} %</b><span>${corto(g.ejecutado || 0)}</span></div>
-      <div class="kpi"><small><i class="punto c-en_marcha"></i>En marcha</small><b>${pct(g.en_marcha || 0, total)} %</b><span>${corto(g.en_marcha || 0)}</span></div>
-      <div class="kpi"><small><i class="punto c-pendiente"></i>Pendiente</small><b>${pct(g.pendiente || 0, total)} %</b><span>${corto(g.pendiente || 0)}</span></div>
-      <div class="kpi"><small><i class="punto" style="background:var(--revisar)"></i>Para revisar</small><b>${revisar}</b><span>obra-año con algo raro</span></div>
+      <div class="kpi anima" style="--i:0"><small>Inversión priorizada</small><b>${corto(total)}</b><span>${dinero(total)}</span></div>
+      <div class="kpi anima" style="--i:1"><small><i class="punto c-ejecutado"></i>Ejecutado según la matriz${S.anio === "todos" ? "" : " " + S.anio}</small><b>${ejecM === null ? "—" : `<span data-num="${ejecM}">0</span> %`}</b><span>promedio de las parroquias, según su inversión</span></div>
+      <div class="kpi anima" style="--i:2"><small><i class="punto c-ejecutado"></i>Obra terminada (observaciones)</small><b><span data-num="${pct(g.ejecutado || 0, total)}">0</span> %</b><span>${corto(g.ejecutado || 0)}</span></div>
+      <div class="kpi anima" style="--i:3"><small><i class="punto c-en_marcha"></i>En marcha</small><b><span data-num="${pct(g.en_marcha || 0, total)}">0</span> %</b><span>${corto(g.en_marcha || 0)}</span></div>
+      <div class="kpi anima" style="--i:4"><small><i class="punto c-pendiente"></i>Pendiente</small><b><span data-num="${pct(g.pendiente || 0, total)}">0</span> %</b><span>${corto(g.pendiente || 0)}</span></div>
+      <div class="kpi anima" style="--i:5"><small><i class="punto" style="background:var(--revisar)"></i>Para revisar</small><b data-num="${revisar}">0</b><span>obra-año con algo raro</span></div>
     </div>
     ${leyenda()}
-    <div class="parroquias">${d.parroquias.map((p) => {
+    <div class="parroquias">${d.parroquias.map((p, i) => {
       const obras = todas.filter((o) => o.parroquia === p.nombre);
       const s = sumaGrupos(obras), rv = obras.reduce((n, o) => n + aniosDe(o).filter((a) => a.revisar).length, 0);
-      return `<button class="parroquia" data-par="${esc(p.nombre)}">
-        ${(() => { const t = textoEjecutado(p, s); return `<div class="fila1"><h3>${esc(p.nombre)}</h3><span class="pct">${t.num}<span class="pc">%</span><small>${t.lbl}</small></span></div>
+      return `<button class="parroquia anima" style="--i:${i + 4}" data-par="${esc(p.nombre)}">
+        ${(() => { const t = textoEjecutado(p, s); return `<div class="fila1"><h3>${esc(p.nombre)}</h3><span class="pct"><span data-num="${t.num}">0</span><span class="pc">%</span><small>${t.lbl}</small></span></div>
         <div class="monto">${dinero(s.total)}</div>${s.total ? barra(s.g, s.total) : '<div class="barra-apilada"></div>'}
         <div class="suya">${esc(t.nota)}</div>`; })()}
         <div class="datos"><span>${obras.length} obras</span><span>${p.con_sercop} con proceso SERCOP</span>
         ${rv ? `<span class="etiqueta e-revisar">${rv} a revisar</span>` : ""}</div></button>`;
     }).join("")}</div>`;
   enganchar(v, vistaTablero);
+  animarNumeros(v);
   v.querySelectorAll("[data-par]").forEach((b) => (b.onclick = () => (location.hash = "#/p/" + encodeURIComponent(b.dataset.par))));
 }
 
-function tarjetaObra(o) {
+function tarjetaObra(o, i = 0) {
   const as = aniosDe(o);
   const g = grupoDeObra(o), total = as.reduce((s, a) => s + (a.valor || 0), 0);
   const paso = (as.filter((a) => a.valor).slice(-1)[0] || o).paso;
   const rv = as.filter((a) => a.revisar).length;
-  return `<button class="obra" data-id="${esc(o.id)}">
+  return `<button class="obra anima" style="--i:${Math.min(i, 25)}" data-id="${esc(o.id)}">
     <span class="franja c-${g}"></span>
     <span><div class="nombre">${esc(o.obra)}</div><div class="barrio">${esc(o.barrio)} · ${esc(o.sector)} · fila ${o.fila}</div>
       ${rv ? `<div class="aviso-revisar">▲ ${rv} cosa(s) para revisar</div>` : ""}</span>
@@ -176,10 +193,10 @@ function vistaParroquia(par, soloLista) {
   const lista = () => {
     let html = "", barrio = null;
     const orden = [...obras].sort((a, b) => a.fila - b.fila);
-    for (const o of orden) {
+    orden.forEach((o, i) => {
       if (o.seccion !== barrio) { barrio = o.seccion; html += `<div class="grupo-barrio">${esc(barrio || "Obras")}</div>`; }
-      html += tarjetaObra(o);
-    }
+      html += tarjetaObra(o, i);
+    });
     return html || '<div class="vacio"><p>No hay obras con esos filtros.</p></div>';
   };
   if (soloLista && $("#lista-obras")) {
@@ -337,6 +354,7 @@ function marcar(fila, desdeLista) {
   const tr = document.querySelector(`table.excel tr[data-f="${fila}"]`);
   const o = S.datos.obras.find((x) => x.parroquia === S.par && x.fila === fila);
   if (tr) {
+    void tr.offsetWidth;
     tr.classList.add("marcada");
     if (o && S.anio !== "todos" && o.col_valor[S.anio]) {
       const td = tr.querySelector(`td[data-c="${o.col_valor[S.anio]}"]`); if (td) td.classList.add("celda-marcada");
@@ -456,7 +474,9 @@ function mostrar() {
   else if (r.vista === "alertas") vistaAlertas();
   else if (r.vista === "reparar") vistaReparar();
   else vistaTablero();
-  $("#vista").scrollTop = 0;
+  const v = $("#vista");
+  v.classList.remove("vista-entra"); void v.offsetWidth; v.classList.add("vista-entra");
+  v.scrollTop = 0;
 }
 window.addEventListener("hashchange", () => { cerrarFicha(); mostrar(); });
 

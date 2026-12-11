@@ -249,3 +249,33 @@ table.excel tr.obra-fila:hover td.nf { background: #cfe0ff; }
 .tarjeta.listo { border-color: var(--ejecutado); background: var(--ejecutado-suave); }
 .tarjeta.listo h2 { color: var(--ejecutado-texto); }
 .ruta { font-family: Consolas, monospace; font-size: 12.5px; padding: 4px 0; color: var(--texto); word-break: break-all; }
+
+/* ------------------------------------------------------------------ animaciones */
+@keyframes aparecer { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@keyframes crecer { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@keyframes latido { 0% { box-shadow: 0 0 0 0 rgba(37,99,235,.45); } 100% { box-shadow: 0 0 0 14px rgba(37,99,235,0); } }
+@keyframes brillo { 0%, 100% { background-color: transparent; } 35% { background-color: rgba(245,158,11,.28); } }
+.vista-entra { animation: aparecer .35s ease-out backwards; }
+.anima { animation: aparecer .45s cubic-bezier(.2,.7,.2,1) backwards; animation-delay: calc(var(--i, 0) * 35ms); }
+.barra-apilada i { transform-origin: left center; animation: crecer .7s cubic-bezier(.2,.7,.2,1) backwards; animation-delay: calc(.15s + var(--i, 0) * 35ms); }
+.parroquia, .obra, .kpi, .chip, .boton, .opcion, .lista-c .item { transition: transform .18s ease, border-color .18s ease, background-color .18s ease, box-shadow .18s ease, color .18s ease; }
+.parroquia:hover { box-shadow: 0 8px 22px rgba(16,24,40,.12); }
+.obra:hover { transform: translateX(3px); }
+.kpi:hover { transform: translateY(-2px); }
+.chip:active, .boton:active { transform: scale(.96); }
+.menu a { transition: background-color .2s ease, color .2s ease; }
+.lista-c .item.sel { animation: latido .7s ease-out; }
+table.excel tr.marcada td:not(.nf) { animation: brillo 1.2s ease-out; }
+.ficha .ficha-panel { transition: transform .32s cubic-bezier(.2,.8,.2,1); }
+.ficha.abierta .ficha-panel > * { animation: aparecer .4s ease-out both; animation-delay: .08s; }
+.ruta-pasos .paso.si .bola { animation: aparecer .35s ease-out both; }
+.ruta-pasos .paso:nth-child(2) .bola { animation-delay: .06s; } .ruta-pasos .paso:nth-child(3) .bola { animation-delay: .12s; }
+.ruta-pasos .paso:nth-child(4) .bola { animation-delay: .18s; } .ruta-pasos .paso:nth-child(5) .bola { animation-delay: .24s; }
+.ruta-pasos .paso:nth-child(6) .bola { animation-delay: .30s; } .ruta-pasos .paso:nth-child(7) .bola { animation-delay: .36s; }
+.ruta-pasos .paso.actual .bola { animation: aparecer .35s ease-out both .36s, latido 1.6s ease-out 1s 2; }
+html { transition: background-color .3s ease; }
+body, .barra, .tarjeta, .kpi, .parroquia, .obra, .panel { transition: background-color .3s ease, border-color .3s ease, color .3s ease; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+.kpi b [data-num], .parroquia .pct [data-num] { font-size: inherit; color: inherit; display: inline; }
