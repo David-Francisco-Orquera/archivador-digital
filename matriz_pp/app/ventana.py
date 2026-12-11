@@ -324,14 +324,22 @@ class Ventana(vq.VentanaBase):
             for j, v in enumerate([f["proceso"], f["fecha"], f["tipo"], f["descripcion"], _dinero(f["monto"]),
                                    f["pista"]]):
                 self.t_sercop.setItem(i, j, _celda(v, fondo, derecha=j == 4))
+        self.t_sercop.setWordWrap(True)
         self.t_sercop.setColumnWidth(3, 420)
-        self.t_fi.setRowCount(len(p.fi))
-        for i, f in enumerate(p.fi):
+        self.t_sercop.setColumnWidth(5, 260)
+        self.t_sercop.resizeRowsToContents()
+        filas_fi = sorted(p.fi, key=lambda f: not f["revisar"])          # lo que hay que revisar, primero
+        self.t_fi.setRowCount(len(filas_fi))
+        for i, f in enumerate(filas_fi):
             fondo = nucleo.AMARILLO if f["revisar"] else nucleo.VERDE
             for j, v in enumerate([f["fi"], f["fila_fi"], f["barrio_fi"], f["obra_fi"], _dinero(f["valor_fi"]),
                                    f["fila_matriz"], f["barrio_matriz"], f["obra_matriz"],
                                    _dinero(f["valor_matriz"]), f["revisar"]]):
                 self.t_fi.setItem(i, j, _celda(v, fondo, derecha=j in (4, 8)))
+        self.t_fi.setWordWrap(True)
+        for j, ancho in enumerate([70, 50, 140, 260, 90, 60, 140, 260, 90, 300]):
+            self.t_fi.setColumnWidth(j, ancho)
+        self.t_fi.resizeRowsToContents()
         self.l_errores.clear()
         self.l_errores.addItems(p.hallazgos or ["No se encontraron problemas en las fórmulas ni en los totales."])
         self.pestanas.setTabText(2, f"SERCOP no en matriz ({len(p.no_en_matriz)})")

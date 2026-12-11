@@ -366,6 +366,10 @@ def datos_web(p: Proyecto) -> dict:
         resumen = L.leer_resumen(p.ruta_parroquias)
     except Exception:  # noqa: BLE001
         resumen = {}
+    try:
+        avance = L.leer_avance_anios(p.ruta_parroquias)
+    except Exception:  # noqa: BLE001
+        avance = {}
     parroquias = []
     for par in p.parroquias():
         mias = [o for o in obras if o["parroquia"] == par]
@@ -377,7 +381,8 @@ def datos_web(p: Proyecto) -> dict:
                            "total": round(sum(grupos.values()), 2), "grupos": dict(grupos),
                            "revisar": sum(o["revisar"] for o in mias),
                            "con_sercop": sum(1 for o in mias if o["con_sercop"]),
-                           "resumen": resumen.get(L.norm(par))})
+                           "resumen": resumen.get(L.norm(par)),
+                           "avance_anios": {str(k): v for k, v in avance.get(p.hoja_de(par), {}).items()}})
     return {"archivo": p.ruta_parroquias.name, "parroquias": parroquias, "obras": obras, "etapas": ETAPAS,
             "anios": p.anios(), "no_en_matriz": p.no_en_matriz, "hallazgos": p.hallazgos, "fi": p.fi,
             "avisos": p.avisos, "n_sercop": p.n_sercop, "n_municipio": p.n_municipio,

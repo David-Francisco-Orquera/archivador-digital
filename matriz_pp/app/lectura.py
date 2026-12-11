@@ -239,3 +239,48 @@ def leer_resumen(ruta) -> dict:
         if isinstance(nombre, str) and isinstance(v, (int, float)) and 0 <= v <= 1:
             out[norm(nombre)] = float(v)
     return out
+
+
+def leer_avance_anios(ruta) -> dict:
+    """{hoja: {año: fracción ejecutada}} del cuadro que la Dirección tiene debajo del TOTAL GENERAL de cada
+    parroquia (montos «EJECUTADO» y «POR EJECUTAR» por año). Fracción = ejecutado / (ejecutado + por ejecutar)."""
+    wb = openpyxl.load_workbook(ruta, data_only=True)
+    out = {}
+    for ws in wb.worksheets:
+        fila_tg = None
+        for fila in ws.iter_rows(max_row=min(ws.max_row, 400)):
+            if any(norm(c.value) in ("TOTAL GENERAL", "TOTAL PARROQUIAL") for c in fila[:4]):
+                fila_tg = fila[0].row
+                break
+        if fila_tg is None:
+            continue
+        montos: dict = {}
+        fracciones: dict = {}
+        for r in range(fila_tg + 1, fila_tg + 18):
+            for c in range(1, 30):
+                etiqueta = norm(ws.cell(r, c + 1).value)
+                v = ws.cell(r, c).value
+                if etiqueta not in ("EJECUTADO", "POR EJECUTAR") or not isinstance(v, (int, float)):
+                    continue
+                anio = None
+                for rr in range(r - 1, fila_tg, -1):
+                    if es_anio(ws.cell(rr, c).value):
+                        anio = int(float(ws.cell(rr, c).value))
+                        break
+                if anio is None:
+                    continue
+                destino = montos if v > 1 else fracciones      # montos en dólares o porcentaje (0 a 1)
+                destino.setdefault(anio, {})[etiqueta] = float(v)
+        res = {}
+        for anio in set(montos) | set(fracciones):
+            m = montos.get(anio, {})
+            eje, por = m.get("EJECUTADO"), m.get("POR EJECUTAR")
+            if eje is not None and (eje + (por or 0)) > 0:
+                res[anio] = eje / (eje + (por or 0))
+            elif "EJECUTADO" in fracciones.get(anio, {}):
+                res[anio] = fracciones[anio]["EJECUTADO"]
+            elif "POR EJECUTAR" in fracciones.get(anio, {}):
+                res[anio] = 1 - fracciones[anio]["POR EJECUTAR"]
+        if res:
+            out[ws.title] = res
+    return out

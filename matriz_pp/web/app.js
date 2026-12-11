@@ -72,6 +72,20 @@ function pasaFiltros(o) {
   }
   return true;
 }
+function ejecutadoMatriz(p) {
+  /* Lo que reporta la Dirección: hoja RESUMEN (todos los años) o el cuadro EJECUTADO / POR EJECUTAR de cada año. */
+  if (S.anio === "todos") return p.resumen === null || p.resumen === undefined ? null : p.resumen;
+  const v = (p.avance_anios || {})[S.anio];
+  return v === undefined ? null : v;
+}
+function textoEjecutado(p, s) {
+  const m = ejecutadoMatriz(p);
+  return m !== null
+    ? { num: Math.round(m * 100), lbl: S.anio === "todos" ? "ejecutado" : "ejecutado " + S.anio,
+        nota: (S.anio === "todos" ? "Dato de su hoja RESUMEN" : "Dato del cuadro EJECUTADO " + S.anio + " de la hoja") +
+          ` · por observaciones: ${pct(s.g.ejecutado || 0, s.total)} % terminado` }
+    : { num: pct(s.g.ejecutado || 0, s.total), lbl: "terminado", nota: "La matriz no trae este porcentaje: se calcula con las observaciones" };
+}
 function barra(g, total) {
   return '<div class="barra-apilada" role="img" aria-label="Distribución por estado">' +
     ORDEN_GRUPOS.filter((k) => g[k]).map((k) =>
@@ -104,13 +118,20 @@ function vistaTablero() {
   const d = S.datos, todas = d.obras;
   const { g, total } = sumaGrupos(todas);
   const revisar = todas.reduce((s, o) => s + aniosDe(o).filter((a) => a.revisar).length, 0);
+  let pesoM = 0, totalM = 0;
+  for (const p of d.parroquias) {
+    const m = ejecutadoMatriz(p), t = sumaGrupos(todas.filter((o) => o.parroquia === p.nombre)).total;
+    if (m !== null && t) { pesoM += m * t; totalM += t; }
+  }
+  const ejecM = totalM ? Math.round((pesoM / totalM) * 100) : null;
   const v = $("#vista");
   v.innerHTML = `
     <div class="encabezado"><div><h1>Tablero del Presupuesto Participativo</h1>
       <p class="sub">${d.parroquias.length} parroquias · ${todas.length} obras priorizadas · ${esc(d.archivo)}</p></div>${chipsAnio()}</div>
     <div class="kpis">
       <div class="kpi"><small>Inversión priorizada</small><b>${corto(total)}</b><span>${dinero(total)}</span></div>
-      <div class="kpi"><small><i class="punto c-ejecutado"></i>Obra terminada</small><b>${pct(g.ejecutado || 0, total)} %</b><span>${corto(g.ejecutado || 0)}</span></div>
+      <div class="kpi"><small><i class="punto c-ejecutado"></i>Ejecutado según la matriz${S.anio === "todos" ? "" : " " + S.anio}</small><b>${ejecM === null ? "—" : ejecM + " %"}</b><span>promedio de las parroquias, según su inversión</span></div>
+      <div class="kpi"><small><i class="punto c-ejecutado"></i>Obra terminada (observaciones)</small><b>${pct(g.ejecutado || 0, total)} %</b><span>${corto(g.ejecutado || 0)}</span></div>
       <div class="kpi"><small><i class="punto c-en_marcha"></i>En marcha</small><b>${pct(g.en_marcha || 0, total)} %</b><span>${corto(g.en_marcha || 0)}</span></div>
       <div class="kpi"><small><i class="punto c-pendiente"></i>Pendiente</small><b>${pct(g.pendiente || 0, total)} %</b><span>${corto(g.pendiente || 0)}</span></div>
       <div class="kpi"><small><i class="punto" style="background:var(--revisar)"></i>Para revisar</small><b>${revisar}</b><span>obra-año con algo raro</span></div>
@@ -120,11 +141,9 @@ function vistaTablero() {
       const obras = todas.filter((o) => o.parroquia === p.nombre);
       const s = sumaGrupos(obras), rv = obras.reduce((n, o) => n + aniosDe(o).filter((a) => a.revisar).length, 0);
       return `<button class="parroquia" data-par="${esc(p.nombre)}">
-        <div class="fila1"><h3>${esc(p.nombre)}</h3>${p.resumen !== null && p.resumen !== undefined
-          ? `<span class="pct" title="Lo que dice la hoja RESUMEN de la matriz">${Math.round(p.resumen * 100)}<small>% ejecutado</small></span>`
-          : `<span class="pct">${pct(s.g.ejecutado || 0, s.total)}<small>% terminado</small></span>`}</div>
+        ${(() => { const t = textoEjecutado(p, s); return `<div class="fila1"><h3>${esc(p.nombre)}</h3><span class="pct">${t.num}<span class="pc">%</span><small>${t.lbl}</small></span></div>
         <div class="monto">${dinero(s.total)}</div>${s.total ? barra(s.g, s.total) : '<div class="barra-apilada"></div>'}
-        ${p.resumen !== null && p.resumen !== undefined ? `<div class="suya">% de su hoja RESUMEN · obra terminada según observaciones: ${pct(s.g.ejecutado || 0, s.total)} %</div>` : ""}
+        <div class="suya">${esc(t.nota)}</div>`; })()}
         <div class="datos"><span>${obras.length} obras</span><span>${p.con_sercop} con proceso SERCOP</span>
         ${rv ? `<span class="etiqueta e-revisar">${rv} a revisar</span>` : ""}</div></button>`;
     }).join("")}</div>`;
@@ -151,7 +170,7 @@ function tarjetaObra(o) {
 function vistaParroquia(par, soloLista) {
   const d = S.datos, todas = d.obras.filter((o) => o.parroquia === par);
   const obras = todas.filter(pasaFiltros);
-  const { g, total } = sumaGrupos(todas);
+  const { g, total } = sumaGrupos(todas);   // respeta el año elegido (aniosDe)
   const v = $("#vista");
   const lista = () => {
     let html = "", barrio = null;
@@ -167,7 +186,7 @@ function vistaParroquia(par, soloLista) {
   } else {
     v.innerHTML = `
       <a class="volver" href="#/">← Todas las parroquias</a>
-      <div class="encabezado"><div><h1>${esc(par)}</h1><p class="sub">${todas.length} obras · ${dinero(total)} · ${pct(g.ejecutado || 0, total)} % terminado según las observaciones${(() => { const r = d.parroquias.find((x) => x.nombre === par); return r && r.resumen != null ? ` · ${Math.round(r.resumen * 100)} % ejecutado según su RESUMEN` : ""; })()}</p></div>
+      <div class="encabezado"><div><h1>${esc(par)}</h1><p class="sub">${(() => { const r = d.parroquias.find((x) => x.nombre === par), t = textoEjecutado(r, { g, total }); return `${todas.length} obras · ${dinero(total)} · <b>${t.num} % ${esc(t.lbl)}</b> · ${esc(t.nota)}`; })()}</p></div>
         <a class="boton" href="#/comparar/${encodeURIComponent(par)}">Ver junto al Excel →</a></div>
       <div class="tarjeta" style="margin-bottom:16px">${total ? barra(g, total) : ""}<div style="margin-top:10px">${leyenda()}</div></div>
       <div class="filtros">${chipsAnio()}</div>
@@ -335,20 +354,24 @@ function vistaAlertas() {
   const conPista = d.no_en_matriz.filter((x) => x.pista).length;
   v.innerHTML = `
     <div class="encabezado"><div><h1>Alertas</h1><p class="sub">Lo que el programa encontró para revisar. Nada se cambió en sus archivos.</p></div></div>
-    <div class="dos">
-      <div class="tarjeta"><h2>Posibles errores en las matrices (${d.hallazgos.length})</h2>
+    <div>
+      <div class="tarjeta" style="margin-bottom:16px"><h2>Posibles errores en las matrices (${d.hallazgos.length})</h2>
         ${d.hallazgos.length ? `<ul class="lista-alertas">${d.hallazgos.map((h) => `<li>${esc(h)}</li>`).join("")}</ul>` : '<p class="sub">No se encontraron problemas en fórmulas ni totales.</p>'}</div>
       <div class="tarjeta"><h2>Formato de inversión (FI) vs matriz</h2>
-        ${d.fi.length ? `<div class="tabla-alta"><table class="tabla"><thead><tr><th>Barrio FI</th><th class="num">FI</th><th class="num">Matriz</th><th>Revisar</th></tr></thead><tbody>
-        ${[...d.fi].sort((a, b) => (b.revisar ? 1 : 0) - (a.revisar ? 1 : 0)).map((f) => `<tr><td>${esc(f.barrio_fi || f.barrio_matriz)}<div class="sub clamp2" style="font-size:12px" title="${esc(f.obra_fi || f.obra_matriz)}">${esc(f.obra_fi || f.obra_matriz)}</div></td><td class="num">${dinero(f.valor_fi)}</td><td class="num">${dinero(f.valor_matriz)}</td>
-          <td>${f.revisar ? `<span class="etiqueta e-revisar">${esc(f.revisar)}</span>` : '<span class="etiqueta e-ejecutado">coincide</span>'}</td></tr>`).join("")}
+        ${d.fi.length ? `<p class="sub" style="margin:-6px 0 10px">${d.fi.filter((f) => f.revisar).length} de ${d.fi.length} filas para revisar (van primero).</p>
+        <div class="tabla-alta"><table class="tabla tabla-fi"><thead><tr><th style="width:26%">En el FI</th><th style="width:26%">En la matriz</th><th class="num" style="width:11%">Valor FI</th><th class="num" style="width:11%">Valor matriz</th><th>Revisar</th></tr></thead><tbody>
+        ${[...d.fi].sort((a, b) => (b.revisar ? 1 : 0) - (a.revisar ? 1 : 0)).map((f) => `<tr class="${f.revisar ? "fi-revisar" : ""}">
+          <td><b>${esc(f.barrio_fi) || "—"}</b><div class="sub" style="font-size:12.5px">${esc(f.obra_fi)}</div>${f.fila_fi ? `<div class="sub" style="font-size:11.5px">fila ${f.fila_fi} del FI</div>` : ""}</td>
+          <td><b>${esc(f.barrio_matriz) || "—"}</b><div class="sub" style="font-size:12.5px">${esc(f.obra_matriz)}</div>${f.fila_matriz ? `<div class="sub" style="font-size:11.5px">fila ${f.fila_matriz} de la matriz</div>` : ""}</td>
+          <td class="num">${dinero(f.valor_fi)}</td><td class="num">${dinero(f.valor_matriz)}</td>
+          <td>${f.revisar ? `<div class="nota-revisar">${esc(f.revisar)}</div>` : '<span class="etiqueta e-ejecutado">coincide</span>'}</td></tr>`).join("")}
         </tbody></table></div>` : '<p class="sub">No se cargó ningún FI.</p>'}</div>
     </div>
     <div class="tarjeta" style="margin-top:16px"><h2>Procesos de obra en el SERCOP que no aparecen en ninguna matriz (${d.no_en_matriz.length})</h2>
       <p class="sub" style="margin:-6px 0 12px">${conPista} mencionan una parroquia, un barrio o el presupuesto participativo: pueden ser obras del PP sin registrar.</p>
       ${d.no_en_matriz.length ? `<div class="tabla-alta"><table class="tabla"><thead><tr><th>Proceso</th><th>Fecha</th><th>Descripción</th><th class="num">Monto</th><th>Pista</th></tr></thead><tbody>
       ${d.no_en_matriz.map((x) => `<tr><td style="white-space:nowrap">${esc(x.proceso)}</td><td style="white-space:nowrap">${esc(x.fecha)}</td><td style="min-width:340px">${esc(x.descripcion)}</td>
-        <td class="num">${dinero(x.monto)}</td><td>${x.pista ? `<span class="etiqueta e-revisar">${esc(x.pista)}</span>` : ""}</td></tr>`).join("")}
+        <td class="num">${dinero(x.monto)}</td><td>${x.pista ? `<div class="nota-revisar">${esc(x.pista)}</div>` : ""}</td></tr>`).join("")}
       </tbody></table></div>` : `<p class="sub">${d.con_sercop ? "Todos los procesos de obra aparecen en las matrices." : "No se cargó la lista del SERCOP."}</p>`}</div>`;
 }
 
