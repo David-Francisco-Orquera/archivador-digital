@@ -113,3 +113,12 @@ __pycache__/
 /envio_whatsapp/build*/
 /envio_whatsapp/dist*/
 /envio_whatsapp/logs/
+
+# Programa aparte "Asistente de actores" (SIGM): codigo + mapas publicos de barrios. NUNCA Excel de personas,
+# registros, respaldos ni reportes (esos viven en Documentos\Asistente de actores).
+!/asistente_actores/
+/asistente_actores/**/*.xlsx
+/asistente_actores/**/*.csv
+/asistente_actores/build*/
+/asistente_actores/dist*/
+/asistente_actores/logs/
