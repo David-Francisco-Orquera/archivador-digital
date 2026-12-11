@@ -512,6 +512,22 @@ def diagnostico(silencioso: bool) -> int:
     dg.prueba("Proceso fuera de la matriz", lambda: bool(p) and len(p.no_en_matriz) == 1)
     dg.prueba("Vista de la hoja", lambda: vista_excel.cargar_hoja(d["parroquias"], "PRUEBA NORTE").filas > 0)
     dg.prueba("Exportar copia", lambda: nucleo.exportar(p, tmp / "export.xlsx").exists())
+
+    def tablero():
+        import urllib.request
+        assert (servidor.carpeta_web() / "index.html").exists(), "falta la página del tablero"
+        s = servidor.Servidor()
+        try:
+            s.estado.poner(p)
+            base = f"http://127.0.0.1:{s.http.server_address[1]}"
+            with urllib.request.urlopen(base + "/", timeout=10) as r:
+                assert b"Matriz PP" in r.read()
+            req = urllib.request.Request(base + "/api/datos", headers={"X-Clave": s.clave})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return f"{len(json.loads(r.read())['obras'])} obras en el tablero"
+        finally:
+            s.apagar()
+    dg.prueba("Tablero en el navegador", tablero)
     dg.prueba("Carpeta de trabajo", lambda: str(rutas.carpeta_trabajo()))
     dg.prueba("Fecha de caducidad", lambda: ULTIMO_DIA)
     return dg.terminar(silencioso)
