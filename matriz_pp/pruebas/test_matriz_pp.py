@@ -369,3 +369,13 @@ def test_exportar_todo_saca_las_dos_matrices(tmp_path, datos):
     assert len(hechos) == 2 and all(h.exists() for h in hechos)
     wb = openpyxl.load_workbook(hechos[1])
     assert "COTO-GADM-IBARRA-2099-001" in wb["RESUMEN"]["B5"].comment.text
+
+
+def test_caducidad_15_de_junio_2027(tmp_path):
+    import datetime as dt
+    from app import NOMBRE, ULTIMO_DIA
+    from piezas.caducidad import Caducidad
+    assert ULTIMO_DIA == "2027-06-15"
+    cad = Caducidad(NOMBRE, ULTIMO_DIA, sitios=[tmp_path / "a.dat", tmp_path / "b.bin"])
+    assert cad.estado(hoy=dt.date(2027, 6, 15))["vigente"] is True
+    assert cad.estado(hoy=dt.date(2027, 6, 16))["vigente"] is False

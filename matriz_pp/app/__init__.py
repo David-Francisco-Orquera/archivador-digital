@@ -1,4 +1,4 @@
 NOMBRE = "Matriz PP"             # nombre para la gente (también el de Documentos\<NOMBRE>)
 EXE = "MatrizPP"                 # nombre del .exe, sin espacios
-VERSION = "2.4"
-ULTIMO_DIA = "2026-12-30"        # último día que el programa SÍ funciona (después ya no abre)
+VERSION = "2.5"
+ULTIMO_DIA = "2027-06-15"        # último día que SÍ funciona (David 2026-12-11: hasta el 15/06/2027); después no abre
