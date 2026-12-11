@@ -31,13 +31,16 @@ class Cliente:
         self._ultimo = 0.0
         self.errores: list[str] = []
 
-    def pedir(self, endpoint: str, params: dict, nombre: str, renovar: bool = False) -> dict:
+    def pedir(self, endpoint: str, params: dict, nombre: str, renovar: bool = False, sin_red: bool = False,
+              detener=lambda: False) -> dict:
         archivo = self.crudo / f"{nombre}.json"
-        if archivo.exists() and not (renovar and time.time() - archivo.stat().st_mtime > 86400):
+        if archivo.exists() and (sin_red or not (renovar and time.time() - archivo.stat().st_mtime > 86400)):
             try:
                 return json.loads(archivo.read_text(encoding="utf-8"))
             except ValueError:
                 pass
+        if sin_red or detener():
+            return {"_error": "detenido"}
         url = BASE + endpoint + "?" + urllib.parse.urlencode(params)
         for intento in range(4):
             espera = ESPERA - (time.time() - self._ultimo)
@@ -56,7 +59,10 @@ class Cliente:
                 elif e.code in (400, 404):
                     return {"_error": e.code}
             except Exception:  # noqa: BLE001  red caída o una IP del portal que no contesta
-                time.sleep(3 * (intento + 1))
+                for _ in range(3 * (intento + 1) * 4):      # espera en pasos cortos para poder detener
+                    if detener():
+                        return {"_error": "detenido"}
+                    time.sleep(0.25)
         self.errores.append(url)
         return {"_error": "sin respuesta"}
 
@@ -87,22 +93,30 @@ def fila_de(p: dict) -> dict:
             "estado": _campo(p, "status")}
 
 
-def actualizar(t, carpeta: Path, desde: int, hasta: int, abrir=urllib.request.urlopen) -> dict:
-    """Baja (o toma de lo guardado) los procesos de los años pedidos y escribe procesos_sercop.csv."""
+def actualizar(t, carpeta: Path, desde: int, hasta: int, abrir=urllib.request.urlopen, detener=None) -> dict:
+    """Baja (o toma de lo guardado) los procesos de los años pedidos y escribe procesos_sercop.csv.
+    detener(): si devuelve True se deja de consultar internet, pero se arma la lista con TODO lo ya guardado."""
     cli = Cliente(carpeta, abrir)
     procesos: dict[str, dict] = {}
     tareas = [(a, p) for a in range(desde, hasta + 1) for p in PALABRAS]
     anio_actual = time.localtime().tm_year
+    alto = detener or (lambda: False)
+
+    def parado() -> bool:
+        return bool(alto() or (t is not None and getattr(t, "parar", False)))
+    detenido = False
     for i, (anio, palabra) in enumerate(tareas, 1):
-        if t is not None:
-            if t.parar:
-                break
+        detenido = detenido or parado()
+        if t is not None and not detenido:
             t.avisar(i, len(tareas), f"SERCOP {anio}: {palabra.lower()} ({len(procesos)} procesos)")
         pagina, paginas = 1, 1
         while pagina <= min(paginas, 80):
             d = cli.pedir("search_ocds", {"year": anio, "search": palabra, "buyer": COMPRADOR_FILTRO, "page": pagina},
-                          f"buscar_{anio}_{palabra.replace(' ', '_')}_p{pagina}", renovar=anio == anio_actual)
+                          f"buscar_{anio}_{palabra.replace(' ', '_')}_p{pagina}", renovar=anio == anio_actual,
+                          sin_red=detenido, detener=parado)
             if isinstance(d, dict) and "_error" in d:
+                if d["_error"] == "detenido":
+                    detenido = True
                 break
             filas = lista_de(d)
             if isinstance(d, dict):
@@ -118,7 +132,7 @@ def actualizar(t, carpeta: Path, desde: int, hasta: int, abrir=urllib.request.ur
             pagina += 1
     ruta = Path(carpeta) / "procesos_sercop.csv"
     guardar_csv([fila_de(p) for p in procesos.values()], ruta)
-    return {"ruta": ruta, "procesos": len(procesos), "errores": len(cli.errores)}
+    return {"ruta": ruta, "procesos": len(procesos), "errores": len(cli.errores), "detenido": detenido}
 
 
 def guardar_csv(filas: list[dict], ruta: Path) -> Path:

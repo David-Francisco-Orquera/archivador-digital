@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import threading
 import tempfile
 from pathlib import Path
 
@@ -57,11 +58,33 @@ def _dinero(v) -> str:
     return f"{float(v):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
-def _celda(texto, fondo: str | None = None, derecha: bool = False) -> QTableWidgetItem:
+def letra_para(fondo: str | None) -> str:
+    """Negro sobre colores claros y blanco sobre oscuros (la luminosidad del fondo decide), así se lee
+    igual con el tema claro u oscuro de Windows."""
+    f = (fondo or "FFFFFF").lstrip("#")
+    r, g, b = (int(f[i:i + 2], 16) for i in (0, 2, 4))
+    return "000000" if 0.299 * r + 0.587 * g + 0.114 * b >= 140 else "FFFFFF"
+
+
+# Las tablas son "papel": fondo blanco y letra negra aunque Windows esté en tema oscuro.
+ESTILO_TABLA = ("QTableWidget, QListWidget, QTextEdit { background: #FFFFFF; color: #000000; "
+                "gridline-color: #D0D0D0; selection-background-color: #2F75B5; selection-color: #FFFFFF; }"
+                "QTableWidget QTableCornerButton::section { background: #E7E6E6; }"
+                "QHeaderView::section { background: #E7E6E6; color: #000000; border: 1px solid #C8C8C8; "
+                "padding: 2px; }")
+
+
+def _celda(texto, fondo: str | None = None, derecha: bool = False, letra: str | None = None) -> QTableWidgetItem:
     it = QTableWidgetItem("" if texto is None else str(texto))
     it.setFlags(it.flags() & ~Qt.ItemIsEditable)
-    if fondo:
-        it.setBackground(QColor("#" + fondo))
+    fondo = (fondo or "FFFFFF").lstrip("#")
+    it.setBackground(QColor("#" + fondo))
+    # la letra que trae el Excel se respeta si se lee bien sobre su fondo; si no, se elige una que contraste
+    base = letra_para(fondo)
+    if letra and letra_para(letra) != base:
+        it.setForeground(QBrush(QColor("#" + letra)))
+    else:
+        it.setForeground(QBrush(QColor("#" + base)))
     if derecha:
         it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
     return it
@@ -95,6 +118,10 @@ class Ventana(vq.VentanaBase):
         self.boton("Cargar y cruzar", self.cargar, acciones, "Lee los Excel y los cruza con contratos y SERCOP")
         self.boton("Actualizar SERCOP...", self.actualizar_sercop, acciones,
                    "Baja de la API pública del SERCOP los procesos de los años que elija (tarda)")
+        self.b_detener = self.boton("Detener SERCOP", self.detener_sercop, acciones,
+                                    "Deja de consultar el SERCOP y guarda lo ya bajado (luego sigue desde ahí)")
+        self.b_detener.setEnabled(False)
+        self.alto_sercop = threading.Event()
         self.boton("Exportar Excel", self.exportar, acciones,
                    "Copia de su matriz con el mismo formato + notas del SERCOP + hojas nuevas al final")
         self.boton("Abrir carpeta", lambda: self.abrir(rutas.carpeta_trabajo()), acciones)
@@ -161,6 +188,9 @@ class Ventana(vq.VentanaBase):
         self.matriz.setWordWrap(True)
         ld.addWidget(self.titulo_matriz)
         ld.addWidget(self.matriz, 1)
+
+        for w in (self.tabla, self.detalle, self.t_resumen, self.t_sercop, self.t_fi, self.l_errores, self.matriz):
+            w.setStyleSheet(ESTILO_TABLA)
 
         div = QSplitter(Qt.Horizontal)
         div.addWidget(self.pestanas)
@@ -323,7 +353,7 @@ class Ventana(vq.VentanaBase):
             partes.append(f"<b>SERCOP:</b> {r['sercop_desc']} — {_dinero(r['sercop_monto'])} — "
                           f"{r['sercop_fecha']} — {r['sercop_tipo']}")
         if r["revisar"]:
-            partes.append(f"<span style='background:#FFF2CC'><b>Revisar:</b> {r['revisar']}</span>")
+            partes.append(f"<span style='background:#FFF2CC; color:#000000'><b>Revisar:</b> {r['revisar']}</span>")
         self.detalle.setHtml("<br>".join(partes))
         if self.f_parroquia.currentText() != r["parroquia"]:
             self._mostrar_matriz(r["parroquia"], marcar=(r["fila"], r["anio"]))
@@ -355,13 +385,11 @@ class Ventana(vq.VentanaBase):
         m.setColumnCount(h.columnas)
         m.setHorizontalHeaderLabels([vista_excel.openpyxl.utils.get_column_letter(c) for c in range(1, h.columnas + 1)])
         for (f, c), cel in h.celdas.items():
-            it = _celda(cel.texto, cel.fondo, cel.derecha)
+            it = _celda(cel.texto, cel.fondo, cel.derecha, cel.letra)
             if cel.negrita:
                 fuente = QFont()
                 fuente.setBold(True)
                 it.setFont(fuente)
-            if cel.letra:
-                it.setForeground(QBrush(QColor("#" + cel.letra)))
             it.setToolTip(cel.texto if len(cel.texto) > 25 else "")
             m.setItem(f - 1, c - 1, it)
         for f, c, alto, ancho in h.combinadas:
@@ -396,15 +424,36 @@ class Ventana(vq.VentanaBase):
                              "tardar más de una hora (lo ya bajado se guarda y no se repite). Puede seguir usando la "
                              "computadora. ¿Empezar?"):
             return
-        self.en_segundo_plano(sercop.actualizar, carpeta_sercop(), desde, hasta, al_terminar=self._sercop_listo)
+        self.alto_sercop.clear()
+        self.b_detener.setEnabled(True)
+        self.b_detener.setText("Detener SERCOP")
+        self.en_segundo_plano(sercop.actualizar, carpeta_sercop(), desde, hasta, detener=self.alto_sercop.is_set,
+                              al_terminar=self._sercop_listo, al_fallar=self._sercop_fallo)
+
+    def detener_sercop(self):
+        self.alto_sercop.set()
+        self.b_detener.setEnabled(False)
+        self.b_detener.setText("Deteniendo...")
+
+    def _sercop_fallo(self, mensaje: str):
+        self.b_detener.setEnabled(False)
+        self.b_detener.setText("Detener SERCOP")
+        self.error(mensaje)
 
     def _sercop_listo(self, res: dict):
+        self.b_detener.setEnabled(False)
+        self.b_detener.setText("Detener SERCOP")
         self.aj["sercop"] = str(res["ruta"])
         guardar_ajustes(self.aj)
         self.campos["sercop"].setText(str(res["ruta"]))
         extra = f" {res['errores']} consultas no respondieron (vuelva a pulsar para reintentarlas)." \
             if res["errores"] else ""
-        self.aviso(f"Listo: {res['procesos']} procesos guardados.{extra}\nAhora pulse «Cargar y cruzar».")
+        if res.get("detenido"):
+            self.aviso(f"Búsqueda detenida. Se guardaron {res['procesos']} procesos (todo lo bajado hasta ahora).\n"
+                       "La próxima vez que pulse «Actualizar SERCOP...» sigue desde donde quedó.\n"
+                       "Ya puede pulsar «Cargar y cruzar».")
+        else:
+            self.aviso(f"Listo: {res['procesos']} procesos guardados.{extra}\nAhora pulse «Cargar y cruzar».")
 
     def exportar(self):
         if not self.proy:

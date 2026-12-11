@@ -186,3 +186,46 @@ def test_ventana_carga_y_filtra(datos, monkeypatch):
 def test_diagnostico():
     from app import ventana
     assert ventana.diagnostico(True) == 0
+
+
+def test_sercop_detener_guarda_lo_bajado(tmp_path, monkeypatch):
+    from app import sercop
+    monkeypatch.setattr(sercop, "ESPERA", 0)
+    monkeypatch.setattr(sercop, "PALABRAS", ["OBRAS", "CONSTRUCCION", "SERVICIO"])
+    llamadas = []
+
+    def abrir(req, timeout):
+        llamadas.append(req.full_url)
+        if "page=2" in req.full_url:
+            data = []
+        else:
+            n = len(llamadas)
+            data = [{"ocid": f"ocds-x-COTO-GADM-IBARRA-2099-{n:03d}-1", "title": f"COTO-GADM-IBARRA-2099-{n:03d}-1",
+                     "buyer": "GOBIERNO AUTONOMO DESCENTRALIZADO DE SAN MIGUEL DE IBARRA"}]
+        return _Resp(json.dumps({"pages": 1, "data": data}).encode())
+    # 1.ª vez: se detiene después de la primera palabra
+    parar = {"si": False}
+
+    def abrir_y_parar(req, timeout):
+        r = abrir(req, timeout)
+        parar["si"] = True
+        return r
+    r = sercop.actualizar(None, tmp_path / "s", 2099, 2099, abrir=abrir_y_parar, detener=lambda: parar["si"])
+    assert r["detenido"] and r["procesos"] == 1 and len(llamadas) == 1
+    # 2.ª vez: sigue desde donde quedó (la primera palabra sale de lo guardado) y completa
+    r = sercop.actualizar(None, tmp_path / "s", 2099, 2099, abrir=abrir)
+    assert not r["detenido"] and r["procesos"] == 3
+    assert not any("search=OBRAS" in u for u in llamadas[1:])
+
+
+def test_letra_contrasta_con_el_fondo():
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    from app import ventana
+    assert ventana.letra_para("000000") == "FFFFFF"      # banda negra del título: letra blanca
+    assert ventana.letra_para("FFF2CC") == "000000"      # amarillo de revisar: letra negra
+    assert ventana.letra_para(None) == "000000"          # celda sin color = papel blanco
+    it = ventana._celda("x", "000000", letra="000000")   # letra negra sobre negro: se corrige
+    assert it.foreground().color().name().upper() == "#FFFFFF"
