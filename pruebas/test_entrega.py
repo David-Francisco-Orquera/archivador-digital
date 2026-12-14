@@ -872,3 +872,44 @@ def test_cita_indirecta_no_es_no_encontrado(tmp_path):
                                  "Ibarra, 14 de noviembre de 2025", "RESUELVE:", "Artículo 1.- Algo."]])
     r = {x.entrada.numero: x for x in crearEntrega(idx, [o], tmp_path / "E2")["resultados"]}
     assert r["33"].destino and r["33"].destino.exists(), (r["33"].estado, r["33"].observacion)
+
+
+def test_no_esta_pero_otro_lo_cita_es_cita_indirecta(tmp_path):
+    """REGLA DE DAVID (2026-12-14, 029-GPI-PS-2023 fila 42): el Oficio IMI-OP-2026-00086-O no
+    está, pero la respuesta del GPI dice «En atención al Oficio Nro. IMI-OP-2026-00086-O…»:
+    cita indirecta, no «No encontrado»."""
+    from salida.entrega import CITA_INDIRECTA, crearEntrega
+    o = tmp_path / "o"
+    _expediente(o / "mail_gpi.pdf", [_oficio("GPI-NA-DGVI-2026-0101-O", "5 de mayo de 2026",
+                                             cuerpo="En atención al Oficio Nro. IMI-OP-2026-00086-O, "
+                                                    "de fecha 29 de abril de 2026, remito lo pedido.")])
+    idx = tmp_path / "i.docx"
+    _docx(idx, [["42", "Oficio Nro. IMI-OP-2026-00086-O (pidió documentación al GPI)", "29/04/2026",
+                 "No ubicado en las carpetas revisadas", ""],
+                ["43", "Oficio Nro. GPI-NA-DGVI-2026-0101-O", "05/05/2026", "mail_gpi.pdf", "Digital"],
+                ["44", "Oficio Nro. IMI-OP-2026-00999-O", "29/04/2026",
+                 "No ubicado en las carpetas revisadas", ""]])
+    r = {x.entrada.numero: x for x in crearEntrega(idx, [o], tmp_path / "E")["resultados"]}
+    x = r["42"]
+    assert x.estado == CITA_INDIRECTA, (x.estado, x.observacion)
+    assert "mail_gpi.pdf" in x.observacion and x.destino == r["43"].destino
+    assert r["44"].estado == "No encontrado"
+
+
+def test_nombre_del_archivo_con_el_numero(tmp_path):
+    """029 filas 9 y 11: «2022-11-02_Memorando_GPI-NA-DGV1I-2022-736-M.pdf» (una letra cambiada)
+    se entrega aunque el OCR no lea el número; e «Informe IMI-PS-…-M» que en el papel es un
+    MEMORANDO con ese número en el título es el documento."""
+    from salida import extraer_documento as ed
+    from salida.entrega import crearEntrega
+    o = tmp_path / "o"
+    _expediente(o / "2022-11-02_Memorando_GPI-NA-DGV1I-2022-736-M.pdf",
+                [["texto borroso sin numero legible", "Ibarra", "Atentamente"]])
+    idx = tmp_path / "i.docx"
+    _docx(idx, [["9", "Memorando GPI-NA-DGVI-2022-736-M", "02/11/2022",
+                 "No ubicado en las carpetas revisadas", ""]])
+    x = crearEntrega(idx, [o], tmp_path / "E")["resultados"][0]
+    assert x.destino and x.destino.exists() and "revisar" in x.estado.lower(), (x.estado, x.observacion)
+    b = ed.preparar("Informe Nro. IMI-PS-2023-00654-M", None)
+    hoja = "\n".join(_oficio("IMI-PS-2023-00654-M", "19 de abril de 2023", tipo="MEMORANDO"))
+    assert ed.verificar(b, [hoja])[0] is True

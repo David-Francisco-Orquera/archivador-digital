@@ -259,4 +259,24 @@ def test_cita_indirecta_no_se_pide():
     res = next(d for d in docs if d.tipo == "Resolución")
     assert res.cita_en.startswith("el informe del administrador"), res.cita_en
     assert origenDe(res) == "indirecta"
-    assert celdaArchivo(res).startswith("Cita indirecta: citada en el informe del administrador")
+    assert celdaArchivo(res).startswith("Cita indirecta: se cita en el informe del administrador")
+
+
+def test_ubicador_cita_indirecta_automatica(tmp_path):
+    """No está el oficio, pero otro documento del expediente lo cita: el índice lo pone como cita
+    indirecta («se cita en «mail_gpi.pdf» …») y no como «no se encontró» (David 2026-12-14)."""
+    import fitz
+    from salida.indice_informe import DocCitado, Ubicador, celdaArchivo, origenDe
+    c = tmp_path / "conv"
+    c.mkdir()
+    pdf = fitz.open()
+    pg = pdf.new_page()
+    for i, l in enumerate(["Oficio Nro. GPI-NA-DGVI-2026-0101-O", "Ibarra, 5 de mayo de 2026",
+                           "En atención al Oficio Nro. IMI-OP-2026-00086-O, de fecha 29 de abril",
+                           "de 2026, remito la documentación solicitada.", "Atentamente,"]):
+        pg.insert_text((60, 60 + 16 * i), l, fontsize=10)
+    pdf.save(c / "mail_gpi.pdf")
+    d = DocCitado(tipo="Oficio", codigo="IMI-OP-2026-00086-O", nombre="", clave="x")
+    Ubicador([c]).ubicar(d)
+    assert not d.ubicaciones and "mail_gpi.pdf" in d.cita_en, (d.ubicaciones, d.cita_en)
+    assert origenDe(d) == "indirecta" and celdaArchivo(d).startswith("Cita indirecta: se cita en")

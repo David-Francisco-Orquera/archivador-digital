@@ -1102,6 +1102,8 @@ class Ubicador:
         patrones += [re.compile(x) for x in map(ed.patronParecido, b.codigos) if x and b.tipo]
         vistos: set[str] = set()
         citas: list[str] = []       # documentos que solo lo MENCIONAN (para explicarlo)
+        fuertes = [k for k in b.codigos if not ed.esDebil(k)]
+        menciones: list[str] = []   # «archivo» (hoja n) donde aparece su número: cita indirecta
         for p in sorted(self.pdfs, key=self._orden):
             if len(d.ubicaciones) >= maximo:
                 break
@@ -1113,7 +1115,8 @@ class Ubicador:
                 continue
             vistos.add(h)
             # archivo suelto que ya se llama como el documento
-            if b.codigos and all(k in ed.claveCodigo(p.stem) for k in b.codigos):
+            if b.codigos and all(ed.codigoEnNombre(k, p.stem) or k in ed.claveCodigo(p.stem)
+                                 for k in b.codigos):
                 n = _paginas(p, self.buscador.npags) or 0
                 if n and n <= ed.UMBRAL_PAGINAS:
                     d.ubicaciones.append({"archivo": p.name, "ruta": p, "paginas": None, "total": n,
@@ -1130,6 +1133,11 @@ class Ubicador:
             if isinstance(leido, Exception):
                 continue
             textos, docs = leido
+            if fuertes and not (ed.esTrabajoPropio(p.name, textos[0] if textos else "")):
+                hojas_m = [i for i, t in enumerate(textos)
+                           if any(k in ed.claveCodigo(t or "") for k in fuertes)]
+                if hojas_m:
+                    menciones.append(f"«{p.name}» ({textoPaginas(hojas_m[:3], len(textos))})")
             u = ed.ubicar(b, textos, docs)
             if u is None:
                 continue
@@ -1174,6 +1182,11 @@ class Ubicador:
                     d.fecha_del_documento = True
                     break
         self._elegirUna(d)
+        if not d.ubicaciones and menciones and not d.cita_en:
+            # REGLA DE DAVID (2026-12-14): «yo trabajo con lo que me dan». Si no hay el documento
+            # pero otro documento del expediente lo cita, es cita indirecta: no hay que buscarlo
+            d.cita_en = menciones[0]
+            return
         if not d.ubicaciones and citas:
             d.revisar.append("no tiene documento propio; solo se menciona en " + "; ".join(citas[:3]))
         elif not d.ubicaciones:
@@ -1213,7 +1226,7 @@ def celdaArchivo(d: DocCitado) -> str:
     if d.archivo_sugerido:
         return d.archivo_sugerido
     if d.cita_en:
-        t = f"Cita indirecta: citada en {d.cita_en}"
+        t = f"Cita indirecta: se cita en {d.cita_en}"
         if d.fuente is not None:
             t += f" ({d.fuente.descripcion()}"
             if d.fuente.ubicaciones:

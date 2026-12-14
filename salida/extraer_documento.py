@@ -126,6 +126,36 @@ def patronParecido(k: str) -> str | None:
             rf"(?:[a-z]{{1,8}}_){{0,2}}0*{partes[-1]}_")
 
 
+def _distancia(a: str, b: str) -> int:
+    ant = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        act = [i]
+        for j, cb in enumerate(b, 1):
+            act.append(min(ant[j] + 1, act[j - 1] + 1, ant[j - 1] + (ca != cb)))
+        ant = act
+    return ant[-1]
+
+
+def codigoEnNombre(k: str, nombre: str) -> bool:
+    """El nombre del archivo lleva el número (con a lo sumo UNA letra cambiada, p. ej.
+    «GPI-NA-DGV1I-2022-736-M» por «GPI-NA-DGVI-2022-736-M»), con el número final exacto."""
+    kk = k.replace("_", "")
+    nn = claveCodigo(nombre).replace("_", "")
+    if len(kk) < 8:
+        return False
+    if kk in nn:
+        return True
+    fin = re.findall(r"\d+", k)
+    if not fin:
+        return False
+    for largo in (len(kk) - 1, len(kk), len(kk) + 1):
+        for i in range(0, max(0, len(nn) - largo) + 1):
+            sub = nn[i:i + largo]
+            if fin[-1] in sub and _distancia(kk, sub) <= 1:
+                return True
+    return False
+
+
 def codigoParecido(k: str, texto_cod: str) -> str | None:
     """El código parecido (no idéntico) que aparece en el texto, tal como está, o None."""
     pat = patronParecido(k)
@@ -597,6 +627,14 @@ def verificar(b: Busqueda, textos: list[str]) -> tuple[bool | None, str]:
     # no es el documento (aunque lleve el número: «INFORME … CONTRATO Nº 003» no es el contrato).
     tit = tituloConNumero(primeras[0]) if primeras else None
     propio = tit[0] if tit else ""
+    def _esSuNumero(k: str, titulo: str) -> bool:
+        t = claveCodigo(titulo)
+        i = t.find(k)
+        return i >= 0 and not re.search(r"[1-9]", t[:i])   # el PRIMER número (o→0 en la clave)
+    if tit and any(_esSuNumero(k, tit[1]) for k in fuertes):
+        # su número completo en SU título: es él aunque el informe le diga «Informe» y el papel
+        # diga «Memorando» (IMI-PS-2023-00654-M, caso David 2026-12-14)
+        return True, que
     if b.tipo and propio and not _tipoCompatible(propio, b.tipo):
         return False, que
     # El número que pide el índice tiene que estar en el TÍTULO del documento. Un memorando
