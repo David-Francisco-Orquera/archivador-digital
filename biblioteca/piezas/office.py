@@ -12,6 +12,7 @@ Uso:
     office.word_a_pdf("convenio.docx", "convenio.pdf")
     office.doc_a_docx("viejo.doc")                     # Word, si no LibreOffice; None si ninguno
     office.paginas_de_word("convenio.docx")            # cuántas hojas cuenta Word
+    office.recalcular_excel("libro.xlsx")             # Excel (o LibreOffice) recalcula y guarda los totales
 """
 from __future__ import annotations
 
@@ -191,3 +192,32 @@ def paginas_de_word(ruta: str | Path) -> int | None:
             return n
     except SinOffice:
         return None
+
+
+def recalcular_excel(ruta: str | Path) -> bool:
+    """Abre el .xlsx con Excel (sin mostrarlo), recalcula TODAS las fórmulas y lo guarda: así quedan escritos los
+    resultados que leen otros programas (openpyxl los guarda vacíos al editar). Sin Excel prueba con LibreOffice.
+    Devuelve False si no hay ninguno: el archivo queda igual y Excel lo recalcula al abrirlo."""
+    ruta = Path(ruta).resolve()
+    try:
+        with abrir_excel() as excel:
+            libro = excel.Workbooks.Open(str(ruta), 0, False)   # (ruta, UpdateLinks, ReadOnly)
+            try:
+                excel.CalculateFull()
+                libro.Save()
+            finally:
+                libro.Close(False)
+        return True
+    except SinOffice:
+        pass
+    except Exception:  # noqa: BLE001
+        log.exception("recalcular con Excel")
+    carpeta = Path(tempfile.mkdtemp(prefix="recalc_"))
+    try:
+        salida = _con_libreoffice(ruta, "xlsx:Calc MS Excel 2007 XML", carpeta)
+        if salida and salida.exists() and salida.stat().st_size > 0:
+            shutil.copyfile(salida, ruta)
+            return True
+        return False
+    finally:
+        shutil.rmtree(carpeta, ignore_errors=True)
