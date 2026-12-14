@@ -756,6 +756,7 @@ def _porContenido(ent: EntradaIndice, buscador: "Buscador", lector: LectorGrande
                 p in ya_usados, buscador.orden[p])
 
     patrones = [re.compile(ed.patronNumero(n, b.tipo)) for n in b.numeros]
+    patrones += [re.compile(x) for x in map(ed.patronParecido, b.codigos) if x and b.tipo]
     vistos: set[str] = set()
     for p in sorted(pdfs, key=prioridad):
         try:

@@ -819,3 +819,25 @@ def test_archivo_con_numero_de_copia_y_fila_repetida(tmp_path):
     assert por["42"][0].destino == por["40"][0].destino and "fila 40" in por["42"][0].observacion
     pdfs = [p for p in E.iterdir() if p.suffix == ".pdf" and not p.name.startswith("00")]
     assert len(pdfs) == 2, [p.name for p in pdfs]
+
+
+def test_numero_parecido_se_entrega_para_revisar(tmp_path):
+    """Caso David 2026-12-14 (029-GPI-PS-2023 fila 33): el informe cita «Resolución Nro.
+    PCI-DGVI-2025-035» y la resolución real (descargada) es «PCI-DCP-REF-PAC-2025-035»."""
+    from salida.entrega import EXTRAIDO, crearEntrega
+    o = tmp_path / "o" / "01_HABILITANTES"
+    _expediente(o / "RESOLUCION PCI-DCP-REF-PAC-2025-035.pdf",
+                [["PREFECTURA DE IMBABURA", "RESOLUCIÓN Nro. PCI-DCP-REF-PAC-2025-035",
+                  "EL PREFECTO DE LA PROVINCIA DE IMBABURA", "CONSIDERANDO:",
+                  "Que el artículo 226 de la Constitución dispone lo siguiente para el caso.",
+                  "RESUELVE:", "Artículo 1.- Reformar el Plan Anual de Contratación 2025."]])
+    _expediente(o / "otra.pdf", [_oficio("PCI-DGVI-SEI-2025-0062-O", "27 de mayo de 2025")])
+    idx = tmp_path / "i.docx"
+    _docx(idx, [["33", "Resolución Nro. PCI-DGVI-2025-035", "14/11/2025", "Expediente", ""],
+                ["32", "Oficio Nro. PCI-DGVI-SEI-2025-0036-O", "27/05/2025", "Expediente", ""]])
+    r = {x.entrada.numero: x for x in crearEntrega(idx, [tmp_path / "o"], tmp_path / "E")["resultados"]}
+    x = r["33"]
+    assert x.destino and x.destino.exists(), x.observacion
+    assert x.estado != EXTRAIDO and "revisar" in x.estado.lower(), x.estado
+    assert "PCI-DCP-REF-PAC-2025-35" in x.observacion and "PARECIDO" in x.observacion
+    assert r["32"].estado == "No encontrado"     # otro número final: no es parecido
