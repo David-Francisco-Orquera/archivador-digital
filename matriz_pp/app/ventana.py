@@ -9,18 +9,18 @@ import threading
 import tempfile
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog,
-                               QLabel, QLineEdit, QListWidget, QSplitter, QTableWidget, QTableWidgetItem,
-                               QTabWidget, QTextEdit, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
+                               QInputDialog, QLabel, QLineEdit, QListWidget, QPushButton, QScrollArea, QSplitter,
+                               QTableWidget, QTableWidgetItem, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
 
 from piezas import cierre, rutas
 from piezas import ventana_qt as vq
 from piezas.caducidad import Caducidad
 from piezas.diagnostico import Diagnostico
 
-from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, ficticio, nucleo, sercop, servidor, vista_excel  # noqa: F401
+from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, ficticio, nucleo, pantalla, sercop, servidor, vista_excel  # noqa: F401
 
 rutas.NOMBRE = NOMBRE
 FILTRO_XLSX = "Excel (*.xlsx *.xlsm)"
@@ -97,29 +97,11 @@ class _Puente(QObject):
 
 class Ventana(vq.VentanaBase):
     def __init__(self):
-        super().__init__(NOMBRE, VERSION, ancho=1500, alto=900)
+        super().__init__(NOMBRE, VERSION, ancho=1180, alto=900)
         self.proy: nucleo.Proyecto | None = None
         self.hojas_cache: dict[str, vista_excel.Hoja] = {}
         self.visibles: list[dict] = []
         self.aj = leer_ajustes()
-
-        # --- archivos
-        caja = QGridLayout()
-        self.campos = {}
-        for i, (clave, texto) in enumerate([("parroquias", "Matriz por parroquias (PARROQUIAS_AVANCE):"),
-                                             ("contratos", "Contratos y convenios (opcional):"),
-                                             ("fi", "Formatos de inversión FI (opcional, varios):"),
-                                             ("sercop", "Procesos del SERCOP:")]):
-            caja.addWidget(QLabel(texto), i, 0)
-            campo = QLineEdit(self._texto_ruta(clave))
-            campo.setReadOnly(True)
-            caja.addWidget(campo, i, 1)
-            self.campos[clave] = campo
-            b = self.boton("Elegir...", lambda _=False, k=clave: self.elegir(k))
-            caja.addWidget(b, i, 2)
-        self.cuerpo.addLayout(caja)
-
-        acciones = QHBoxLayout()
         self.servidor = servidor.Servidor()
         self.servidor.estado.al_exportar = self._exportar_desde_tablero
         self.servidor.estado.al_reparar = self._reparar_desde_tablero
@@ -127,42 +109,135 @@ class Ventana(vq.VentanaBase):
         self.puente.recargado.connect(self._al_recargar)
         cierre.al_cerrar(self.servidor.apagar)
         self._tablero_abierto = False
-        self.boton("Cargar y cruzar", self.cargar, acciones, "Lee los Excel y los cruza con contratos y SERCOP")
-        b = self.boton("Abrir tablero", self.abrir_tablero, acciones,
-                       "Abre la vista bonita en su navegador (Edge, Chrome, Firefox...): tablero, fichas y Excel al lado")
-        b.setStyleSheet("QPushButton { background: #2563eb; color: white; font-weight: bold; padding: 6px 16px; "
-                        "border-radius: 6px; } QPushButton:hover { background: #1d4ed8; }")
-        self.boton("Reparar Excel...", lambda: self.abrir_tablero("/reparar"), acciones,
-                   "Revisa fórmulas y totales, y crea una COPIA reparada (su Excel no se toca)")
-        self.boton("Actualizar SERCOP...", self.actualizar_sercop, acciones,
-                   "Baja de la API pública del SERCOP los procesos de los años que elija (tarda)")
-        self.b_detener = self.boton("Detener SERCOP", self.detener_sercop, acciones,
-                                    "Deja de consultar el SERCOP y guarda lo ya bajado (luego sigue desde ahí)")
-        self.b_detener.setEnabled(False)
+        self._abrir_al_cargar = False
         self.alto_sercop = threading.Event()
-        self.boton("Exportar Excel", self.exportar, acciones,
-                   "Copia de su matriz con el mismo formato + notas del SERCOP + hojas nuevas al final")
-        self.boton("Abrir carpeta", lambda: self.abrir(rutas.carpeta_trabajo()), acciones)
-        acciones.addStretch(1)
-        self.cuerpo.addLayout(acciones)
+        # las rutas elegidas (no se muestran: las tarjetas dicen el estado en palabras)
+        self.campos = {k: QLineEdit(self._texto_ruta(k)) for k in ("parroquias", "contratos", "fi", "sercop")}
 
-        # --- filtros
+        # ============ página guiada (se lee de arriba hacia abajo) ============
+        pagina = QWidget()
+        pagina.setObjectName("pagina")
+        pagina.setStyleSheet(pantalla.ESTILO)
+        lp = QVBoxLayout(pagina)
+        lp.setContentsMargins(28, 22, 28, 22)
+        lp.setSpacing(12)
+        lp.addWidget(pantalla.etiqueta("Matriz del Presupuesto Participativo", "titulo"))
+        lp.addWidget(pantalla.etiqueta(
+            "Vea cómo avanzan las obras priorizadas de cada parroquia, compárelas con el portal de Compras "
+            "Públicas (SERCOP) y saque sus Excel actualizados. Siga los dos pasos.", "subtitulo"))
+
+        # ---- Paso 1
+        lp.addWidget(pantalla.etiqueta("Paso 1 · Elija sus archivos", "paso"))
+        lp.addWidget(pantalla.etiqueta("Solo el primero es obligatorio. También puede arrastrar el Excel encima de "
+                                       "cada recuadro. El programa recuerda lo que elija.", "paso_ayuda"))
+        grilla = QGridLayout()
+        grilla.setSpacing(12)
+        self.tarjetas = {
+            "parroquias": pantalla.TarjetaArchivo(
+                1, "Matriz de parroquias", "El Excel con las obras priorizadas de cada parroquia, por año "
+                "(por ejemplo «PARROQUIAS AVANCE»).", "Elegir Excel..."),
+            "contratos": pantalla.TarjetaArchivo(
+                2, "Contratos y convenios", "El Excel con los contratos de obra y qué obras de cada parroquia "
+                "incluye.", "Elegir Excel...", opcional=True),
+            "fi": pantalla.TarjetaArchivo(
+                3, "Formatos de inversión (FI)", "Los FI de cada parroquia, para comparar lo priorizado con la "
+                "matriz. Puede elegir varios.", "Elegir Excel...", opcional=True),
+            "sercop": pantalla.TarjetaArchivo(
+                4, "Procesos del portal de Compras Públicas", "La lista de procesos del Municipio en el SERCOP. "
+                "El programa la baja sola de internet (la primera vez tarda).", "Bajar del portal...",
+                extensiones=(".csv",), opcional=True),
+        }
+        for i, (k, t) in enumerate(self.tarjetas.items()):
+            grilla.addWidget(t, i // 2, i % 2)
+            t.soltados.connect(lambda archivos, k=k: self._soltados(k, archivos))
+        for k in ("parroquias", "contratos", "fi"):
+            self.tarjetas[k].boton.clicked.connect(lambda _=False, k=k: self.elegir(k))
+        self.tarjetas["sercop"].boton.clicked.connect(self.actualizar_sercop)
+        self.b_detener = self.tarjetas["sercop"].agregar_boton("Detener")
+        self.b_detener.setToolTip("Deja de bajar y guarda lo ya bajado (la próxima vez sigue desde ahí)")
+        self.b_detener.clicked.connect(self.detener_sercop)
+        self.b_detener.setVisible(False)
+        b_csv = self.tarjetas["sercop"].agregar_boton("Usar un archivo...")
+        b_csv.setToolTip("Si ya tiene un procesos_sercop.csv bajado antes")
+        b_csv.clicked.connect(lambda: self.elegir("sercop"))
+        lp.addLayout(grilla)
+
+        # ---- Paso 2
+        lp.addWidget(pantalla.etiqueta("Paso 2 · Vea los resultados", "paso"))
+        fila_grande = QHBoxLayout()
+        self.b_grande = QPushButton("▶  Ver mi tablero")
+        self.b_grande.setObjectName("grande")
+        self.b_grande.setCursor(Qt.PointingHandCursor)
+        self.b_grande.setToolTip("Lee sus Excel y abre el tablero en su navegador")
+        self.b_grande.clicked.connect(self.ver_tablero)
+        fila_grande.addWidget(self.b_grande)
+        self.lb_grande = pantalla.etiqueta("Se abre en su navegador (Edge, Chrome o el que tenga). "
+                                           "No necesita internet.", "paso_ayuda")
+        fila_grande.addWidget(self.lb_grande, 1)
+        lp.addLayout(fila_grande)
+
+        self.caja_resumen = QFrame()
+        self.caja_resumen.setObjectName("resumen")
+        lr = QVBoxLayout(self.caja_resumen)
+        lr.setContentsMargins(18, 14, 18, 14)
+        self.resumen_txt = pantalla.etiqueta("", "resumen_txt")
+        lr.addWidget(self.resumen_txt)
+        self.caja_resumen.setVisible(False)
+        lp.addWidget(self.caja_resumen)
+
+        accesos = QGridLayout()
+        accesos.setSpacing(12)
+        self.accesos = {
+            "tablero": pantalla.acceso("▦", "Tablero", "El avance de cada parroquia, en tarjetas"),
+            "comparar": pantalla.acceso("⇆", "Obras junto al Excel", "Cada obra al lado de su fila en la hoja"),
+            "reparar": pantalla.acceso("✚", "Reparar Excel", "Arregla fórmulas y totales en una copia"),
+            "exportar": pantalla.acceso("⭳", "Exportar Excel", "Guarda copias actualizadas de sus matrices"),
+        }
+        self.accesos["tablero"].clicked.connect(lambda: self.abrir_tablero())
+        self.accesos["comparar"].clicked.connect(lambda: self.abrir_tablero("/comparar"))
+        self.accesos["reparar"].clicked.connect(lambda: self.abrir_tablero("/reparar"))
+        self.accesos["exportar"].clicked.connect(self.exportar)
+        self.caja_accesos = QWidget()
+        self.caja_accesos.setLayout(accesos)
+        accesos.setContentsMargins(0, 0, 0, 0)
+        for i, b in enumerate(self.accesos.values()):
+            accesos.addWidget(b, 0, i)
+        self.caja_accesos.setVisible(False)              # aparecen cuando ya se leyeron los Excel
+        lp.addWidget(self.caja_accesos)
+
+        enlaces = QHBoxLayout()
+        b = QPushButton("Abrir la carpeta donde quedan los archivos")
+        b.setObjectName("enlace")
+        b.setCursor(Qt.PointingHandCursor)
+        b.clicked.connect(lambda: self.abrir(rutas.carpeta_trabajo()))
+        enlaces.addWidget(b)
+        enlaces.addStretch(1)
+        self.b_detalle = QPushButton("Ver tablas detalladas (revisión técnica) ▾")
+        self.b_detalle.setObjectName("enlace")
+        self.b_detalle.setCursor(Qt.PointingHandCursor)
+        self.b_detalle.clicked.connect(self.alternar_detalle)
+        enlaces.addWidget(self.b_detalle)
+        lp.addLayout(enlaces)
+
+        # ============ tablas detalladas (escondidas: para revisión técnica) ============
+        self.panel_detalle = QWidget()
+        ldet = QVBoxLayout(self.panel_detalle)
+        ldet.setContentsMargins(0, 0, 0, 0)
         filtros = QHBoxLayout()
         self.f_parroquia, self.f_anio, self.f_ver = QComboBox(), QComboBox(), QComboBox()
         self.f_ver.addItems(VER)
         self.f_buscar = QLineEdit()
         self.f_buscar.setPlaceholderText("Buscar barrio, obra, contrato o proceso...")
-        for etiqueta, w in (("Parroquia:", self.f_parroquia), ("Año:", self.f_anio), ("Ver:", self.f_ver)):
-            filtros.addWidget(QLabel(etiqueta))
+        for etq, w in (("Parroquia:", self.f_parroquia), ("Año:", self.f_anio), ("Ver:", self.f_ver)):
+            filtros.addWidget(QLabel(etq))
             filtros.addWidget(w)
         filtros.addWidget(self.f_buscar, 1)
         self.f_parroquia.currentIndexChanged.connect(self.cambio_parroquia)
         self.f_anio.currentIndexChanged.connect(self.llenar_obras)
         self.f_ver.currentIndexChanged.connect(self.llenar_obras)
         self.f_buscar.textChanged.connect(self.llenar_obras)
-        self.cuerpo.addLayout(filtros)
+        ldet.addLayout(filtros)
 
-        # --- izquierda: vista clara
         self.pestanas = QTabWidget()
         izq_obras = QWidget()
         lo = QVBoxLayout(izq_obras)
@@ -177,8 +252,8 @@ class Ventana(vq.VentanaBase):
         self.tabla.itemSelectionChanged.connect(self.al_elegir_obra)
         self.detalle = QTextEdit()
         self.detalle.setReadOnly(True)
-        self.detalle.setMaximumHeight(170)
-        self.cuenta = QLabel("Elija los archivos y pulse «Cargar y cruzar».")
+        self.detalle.setMaximumHeight(150)
+        self.cuenta = QLabel("")
         lo.addWidget(self.cuenta)
         lo.addWidget(self.tabla, 1)
         lo.addWidget(self.detalle)
@@ -194,8 +269,6 @@ class Ventana(vq.VentanaBase):
         self.l_errores = QListWidget()
         self.l_errores.setWordWrap(True)
         self.pestanas.addTab(self.l_errores, "Posibles errores")
-
-        # --- derecha: la matriz como en Excel
         der = QWidget()
         ld = QVBoxLayout(der)
         ld.setContentsMargins(0, 0, 0, 0)
@@ -206,15 +279,28 @@ class Ventana(vq.VentanaBase):
         self.matriz.setWordWrap(True)
         ld.addWidget(self.titulo_matriz)
         ld.addWidget(self.matriz, 1)
-
         for w in (self.tabla, self.detalle, self.t_resumen, self.t_sercop, self.t_fi, self.l_errores, self.matriz):
             w.setStyleSheet(ESTILO_TABLA)
-
         div = QSplitter(Qt.Horizontal)
         div.addWidget(self.pestanas)
         div.addWidget(der)
-        div.setSizes([820, 680])
-        self.cuerpo.addWidget(div, 1)
+        div.setSizes([620, 520])
+        div.setMinimumHeight(520)
+        ldet.addWidget(div, 1)
+        self.panel_detalle.setVisible(False)
+        lp.addWidget(self.panel_detalle)
+        lp.addStretch(1)
+
+        desliza = QScrollArea()
+        desliza.setWidgetResizable(True)
+        desliza.setFrameShape(QFrame.NoFrame)
+        desliza.setWidget(pagina)
+        self.cuerpo.setContentsMargins(0, 0, 0, 0)
+        self.cuerpo.addWidget(desliza, 1)
+        self.estado.setObjectName("estado_abajo")
+        self.refrescar_tarjetas()
+        if self._ruta("parroquias"):                     # ya los eligió antes: se leen solos al abrir
+            QTimer.singleShot(400, self.cargar)
 
     # ------------------------------------------------------------------ archivos
     def _texto_ruta(self, clave: str) -> str:
@@ -246,6 +332,60 @@ class Ventana(vq.VentanaBase):
             self.aj[clave] = r
         self.campos[clave].setText(self._texto_ruta(clave))
         guardar_ajustes(self.aj)
+        self.refrescar_tarjetas()
+        if clave == "parroquias" or self.proy is not None:
+            self.cargar()                                   # se vuelve a leer con el archivo nuevo
+
+    def _soltados(self, clave: str, archivos: list[str]):
+        """Archivos arrastrados encima de una tarjeta."""
+        if clave == "fi":
+            self.aj["fi"] = sorted(set((self.aj.get("fi") or []) + archivos))
+        else:
+            self.aj[clave] = archivos[0]
+        self.campos[clave].setText(self._texto_ruta(clave))
+        guardar_ajustes(self.aj)
+        self.refrescar_tarjetas()
+        self.cargar()
+
+    def refrescar_tarjetas(self):
+        """Cada tarjeta dice en palabras si ya está su archivo."""
+        par = self._ruta("parroquias")
+        self.tarjetas["parroquias"].poner(bool(par), Path(par).name if par else
+                                          ("Ese archivo ya no está; elíjalo otra vez" if self.campos["parroquias"].text()
+                                           else ""))
+        con = self._ruta("contratos")
+        self.tarjetas["contratos"].poner(bool(con), Path(con).name if con else "")
+        fis = self._ruta("fi")
+        self.tarjetas["fi"].poner(bool(fis), (f"{len(fis)} formato elegido: {Path(fis[0]).name}" if len(fis) == 1
+                                              else f"{len(fis)} formatos elegidos") if fis else "")
+        csv_ = self._ruta("sercop")
+        if csv_:
+            try:
+                n = max(0, sum(1 for _ in open(csv_, encoding="utf-8-sig")) - 1)
+                cuando = dt.datetime.fromtimestamp(Path(csv_).stat().st_mtime).strftime("%d/%m/%Y")
+                self.tarjetas["sercop"].poner(True, f"{n:,} procesos, bajados el {cuando}".replace(",", "."))
+            except OSError:
+                self.tarjetas["sercop"].poner(False, "")
+        else:
+            self.tarjetas["sercop"].poner(False, "Todavía no se bajó: pulse «Bajar del portal...»")
+        self.tarjetas["sercop"].boton.setText("Bajar otra vez..." if csv_ else "Bajar del portal...")
+        self.b_grande.setEnabled(bool(par))
+        self.lb_grande.setText("Se abre en su navegador (Edge, Chrome o el que tenga). No necesita internet."
+                               if par else "Primero elija la matriz de parroquias (recuadro 1).")
+
+    def alternar_detalle(self):
+        ver = not self.panel_detalle.isVisible()
+        self.panel_detalle.setVisible(ver)
+        self.b_detalle.setText("Ocultar tablas detalladas ▴" if ver else "Ver tablas detalladas (revisión técnica) ▾")
+
+    def ver_tablero(self):
+        """El botón grande: si ya está leído abre el tablero; si no, lee y lo abre al terminar."""
+        if self.proy is not None and not self.ocupado():
+            self.abrir_tablero()
+            return
+        self._abrir_al_cargar = True
+        if not self.ocupado():
+            self.cargar()
 
     def _ruta(self, clave: str):
         t = self.campos[clave].text().strip()
@@ -259,8 +399,12 @@ class Ventana(vq.VentanaBase):
     def cargar(self):
         par = self._ruta("parroquias")
         if not par:
-            return self.aviso("Elija primero el Excel de la matriz por parroquias (PARROQUIAS_AVANCE).")
+            return self.aviso("Primero elija la matriz de parroquias (recuadro 1).")
+        if self.ocupado():
+            return
         self.hojas_cache.clear()
+        self.resumen_txt.setText("<span style='color:#5b6578'>Leyendo sus Excel... (unos segundos)</span>")
+        self.caja_resumen.setVisible(True)
         self.en_segundo_plano(nucleo.cargar, par, self._ruta("contratos"), self._ruta("sercop"), self._ruta("fi"),
                               al_terminar=self.mostrar)
 
@@ -298,6 +442,8 @@ class Ventana(vq.VentanaBase):
         self.proy = p
         self.llenar_resumen()
         self.llenar_obras()
+        self.refrescar_tarjetas()
+        self._poner_resumen(p)
 
     @staticmethod
     def _abrir_archivo(ruta) -> None:
@@ -317,7 +463,9 @@ class Ventana(vq.VentanaBase):
             self.servidor.estado.poner(p)
         except Exception as e:  # noqa: BLE001
             self.error(f"No se pudo preparar el tablero: {e}")
-        if not self._tablero_abierto:
+        self._poner_resumen(p)
+        if self._abrir_al_cargar:
+            self._abrir_al_cargar = False
             self.abrir_tablero()
         for combo, items in ((self.f_parroquia, ["Todas"] + p.parroquias()),
                              (self.f_anio, ["Todos"] + [str(a) for a in p.anios()])):
@@ -327,12 +475,44 @@ class Ventana(vq.VentanaBase):
             combo.blockSignals(False)
         self.llenar_resumen()
         self.llenar_obras()
-        aviso = [] if p.ruta_sercop else ["No hay lista del SERCOP: use «Actualizar SERCOP...» o elija un "
-                                          "procesos_sercop.csv."]
+
+
+    def _poner_resumen(self, p: nucleo.Proyecto):
+        """Lo que se encontró, dicho en palabras simples."""
+        d = nucleo.datos_web(p)
+        revisar = sum(o["revisar"] for o in d["obras"])
+        pistas = sum(1 for x in p.no_en_matriz if x["pista"])
+        try:
+            plan = nucleo.plan_reparacion(p)
+        except Exception:  # noqa: BLE001
+            plan = []
+        auto = sum(1 for a in plan if a.tipo == "auto")
+        decidir = len(plan) - auto
+        total = sum(o["total"] for o in d["obras"])
+        punto = "<span style='color:#16a34a'>●</span>"
+        lineas = [f"<b>Listo.</b> Se leyeron <b>{len(d['parroquias'])} parroquias</b> y <b>{len(d['obras'])} obras "
+                  f"priorizadas</b> por <b>$ {_dinero(total)}</b>."]
+        if p.ruta_sercop:
+            lineas.append(f"{punto} {sum(1 for o in d['obras'] if o['con_sercop'])} obras están conectadas con su "
+                          "proceso del portal de Compras Públicas.")
+        else:
+            lineas.append("<span style='color:#b45309'>●</span> Todavía no hay lista del SERCOP (recuadro 4): las obras "
+                          "no se pueden comparar con el portal.")
+        lineas.append(f"<span style='color:#f59e0b'>●</span> {revisar} cosas para revisar en las obras (salen en "
+                      "amarillo en el tablero).")
+        if plan:
+            lineas.append(f"<span style='color:#dc2626'>●</span> Sus Excel tienen <b>{len(plan)} errores de fórmula o "
+                          f"de totales</b>: {auto} se arreglan solos y {decidir} necesitan que usted decida. "
+                          "Use «Reparar Excel».")
+        if pistas:
+            lineas.append(f"<span style='color:#7c3aed'>●</span> {pistas} procesos del portal parecen del Presupuesto "
+                          "Participativo pero no están en la matriz (ver «Alertas» en el tablero).")
         if p.avisos:
-            aviso += p.avisos
-        if aviso:
-            self.aviso("\n".join(aviso))
+            lineas.append("<span style='color:#5b6578'>" + " ".join(p.avisos) + "</span>")
+        self.resumen_txt.setText("<br>".join(lineas))
+        self.caja_resumen.setVisible(True)
+        self.caja_accesos.setVisible(True)
+        self.b_grande.setText("▶  Abrir mi tablero")
 
     def _tabla_simple(self, cabeceras: list[str]) -> QTableWidget:
         t = QTableWidget(0, len(cabeceras))
@@ -499,13 +679,16 @@ class Ventana(vq.VentanaBase):
         hasta, ok = QInputDialog.getInt(self, "Actualizar SERCOP", "Hasta el año:", hoy, desde, hoy)
         if not ok:
             return
-        if not self.pregunta(f"Se consultará la API pública del SERCOP para {desde}–{hasta}. La primera vez puede "
-                             "tardar más de una hora (lo ya bajado se guarda y no se repite). Puede seguir usando la "
-                             "computadora. ¿Empezar?"):
+        if not self.pregunta(f"Se bajarán del portal de Compras Públicas los procesos del Municipio de {desde} a "
+                             f"{hasta}.\n\nLa primera vez puede tardar más de una hora (lo ya bajado se guarda y no se "
+                             "repite). Puede seguir usando la computadora y detenerlo cuando quiera.\n\n¿Empezar?"):
             return
         self.alto_sercop.clear()
         self.b_detener.setEnabled(True)
-        self.b_detener.setText("Detener SERCOP")
+        self.b_detener.setVisible(True)
+        self.b_detener.setText("Detener")
+        self.tarjetas["sercop"].boton.setEnabled(False)
+        self.tarjetas["sercop"].poner(False, "Bajando del portal... puede seguir usando la computadora")
         self.en_segundo_plano(sercop.actualizar, carpeta_sercop(), desde, hasta, detener=self.alto_sercop.is_set,
                               al_terminar=self._sercop_listo, al_fallar=self._sercop_fallo)
 
@@ -514,25 +697,30 @@ class Ventana(vq.VentanaBase):
         self.b_detener.setEnabled(False)
         self.b_detener.setText("Deteniendo...")
 
+    def _sercop_fin_visual(self):
+        self.b_detener.setVisible(False)
+        self.tarjetas["sercop"].boton.setEnabled(True)
+
     def _sercop_fallo(self, mensaje: str):
-        self.b_detener.setEnabled(False)
-        self.b_detener.setText("Detener SERCOP")
+        self._sercop_fin_visual()
+        self.refrescar_tarjetas()
         self.error(mensaje)
 
     def _sercop_listo(self, res: dict):
-        self.b_detener.setEnabled(False)
-        self.b_detener.setText("Detener SERCOP")
+        self._sercop_fin_visual()
         self.aj["sercop"] = str(res["ruta"])
         guardar_ajustes(self.aj)
         self.campos["sercop"].setText(str(res["ruta"]))
+        self.refrescar_tarjetas()
         extra = f" {res['errores']} consultas no respondieron (vuelva a pulsar para reintentarlas)." \
             if res["errores"] else ""
         if res.get("detenido"):
-            self.aviso(f"Búsqueda detenida. Se guardaron {res['procesos']} procesos (todo lo bajado hasta ahora).\n"
-                       "La próxima vez que pulse «Actualizar SERCOP...» sigue desde donde quedó.\n"
-                       "Ya puede pulsar «Cargar y cruzar».")
+            self.aviso(f"Se detuvo. Quedaron guardados {res['procesos']} procesos (todo lo bajado hasta ahora).\n"
+                       "La próxima vez que pulse «Bajar otra vez...» sigue desde donde quedó.")
         else:
-            self.aviso(f"Listo: {res['procesos']} procesos guardados.{extra}\nAhora pulse «Cargar y cruzar».")
+            self.aviso(f"Listo: {res['procesos']} procesos del portal guardados.{extra}")
+        if self.proy is not None or self._ruta("parroquias"):
+            self.cargar()
 
     def exportar(self):
         if not self.proy:

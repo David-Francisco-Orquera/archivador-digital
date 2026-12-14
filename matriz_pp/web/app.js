@@ -64,7 +64,28 @@ function ponerTema(t) {
   $("#b-tema").textContent = t === "oscuro" ? "☀ Claro" : "☾ Oscuro";
 }
 ponerTema(localStorage.getItem("tema") || (matchMedia("(prefers-color-scheme: dark)").matches ? "oscuro" : "claro"));
+$("#b-ayuda").onclick = () => { Object.keys(AYUDAS).forEach((k) => localStorage.removeItem("ayuda-" + k)); mostrar(); aviso("Las ayudas se muestran otra vez en cada pantalla."); };
 $("#b-tema").onclick = () => ponerTema(document.documentElement.dataset.tema === "oscuro" ? "claro" : "oscuro");
+
+/* ------------------------------------------------------------------ ayudas de una línea (se pueden cerrar) */
+const AYUDAS = {
+  tablero: "Cada tarjeta es una <b>parroquia</b>. El número grande es el <b>% ejecutado</b> que reporta su matriz; la barra de colores muestra en qué estado está el dinero. Arriba puede elegir un año. <b>Haga clic en una parroquia</b> para ver sus obras.",
+  parroquia: "Cada fila es una <b>obra priorizada</b>. Los cuadritos de colores son los <b>años</b> con su dinero (verde = terminado, azul = en marcha, gris = pendiente). <b>Haga clic en una obra</b> para ver su ficha completa.",
+  comparar: "A la <b>izquierda</b> están sus obras; a la <b>derecha</b>, la hoja de Excel tal como está en su archivo. <b>Haga clic en una obra</b> y se marca su fila en el Excel; también al revés. Puede arrastrar la raya del medio.",
+  alertas: "Aquí está lo que el programa encontró para revisar: <b>errores en las fórmulas</b>, diferencias entre el <b>FI y la matriz</b>, y procesos del <b>portal</b> que no están en ninguna matriz. Nada de esto cambia sus archivos.",
+  reparar: "El programa revisa las fórmulas y los totales de sus Excel. Lo seguro lo arregla solo; lo demás le pregunta. Al final crea una <b>copia reparada</b> y la usa. <b>Sus archivos originales nunca se tocan.</b>"
+};
+function ayuda(clave) {
+  if (localStorage.getItem("ayuda-" + clave) === "no") return "";
+  return `<div class="ayuda" data-ayuda="${clave}"><span class="ayuda-i" aria-hidden="true">i</span><div>${AYUDAS[clave]}</div>
+    <button class="boton chico" data-cerrar-ayuda="${clave}">Entendido</button></div>`;
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-cerrar-ayuda]");
+  if (!b) return;
+  localStorage.setItem("ayuda-" + b.dataset.cerrarAyuda, "no");
+  const caja = b.closest(".ayuda"); caja.classList.add("cerrando"); setTimeout(() => caja.remove(), 250);
+});
 
 /* ------------------------------------------------------------------ cálculos con filtros */
 function aniosDe(o) { return S.anio === "todos" ? o.anios : o.anios.filter((a) => String(a.anio) === S.anio); }
@@ -142,7 +163,7 @@ function vistaTablero() {
   }
   const ejecM = totalM ? Math.round((pesoM / totalM) * 100) : null;
   const v = $("#vista");
-  v.innerHTML = `
+  v.innerHTML = `${ayuda("tablero")}
     <div class="encabezado"><div><h1>Tablero del Presupuesto Participativo</h1>
       <p class="sub">${d.parroquias.length} parroquias · ${todas.length} obras priorizadas · ${esc(d.archivo)}</p></div>${chipsAnio()}</div>
     <div class="kpis">
@@ -202,7 +223,7 @@ function vistaParroquia(par, soloLista) {
   if (soloLista && $("#lista-obras")) {
     $("#lista-obras").innerHTML = lista(); $("#n-obras").textContent = obras.length + " obras";
   } else {
-    v.innerHTML = `
+    v.innerHTML = `${ayuda("parroquia")}
       <a class="volver" href="#/">← Todas las parroquias</a>
       <div class="encabezado"><div><h1>${esc(par)}</h1><p class="sub">${(() => { const r = d.parroquias.find((x) => x.nombre === par), t = textoEjecutado(r, { g, total }); return `${todas.length} obras · ${dinero(total)} · <b>${t.num} % ${esc(t.lbl)}</b> · ${esc(t.nota)}`; })()}</p></div>
         <a class="boton" href="#/comparar/${encodeURIComponent(par)}">Ver junto al Excel →</a></div>
@@ -262,7 +283,7 @@ async function vistaComparar(par, fila) {
   S.par = par;
   const hojaNombre = (d.parroquias.find((p) => p.nombre === par) || {}).hoja || par;
   const v = $("#vista");
-  v.innerHTML = `<div class="comparar">
+  v.innerHTML = `<div class="comparar">${ayuda("comparar")}
     <div class="filtros"><select id="c-par" aria-label="Parroquia">${d.parroquias.map((p) =>
       `<option ${p.nombre === par ? "selected" : ""}>${esc(p.nombre)}</option>`).join("")}</select>
       ${chipsAnio()}<input class="buscar" placeholder="Buscar barrio u obra" value="${esc(S.buscar)}" aria-label="Buscar"></div>
@@ -371,7 +392,7 @@ function marcar(fila, desdeLista) {
 function vistaAlertas() {
   const d = S.datos, v = $("#vista");
   const conPista = d.no_en_matriz.filter((x) => x.pista).length;
-  v.innerHTML = `
+  v.innerHTML = `${ayuda("alertas")}
     <div class="encabezado"><div><h1>Alertas</h1><p class="sub">Lo que el programa encontró para revisar. Nada se cambió en sus archivos.</p></div>
       <a class="boton primario" href="#/reparar">Reparar Excel →</a></div>
     <div>
@@ -413,6 +434,7 @@ async function vistaReparar(resultado) {
       ${resultado.recalculado ? "Excel recalculó los totales." : "No se encontró Excel para recalcular: abra la copia y guárdela una vez para que los totales se actualicen."}</p>
       ${resultado.rutas.map((r) => `<div class="ruta">${esc(r)}</div>`).join("")}
       <p class="sub" style="margin:8px 0 0">${resultado.cambios.filter((c) => c.tipo === "CORREGIDO").length} celdas corregidas · ${resultado.cambios.filter((c) => c.tipo !== "CORREGIDO").length} quedaron como estaban (con nota). Cada cambio está en la hoja «CAMBIOS MATRIZ PP» de la copia.</p></div>` : ""}
+    ${ayuda("reparar")}
     <div class="encabezado"><div><h1>Reparar Excel</h1>
       <p class="sub">Se crea una <b>copia reparada</b> en Documentos\\Matriz PP\\Reparados y el programa pasa a usarla. Sus archivos originales nunca se tocan.</p></div></div>
     <div class="kpis">

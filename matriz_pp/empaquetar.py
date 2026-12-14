@@ -19,18 +19,17 @@ ETIQUETA = "matriz-pp"
 
 LEEME = f"""{NOMBRE.upper()} {VERSION} (portable)
 
-USO
+USO (la ventana se lee de arriba hacia abajo)
 1. Doble clic en {EXE}.exe (no instala nada).
-2. Arriba, «Elegir...» en cada fila: la matriz por parroquias (PARROQUIAS_AVANCE), y si los tiene,
-   contratos y convenios, los formatos de inversión (FI) y la lista del SERCOP.
-3. «Actualizar SERCOP...» baja los procesos del Municipio desde la API pública de datos abiertos del
-   SERCOP (la primera vez tarda; lo ya bajado se guarda y no se repite).
-4. «Cargar y cruzar»: se abre el TABLERO en su navegador (Edge, Chrome, Firefox, el que tenga; sin internet).
-   Tablero por parroquia, ficha de cada obra, «Programa y Excel» (las obras junto a la hoja tal como está
-   en su Excel) y «Alertas». El botón «Abrir tablero» lo vuelve a abrir. La ventana también muestra las
-   tablas clásicas (verde = con proceso SERCOP, amarillo = revisar, naranja = sugerido).
-5. «Reparar Excel» (en el tablero) revisa fórmulas y totales y crea una COPIA reparada en
-   Documentos\\{NOMBRE}\\Reparados; el programa pasa a usarla. Su Excel original nunca se toca.
+2. PASO 1: en cada recuadro pulse «Elegir Excel...» (o arrastre el Excel encima). Solo el primero,
+   la matriz de parroquias, es obligatorio. En el recuadro 4 «Bajar del portal...» trae los procesos
+   del SERCOP (la primera vez tarda; se puede detener y seguir otro día). El programa recuerda todo.
+3. PASO 2: «Ver mi tablero». Se abre en su navegador (Edge, Chrome, Firefox; sin internet):
+   tablero por parroquia, ficha de cada obra, obras junto al Excel, alertas y reparar.
+4. Debajo aparece un resumen en palabras y accesos grandes: Tablero, Obras junto al Excel,
+   Reparar Excel y Exportar Excel.
+5. «Reparar Excel» crea una COPIA reparada en Documentos\\{NOMBRE}\\Reparados y el programa pasa
+   a usarla. Su Excel original nunca se toca.
 6. «Exportar Excel» guarda en Documentos\\{NOMBRE}\\Exportados una COPIA de su matriz con el mismo
    formato, notas del SERCOP en las observaciones y hojas nuevas al final. Su Excel no se toca.
 

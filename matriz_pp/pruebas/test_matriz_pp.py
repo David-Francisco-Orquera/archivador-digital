@@ -379,3 +379,32 @@ def test_caducidad_15_de_junio_2027(tmp_path):
     cad = Caducidad(NOMBRE, ULTIMO_DIA, sitios=[tmp_path / "a.dat", tmp_path / "b.bin"])
     assert cad.estado(hoy=dt.date(2027, 6, 15))["vigente"] is True
     assert cad.estado(hoy=dt.date(2027, 6, 16))["vigente"] is False
+
+
+def test_ventana_guiada_paso_a_paso(datos, monkeypatch):
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    from app import nucleo, ventana
+    monkeypatch.setattr(ventana.QTimer, "singleShot", lambda *a, **k: None)   # sin lectura automática
+    w = ventana.Ventana()
+    try:
+        assert not w.b_grande.isEnabled()                        # sin matriz, el botón grande espera
+        assert "Falta elegir" in w.tarjetas["parroquias"].estado.text()
+        w.campos["parroquias"].setText(str(datos["parroquias"]))
+        w.campos["sercop"].setText(str(datos["sercop"]))
+        w.refrescar_tarjetas()
+        assert w.b_grande.isEnabled()
+        assert "PARROQUIAS_PRUEBA.xlsx" in w.tarjetas["parroquias"].estado.text()
+        assert "procesos" in w.tarjetas["sercop"].estado.text()
+        assert w.caja_accesos.isHidden()                         # los accesos aparecen después de leer
+        w.mostrar(nucleo.cargar(None, datos["parroquias"], None, datos["sercop"]))
+        assert not w.caja_accesos.isHidden()
+        assert "3 obras priorizadas" in w.resumen_txt.text()
+        assert w.panel_detalle.isHidden()
+        w.alternar_detalle()
+        assert not w.panel_detalle.isHidden()
+    finally:
+        w.servidor.apagar()
+        w.close()
