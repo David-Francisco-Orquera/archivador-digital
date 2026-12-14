@@ -34,8 +34,10 @@ FISICO = "Físico - falta escanear"
 EXTRAIDO = "Extraído"
 EXTRAIDO_REVISAR = "Extraído - revisar"
 NO_ADENTRO = "No hallado dentro del PDF"
+CITA_INDIRECTA = "Cita indirecta"   # lo cita otro documento: no hay que conseguirlo (David 2026-12-14)
 NO_COINCIDE = "No es el documento"   # las hojas halladas son otra cosa (p. ej. comprobantes en vez del acta)
-ESTADOS_ORDEN = {"No encontrado": 0, NO_COINCIDE: 1, NO_ADENTRO: 1, FISICO: 2, "Copiado - revisar": 3,
+ESTADOS_ORDEN = {"No encontrado": 0, NO_COINCIDE: 1, NO_ADENTRO: 1, FISICO: 2, CITA_INDIRECTA: 2,
+                 "Copiado - revisar": 3,
                  EXTRAIDO_REVISAR: 4, "Copiado": 5, EXTRAIDO: 6}
 # en la nota del índice, "ok" junto a las hojas ("págs. 38-42 ok") = el usuario ya lo revisó
 _RE_OK_USUARIO = re.compile(r"\b(?:ok|revisado|verificado)\b", re.IGNORECASE)
@@ -179,6 +181,8 @@ def _soporte(texto: str) -> str:
     """Valor de la columna ORIGEN: 'fisico' (solo en papel), 'digital' (incluye
     'Digital y Físico': hay copia digital, se busca) o '' (sin columna)."""
     t = normalizar(texto)
+    if "indirect" in t:
+        return "indirecta"
     if any(k in t for k in ("digital", "electronic", "quipux", "escaneado", "sercop")):
         return "digital"
     if any(k in t for k in ("fisic", "papel", "impres")):
@@ -279,8 +283,14 @@ def leerIndice(ruta: str | Path) -> tuple[list[EntradaIndice], str]:
             i = cols.get(clave)
             return dato[i] if i is not None and i < len(dato) else ""
 
-        pedidos = separarArchivos(celda("archivo"))
         soporte = _soporte(celda("origen"))
+        if soporte == "indirecta" or normalizar(celda("archivo")).startswith("cita_indirecta"):
+            # «Cita indirecta: citada en el informe del administrador (…, archivo X.pdf)»: el
+            # archivo nombrado es el del OTRO documento, no se entrega como si fuera este
+            soporte = "indirecta"
+            pedidos = [Pedido(nombre=celda("archivo").strip() or "Cita indirecta")]
+        else:
+            pedidos = separarArchivos(celda("archivo"))
         if not pedidos and (celda("doc") or celda("archivo")) and (
                 soporte == "fisico" or celda("archivo").strip(" -—–")):
             # sin nombre de archivo (documento en papel, o una consulta en un portal):
@@ -1291,9 +1301,19 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                         "No se entregó nada para esta fila; vuelva a crear el índice desde el "
                         "informe (la versión nueva ya no pone filas de procesos).")))
             continue
+        if ent.soporte == "indirecta":
+            # si igual está en las carpetas (lo consiguió), se entrega; si no, no falta nada
+            hallado = _porContenido(ent, buscador, lector, convenio, usados_origen)
+            if not hallado:
+                ped = ent.pedidos[0]
+                resultados.append(Resultado(ent, ped, CITA_INDIRECTA, observacion=(
+                    f"{ped.nombre}. El informe lo conoce porque otro documento lo cita: el "
+                    "respaldo es ese documento; no hace falta conseguirlo ni se entrega aparte.")))
+                continue
+        else:
+            hallado = None
         escaneado = ent.soporte == "fisico" and incluir_escaneos_fisicos and any(
             _RE_EXT.search(p.nombre) and buscador.candidatos(p)[0] for p in ent.pedidos)
-        hallado = None
         if ent.soporte == "fisico" and not escaneado:
             # puede que ya lo hayan escaneado y separado con otro nombre: se busca por contenido
             avance(f"Documento {pos} de {len(orden)}: buscando el escaneo de "
@@ -1314,7 +1334,9 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
         por_contenido: list[tuple] = []   # (pedido, origen, estado, obs, hojas)
         if hallado:
             p_h, hojas_h, seguro_h, obs_h = hallado
-            obs_h = "Documento FÍSICO según el índice: ya estaba escaneado. " + obs_h
+            obs_h = ("Cita indirecta según el índice, pero el documento sí está en las carpetas. "
+                     if ent.soporte == "indirecta" else
+                     "Documento FÍSICO según el índice: ya estaba escaneado. ") + obs_h
             por_contenido.append((ent.pedidos[0], p_h,
                                   (EXTRAIDO if seguro_h else EXTRAIDO_REVISAR) if hojas_h
                                   else ("Copiado" if seguro_h else "Copiado - revisar"),
@@ -1812,7 +1834,7 @@ def escribirInforme(ruta: Path, resultados: list[Resultado], resumen: dict,
         ws.cell(1, i).fill = PatternFill("solid", fgColor="305496")
     colores = {"Copiado": "E2EFDA", "Copiado - revisar": "FFF2CC", "No encontrado": "F8CBAD",
                FISICO: "DDEBF7", EXTRAIDO: "E2EFDA", EXTRAIDO_REVISAR: "FFF2CC", NO_ADENTRO: "F8CBAD",
-               NO_COINCIDE: "F8CBAD"}
+               NO_COINCIDE: "F8CBAD", CITA_INDIRECTA: "EDEDED"}
     for r in sorted(resultados, key=lambda r: (ESTADOS_ORDEN[r.estado],
                                                r.destino.name if r.destino else "")):
         ws.append([r.entrada.numero, r.entrada.documento, r.entrada.fecha_texto, r.pedido.nombre,

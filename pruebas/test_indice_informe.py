@@ -244,3 +244,19 @@ def test_memorando_abreviado_es_el_mismo_documento():
     docs = detectarDocumentos(list(reversed(ps)), {"convenio": "029-GPI-PS-2023"})
     memos = [d for d in docs if d.tipo.startswith("Memorando")]
     assert len(memos) == 2 and all("PCI-" in d.codigo for d in memos), [d.descripcion() for d in docs]
+
+
+def test_cita_indirecta_no_se_pide():
+    """Caso David 2026-12-14 (029-GPI-PS-2023, 2.14): «(Resoluciones PCI-DGVI-2025-035 y -054,
+    citadas en el informe del administrador)»: cita indirecta, el respaldo es ese informe."""
+    from salida.indice_informe import Parrafo, _fuenteDe, celdaArchivo, origenDe
+    ps = [Parrafo("2.14", "El plazo del contrato se suspendió del 15/09/2025 al 14/11/2025 "
+                          "(Resolución Nro. PCI-DGVI-2025-035, citada en el informe del administrador "
+                          "del contrato), con lo cual el nuevo vencimiento pasó al 12/01/2026.", 1, "A"),
+          Parrafo("2.15", "Mediante Informe Nro. IMI-PS-2026-00654-M el administrador del contrato "
+                          "presentó su informe final.", 2, "A")]
+    docs = detectarDocumentos(ps, {"convenio": "029-GPI-PS-2023"})
+    res = next(d for d in docs if d.tipo == "Resolución")
+    assert res.cita_en.startswith("el informe del administrador"), res.cita_en
+    assert origenDe(res) == "indirecta"
+    assert celdaArchivo(res).startswith("Cita indirecta: citada en el informe del administrador")
