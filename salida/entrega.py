@@ -802,16 +802,16 @@ def _porContenido(ent: EntradaIndice, buscador: "Buscador", lector: LectorGrande
     patrones += [re.compile(x) for x in map(ed.patronParecido, b.codigos) if x and b.tipo]
     # archivo suelto cuyo NOMBRE ya lleva el número (2022-11-24_Memorando_GPI-NA-DGVI-2022-797-M
     # .pdf), aunque su OCR no lo lea bien (caso David 2026-12-14)
-    fuertes = [k for k in b.codigos if not ed.esDebil(k)]
-    for p in sorted(pdfs, key=prioridad) if fuertes else []:
-        if p == excluir or not any(ed.codigoEnNombre(k, p.stem) for k in fuertes):
+    for p in sorted(pdfs, key=prioridad):
+        if p == excluir or not ed.nombreTieneNumero(b, p.stem):
             continue
         n = _paginas(p, buscador.npags) or 0
         if not n or n > ed.MAXIMO_COPIA_ENTERA or n < min_hojas:
             continue
         if ed.esTrabajoPropio(p.name) and not ed.pideTrabajoPropio(ent.documento):
             continue
-        exacto = any(k.replace("_", "") in ed.claveCodigo(p.stem).replace("_", "") for k in fuertes)
+        exacto = not b.codigos or any(k.replace("_", "") in ed.claveCodigo(p.stem).replace("_", "")
+                                      for k in b.codigos)
         return p, None, False, (f"Se halló por el NOMBRE del archivo «{p.name}»"
                                 + ("" if exacto else " (con una letra distinta)")
                                 + ": revise que sea el documento.")
@@ -1047,6 +1047,14 @@ def _verificarPiezas(ent: EntradaIndice, piezas: list, faltan: list, buscador: "
             propio = ed.esTrabajoPropio(origen.name) and not ed.pideTrabajoPropio(ent.documento)
             if propio:
                 ok, que = False, f"su propio informe ({origen.stem})"
+        if ok is False and not propio and ed.nombreTieneNumero(b, origen.stem):
+            # el NOMBRE del archivo dice que es ese documento (lo nombró usted u otro chat) y el
+            # OCR no deja confirmarlo («DGV1I», «IMI-malla»): se entrega para revisar
+            ok = None
+            estado = EXTRAIDO_REVISAR if paginas else "Copiado - revisar"
+            obs = (obs + " " if obs else "") + (
+                f"El contenido no lo confirma (el OCR lee «{que}»), pero el nombre del archivo "
+                "dice que es este documento: revíselo.")
         if ok is not False:
             # ¿cortado? (un acta de 1 hoja que termina a media frase): buscar una copia completa
             if ok and isinstance(todo, tuple) and todo[0]:

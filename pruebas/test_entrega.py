@@ -913,3 +913,20 @@ def test_nombre_del_archivo_con_el_numero(tmp_path):
     b = ed.preparar("Informe Nro. IMI-PS-2023-00654-M", None)
     hoja = "\n".join(_oficio("IMI-PS-2023-00654-M", "19 de abril de 2023", tipo="MEMORANDO"))
     assert ed.verificar(b, [hoja])[0] is True
+
+
+def test_nombre_del_archivo_dice_que_documento_es():
+    """Archivos nombrados por David (029, 2026-12-14): el nombre manda cuando el OCR no deja
+    confirmar el contenido."""
+    from salida import extraer_documento as ed
+    def si(doc, nombre):
+        return ed.nombreTieneNumero(ed.preparar(doc, None), nombre)
+    assert si("Comprobante de egreso CE 2023/1755 (USD 51.562,00)",
+              "22-23_CE_2023-1755_y_Pedido_de_pago_001-PCIS-2023")
+    assert si("Certificación presupuestaria Nro. 000301", "14_Certificacion_presupuestaria_000301")
+    assert si("Resolución Nro. GAD-MI-071-2023-SG", "18_Resolucion_GAD-MI-071-2023-SG")
+    assert not si("Certificación presupuestaria Nro. 000301", "14_Memorando_000301")
+    assert not si("Comprobante de egreso CE 2023/1755", "Informe 2023-1755")
+    b = ed.preparar("Memorando GPI-NA-DGVI-2022-736-M", None)
+    hoja = "\n".join(_oficio("GPI-NA-DGV1I-2022-736-M", "2 de noviembre de 2022", tipo="Memorando"))
+    assert ed.verificar(b, [hoja])[0] is True      # OCR «DGV1I» en su título
