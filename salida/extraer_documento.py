@@ -156,6 +156,24 @@ def codigoEnNombre(k: str, nombre: str) -> bool:
     return False
 
 
+def nombreTieneNumero(b: "Busqueda", nombre: str) -> bool:
+    """El NOMBRE del archivo dice qué documento es (lo nombró el usuario u otro chat):
+    «09_Memorando_GPI-NA-DGVI-2022-736-M», «22-23_CE_2023-1755_y_…», «14_Certificacion_
+    presupuestaria_000301» (caso David 2026-12-14)."""
+    st = claveCodigo(nombre)
+    tipo = claveCodigo(b.tipo).strip("_") if b.tipo else ""
+    for k in b.codigos:
+        if not esDebil(k):
+            if codigoEnNombre(k, nombre):
+                return True
+        elif k in st and ((tipo and f"_{tipo}" in st) or f"_ce{k}" in st):
+            return True     # «CE_2023-1755»: número y año con su tipo o prefijo al lado
+    for n in b.numeros:
+        if tipo and f"_{tipo}" in st and re.search(rf"_0*{n}_", st):
+            return True
+    return False
+
+
 def codigoParecido(k: str, texto_cod: str) -> str | None:
     """El código parecido (no idéntico) que aparece en el texto, tal como está, o None."""
     pat = patronParecido(k)
@@ -631,7 +649,17 @@ def verificar(b: Busqueda, textos: list[str]) -> tuple[bool | None, str]:
         t = claveCodigo(titulo)
         i = t.find(k)
         return i >= 0 and not re.search(r"[1-9]", t[:i])   # el PRIMER número (o→0 en la clave)
-    if tit and any(_esSuNumero(k, tit[1]) for k in fuertes):
+    def _casiSuNumero(k: str, titulo: str) -> bool:
+        """«Memorando Nro. GPI-NA-DGV1I-2022-736-M»: lo que sigue al «Nro.» del título, con a lo
+        sumo una letra distinta (OCR)."""
+        t = claveCodigo(titulo)
+        m = re.search(r"_(?:nr0|n0|n|num|numer0)_", t)
+        if not m:
+            return False
+        kk = k.replace("_", "")
+        resto = t[m.end():].replace("_", "")
+        return any(_distancia(kk, resto[:len(kk) + d]) <= 1 for d in (-1, 0, 1))
+    if tit and any(_esSuNumero(k, tit[1]) or _casiSuNumero(k, tit[1]) for k in fuertes):
         # su número completo en SU título: es él aunque el informe le diga «Informe» y el papel
         # diga «Memorando» (IMI-PS-2023-00654-M, caso David 2026-12-14)
         return True, que
