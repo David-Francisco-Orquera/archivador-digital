@@ -849,3 +849,26 @@ def test_numero_parecido_se_entrega_para_revisar(tmp_path):
     _docx(idx, [["34", "Resolución Nro. PCI-DGVI-2025-036", "14/11/2025", "Expediente", ""]])
     r = crearEntrega(idx, [tmp_path / "o"], tmp_path / "E2")["resultados"]
     assert r[0].estado == "No encontrado", (r[0].estado, r[0].observacion)
+
+
+def test_cita_indirecta_no_es_no_encontrado(tmp_path):
+    """Cita indirecta (David 2026-12-14): no se pide ni sale «No encontrado»; si está, se entrega."""
+    from salida.entrega import CITA_INDIRECTA, crearEntrega
+    o = tmp_path / "o"
+    _expediente(o / "informe administrador.pdf", [_oficio("IMI-PS-2026-00654-M", "2 de enero de 2026",
+                                                          tipo="Memorando")])
+    idx = tmp_path / "i.docx"
+    celda = ("Cita indirecta: citada en el informe del administrador (Memorando IMI-PS-2026-00654-M, "
+             "archivo informe administrador.pdf)")
+    _docx(idx, [["33", "Resolución Nro. PCI-DGVI-2025-035", "14/11/2025", celda, "Cita indirecta"],
+                ["34", "Memorando IMI-PS-2026-00654-M", "02/01/2026", "informe administrador.pdf",
+                 "Digital"]])
+    r = {x.entrada.numero: x for x in crearEntrega(idx, [o], tmp_path / "E")["resultados"]}
+    assert r["33"].estado == CITA_INDIRECTA and r["33"].destino is None, r["33"].observacion
+    assert "informe del administrador" in r["33"].observacion
+    assert r["34"].destino and r["34"].destino.exists()
+    # si después la consigue y la deja en las carpetas, se entrega
+    _expediente(o / "res.pdf", [["PREFECTURA", "RESOLUCIÓN Nro. PCI-DGVI-2025-035",
+                                 "Ibarra, 14 de noviembre de 2025", "RESUELVE:", "Artículo 1.- Algo."]])
+    r = {x.entrada.numero: x for x in crearEntrega(idx, [o], tmp_path / "E2")["resultados"]}
+    assert r["33"].destino and r["33"].destino.exists(), (r["33"].estado, r["33"].observacion)

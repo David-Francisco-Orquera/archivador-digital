@@ -344,6 +344,10 @@ class DocCitado:
     origen: str = ""
     revisar: list[str] = field(default_factory=list)
     fecha_del_documento: bool = False
+    # cita indirecta: el informe lo conoce porque OTRO documento lo cita («citada en el informe
+    # del administrador»). No hay que conseguirlo: se enlaza al que lo cita (David 2026-12-14)
+    cita_en: str = ""
+    fuente: "DocCitado | None" = None
 
     @property
     def fecha(self) -> _dt.date | None:
@@ -591,6 +595,45 @@ def _montoCerca(texto: str, inicio: int, fin: int, siguiente: int) -> str:
     return m.group(1) if m else ""
 
 
+# «(Resoluciones PCI-DGVI-2025-035 y -054, citadas en el informe del administrador)»
+_RE_INDIRECTA = re.compile(r"(?i)\b(?:citad|transcrit|mencionad|referid|señalad|nombrad)[oa]s?\s+"
+                           r"(?:textualmente\s+)?(?:en|por)\s+((?:el|la|los|las)\s+[^.;:()]{4,90})")
+
+
+def citaIndirecta(texto: str, fin: int) -> str:
+    """Si justo después del documento (hasta el fin del paréntesis o de la frase) el informe dice
+    que lo cita otro documento, devuelve ese otro («el informe del administrador»)."""
+    resto = texto[fin:fin + 200]
+    corte = len(resto)
+    for c in (")", ".", ";"):
+        i = resto.find(c)
+        if i >= 0:
+            corte = min(corte, i)
+    m = _RE_INDIRECTA.search(resto[:corte])
+    if not m:
+        return ""
+    return re.split(r"\s+(?:y|e|con lo cual|por lo que|donde|que)\s+", m.group(1).strip())[0].strip(" ,")
+
+
+def _fuenteDe(d: "DocCitado", docs: list["DocCitado"]) -> "DocCitado | None":
+    """El documento del índice que corresponde a «el informe del administrador»: el que tiene
+    las palabras importantes en su descripción (y mejor si está ubicado)."""
+    palabras = [w for w in re.findall(r"[a-z0-9]{4,}", _sinTildes(d.cita_en).lower())
+                if w not in ("del", "los", "las", "para", "sobre", "este", "esta", "contrato",
+                             "convenio", "obra")]
+    if not palabras:
+        return None
+    buenos = []
+    for o in docs:
+        if o is d:
+            continue
+        t = _sinTildes(o.descripcion() + " " + o.asunto).lower()
+        if all(w in t for w in palabras):
+            buenos.append(o)
+    buenos.sort(key=lambda o: (not o.ubicaciones,))
+    return buenos[0] if buenos else None
+
+
 def detectarDocumentos(parrafos: list[Parrafo], datos: dict, reglas: dict | None = None) -> list[DocCitado]:
     """Todos los documentos que cita el informe, sin repetir, en orden de aparición."""
     reglas = reglas or {}
@@ -752,6 +795,9 @@ def detectarDocumentos(parrafos: list[Parrafo], datos: dict, reglas: dict | None
                 d = agregar("", "", nombre, p, ini, fin, fechas_[idx], monto)
             else:
                 d = agregar(tipo, cod, "", p, ini, fin, fechas_[idx], monto)
+            ci = citaIndirecta(texto, fin)
+            if ci and not d.cita_en:
+                d.cita_en = ci
             # documento que el beneficiario entregó en una visita técnica
             tn = _sinTildes(texto).lower()
             if "visita" in tn and re.search(r"(?i)entreg[oó]\s+(?:adem[aá]s\s+)?(?:el|la|los|las)?\s*$",
@@ -956,6 +1002,7 @@ ORIGENES = {
     "gad": "Físico (GAD Parroquial)",
     "propio": "Propio (inspección)",
     "digital": "Digital",
+    "indirecta": "Cita indirecta",
     "": "Por confirmar",
 }
 DEFINICION_ORIGEN = {
@@ -968,6 +1015,8 @@ DEFINICION_ORIGEN = {
     "propio": "registros elaborados por el técnico del GAD Municipal en las visitas e inspecciones en "
               "territorio.",
     "digital": "archivo digital de la carpeta del convenio.",
+    "indirecta": "documento que el informe conoce porque otro documento lo cita o transcribe; se "
+                 "indica en cuál, y el respaldo es ese documento (cita indirecta).",
     "": "documento citado en el informe que el programa no encontró en las carpetas revisadas; "
         "complete el archivo o márquelo como físico.",
 }
@@ -1163,6 +1212,14 @@ def celdaArchivo(d: DocCitado) -> str:
         return "; ".join(partes)
     if d.archivo_sugerido:
         return d.archivo_sugerido
+    if d.cita_en:
+        t = f"Cita indirecta: citada en {d.cita_en}"
+        if d.fuente is not None:
+            t += f" ({d.fuente.descripcion()}"
+            if d.fuente.ubicaciones:
+                t += f", archivo {d.fuente.ubicaciones[0]['archivo']}"
+            t += ")"
+        return t
     return ""
 
 
@@ -1172,6 +1229,8 @@ def origenDe(d: DocCitado, reglas: dict | None = None) -> str:
         o = origenDeRuta(u["ruta"], reglas) if isinstance(u.get("ruta"), Path) else "digital"
         if o not in claves:
             claves.append(o)
+    if not claves and d.cita_en:
+        claves = ["indirecta"]
     if not claves:
         claves = [d.origen_sugerido] if d.origen_sugerido else [""]
     d.origen = " y ".join(ORIGENES[c] if i == 0 else ORIGENES[c][0].lower() + ORIGENES[c][1:]
@@ -1212,6 +1271,10 @@ def armarIndice(informe: str | Path, carpetas: list | None = None, config: dict 
         for d in docs:
             if d.origen_sugerido != "propio":
                 d.revisar.append("no se buscaron archivos (no se eligieron carpetas)")
+    for d in docs:
+        if d.cita_en and not d.ubicaciones:
+            d.fuente = _fuenteDe(d, docs)
+            d.revisar = [x for x in d.revisar if "no se encontr" not in x.lower()]
     claves_origen: list[str] = []
     grupos: dict[str, list[DocCitado]] = {k: [] for k in SECCIONES}
     for d in docs:
