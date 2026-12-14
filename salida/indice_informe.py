@@ -1050,6 +1050,7 @@ class Ubicador:
             d.revisar.append("sin número ni fecha para buscarlo: escriba el archivo")
             return
         patrones = [re.compile(ed.patronNumero(n, b.tipo)) for n in b.numeros]
+        patrones += [re.compile(x) for x in map(ed.patronParecido, b.codigos) if x and b.tipo]
         vistos: set[str] = set()
         citas: list[str] = []       # documentos que solo lo MENCIONAN (para explicarlo)
         for p in sorted(self.pdfs, key=self._orden):

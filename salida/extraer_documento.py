@@ -112,6 +112,29 @@ def tieneDato(k: str, texto_norm: str) -> bool:
     return k in texto_norm or solo in re.sub(r"_", "", texto_norm)
 
 
+def patronParecido(k: str) -> str | None:
+    """«PCI-DGVI-2025-035» del informe y «PCI-DCP-REF-PAC-2025-035» del documento real: mismo
+    inicio, mismo año y mismo número final, con otras siglas en medio (caso David 2026-12-14).
+    Devuelve una expresión para el texto normalizado, o None si el código es corto."""
+    partes = [x for x in k.strip("_").split("_") if x]
+    if len(partes) < 3 or not partes[-1].isdigit() or not re.search(r"[a-z]", partes[0]):
+        return None
+    anio = next((x for x in partes[1:-1] if len(x) == 4 and x[:2] in ("19", "20")), None)
+    if not anio:
+        return None
+    return (rf"_{re.escape(partes[0])}_(?:[a-z0-9]{{1,8}}_){{0,5}}{anio}_"
+            rf"(?:[a-z]{{1,8}}_){{0,2}}0*{partes[-1]}_")
+
+
+def codigoParecido(k: str, texto_cod: str) -> str | None:
+    """El código parecido (no idéntico) que aparece en el texto, tal como está, o None."""
+    pat = patronParecido(k)
+    if not pat or k in texto_cod:
+        return None
+    m = re.search(pat, texto_cod)
+    return m.group(0).strip("_").replace("_", "-").upper() if m else None
+
+
 def paginasDelIndice(*textos: str) -> list[int] | None:
     """'págs. 12-15' -> [11..14] (0-based). None si el indice no dice paginas."""
     for t in textos:
@@ -208,6 +231,16 @@ def _puntuar(b: Busqueda, paginas: list[int], textos: list[str], meta: dict | No
             hallados.add(k)
         elif _buscar(k, todo_cod):
             puntos += 2
+        elif b.tipo and (otro := codigoParecido(k, enc_cod)) and \
+                ("_" + b.tipo) in textoNorm(encabezado(primera)) and (
+                    not b.fecha or (meta or {}).get("fecha") == b.fecha.isoformat()
+                    or any(x in textoNorm(primera) for x in _fechasTexto(b.fecha))):
+            # (con otra fecha es OTRO documento: caso David, resolución del 26 de mayo
+            # vs la del 14 de noviembre que cita el informe)
+            puntos += 6
+            motivos.append(f"número PARECIDO: el índice dice {b.mostrar(k)} y el documento dice "
+                           f"{otro} (revise el número en el informe)")
+            hallados.add(k)
     for n in b.numeros:
         if re.search(patronNumero(n, b.tipo), enc_cod):
             puntos += 6
@@ -311,7 +344,7 @@ def ubicar(b: Busqueda, textos: list[str], documentos: list[tuple[list[int], dic
             if m not in motivos:
                 motivos.append(m)
     con_fecha = not b.fecha or all("misma fecha" in e.motivos for e in elegidos)
-    seguro = not faltan and con_fecha and all(e.puntos >= 9 for e in elegidos) and (b.codigos or b.numeros)
+    seguro = not any("PARECIDO" in m for m in motivos) and not faltan and con_fecha and all(e.puntos >= 9 for e in elegidos) and (b.codigos or b.numeros)
     # otras copias del mismo documento (mismo numero y fecha) en otras hojas
     otras = []
     for c in candidatos:
@@ -573,6 +606,9 @@ def verificar(b: Busqueda, textos: list[str]) -> tuple[bool | None, str]:
         en_titulo = claveCodigo(tit[1])
         if any(_buscar(k, en_titulo) for k in b.codigos):
             return True, que
+        if tipo_ok and any(codigoParecido(k, en_titulo) for k in b.codigos) and (
+                not b.fecha or any(x in textoNorm(" ".join(primeras)) for x in _fechasTexto(b.fecha))):
+            return True, que      # mismo tipo, año y número con otras siglas: lo dice la explicación
         if _tieneNumeroPropio(tit[1]):
             return False, que
         if not b.tipo:
