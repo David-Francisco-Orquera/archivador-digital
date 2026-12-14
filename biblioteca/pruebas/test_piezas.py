@@ -399,3 +399,59 @@ def test_actualizacion_lleva_llave_de_lectura(tmp_path, monkeypatch):
     assert cfg == {"programa": "Prog", "exe": "Prog.exe", "archivo": "Prog.zip", "conservar": [],
                    "repo": "dueno/descargas", "etiqueta": "prog", "token": "llave-de-prueba"}
     assert (tmp_path / "actualizar.bat").exists() and (tmp_path / "actualizar.ps1").exists()
+
+
+# ------------------------------------------------------------------ arranque_qt (David 2026-12-14)
+def _app_ficticia(base: Path) -> Path:
+    app = base / "Programa"
+    (app / "_internal" / "PySide6" / "plugins" / "platforms").mkdir(parents=True)
+    (app / "Programa.exe").write_bytes(b"x" * 10)
+    (app / "_internal" / "python312.dll").write_bytes(b"y" * 20)
+    (app / "_internal" / "PySide6" / "plugins" / "platforms" / "qwindows.dll").write_bytes(b"z" * 30)
+    (app / "logs").mkdir()
+    (app / "logs" / "programa.log").write_text("no cuenta")
+    return app
+
+
+def test_manifiesto_y_revision(tmp_path):
+    from piezas import arranque_qt as aq
+    app = _app_ficticia(tmp_path)
+    man = aq.escribir_manifiesto(app)
+    assert man.parent.name == "_internal"
+    import json
+    datos = json.loads(man.read_text(encoding="utf-8"))
+    assert set(datos) == {"Programa.exe", "_internal/python312.dll",
+                          "_internal/PySide6/plugins/platforms/qwindows.dll"}
+    assert aq.revisar_archivos(app) == []
+    (app / "_internal" / "PySide6" / "plugins" / "platforms" / "qwindows.dll").unlink()   # "el antivirus lo borró"
+    (app / "_internal" / "python312.dll").write_bytes(b"y" * 5)                          # copia a medias
+    probs = aq.revisar_archivos(app)
+    assert any("falta _internal/PySide6/plugins/platforms/qwindows.dll" in p for p in probs)
+    assert any("python312.dll está incompleto" in p for p in probs)
+    (app / "logs" / "otro.log").write_text("los logs no importan")
+    assert len(aq.revisar_archivos(app)) == 2
+
+
+def test_sin_manifiesto_no_molesta(tmp_path):
+    from piezas import arranque_qt as aq
+    assert aq.revisar_archivos(_app_ficticia(tmp_path)) == []
+
+
+def test_limpiar_entorno_solo_en_el_exe(monkeypatch, tmp_path):
+    from piezas import arranque_qt as aq
+    monkeypatch.setenv("QT_PLUGIN_PATH", r"C:\OSGeo4W\apps\Qt5\plugins")
+    monkeypatch.setenv("PATH", os.environ.get("PATH", ""))            # que se devuelva igual al terminar
+    monkeypatch.delenv("QT_QPA_PLATFORM_PLUGIN_PATH", raising=False)
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    assert aq.limpiar_entorno() == []                      # en desarrollo no se toca nada
+    assert os.environ["QT_PLUGIN_PATH"].endswith("plugins")
+    app = _app_ficticia(tmp_path)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", str(app / "_internal"), raising=False)
+    monkeypatch.setenv("QT_QPA_PLATFORM", "xcb")
+    quitadas = aq.limpiar_entorno()
+    assert any(q.startswith("QT_QPA_PLATFORM=") for q in quitadas)
+    assert "QT_QPA_PLATFORM" not in os.environ
+    assert os.environ["QT_PLUGIN_PATH"] == str(app / "_internal" / "PySide6" / "plugins")
+    assert os.environ["QT_QPA_PLATFORM_PLUGIN_PATH"].endswith("platforms")
+    assert os.environ["PATH"].startswith(str(app / "_internal" / "PySide6"))

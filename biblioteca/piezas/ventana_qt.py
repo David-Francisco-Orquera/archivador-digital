@@ -221,7 +221,8 @@ def arrancar(clase_ventana, diagnostico=None, licencia=None, nombre: str | None 
              actualizar: bool = True) -> int:
     """main() de todos los programas: --diagnostico [--silencioso], versión nueva al abrir, idioma español,
     estilo Fusion, errores en ventana y en el log, caducidad, licencia, y salida completa (sin procesos colgados).
-    El diagnóstico (datos ficticios) corre aunque el programa haya caducado. Si hay versión nueva se
+    El diagnóstico (datos ficticios) corre aunque el programa haya caducado. Antes de la ventana,
+    arranque_qt.preparar revisa que Qt y los archivos del programa estén completos (si no, ofrece reparar). Si hay versión nueva se
     actualiza ANTES de revisar la caducidad: así una versión vencida se cambia sola por la nueva."""
     if nombre:
         rutas.NOMBRE = nombre
@@ -235,6 +236,10 @@ def arrancar(clase_ventana, diagnostico=None, licencia=None, nombre: str | None 
                 cierre.salida_final(0)
         except Exception:  # noqa: BLE001 - nunca impedir que el programa abra
             log_.exception("buscar versión nueva al abrir")
+    # rutas propias de Qt, archivos completos y plugin de ventanas: si algo falta, aviso en español y
+    # opción de reparar (antes salía "no Qt platform plugin could be initialized", David 2026-12-14)
+    from . import arranque_qt
+    arranque_qt.preparar(rutas.NOMBRE)
     QLocale.setDefault(QLocale(QLocale.Language.Spanish, QLocale.Country.Ecuador))
     QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True)
     app = QApplication(sys.argv)
