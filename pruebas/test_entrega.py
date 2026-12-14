@@ -830,7 +830,11 @@ def test_numero_parecido_se_entrega_para_revisar(tmp_path):
                 [["PREFECTURA DE IMBABURA", "RESOLUCIÓN Nro. PCI-DCP-REF-PAC-2025-035",
                   "EL PREFECTO DE LA PROVINCIA DE IMBABURA", "CONSIDERANDO:",
                   "Que el artículo 226 de la Constitución dispone lo siguiente para el caso.",
+                  "Dado en Ibarra, a 14 de noviembre de 2025",
                   "RESUELVE:", "Artículo 1.- Reformar el Plan Anual de Contratación 2025."]])
+    _expediente(o / "RESOLUCION PCI-DCP-REF-PAC-2025-036.pdf",
+                [["PREFECTURA DE IMBABURA", "RESOLUCIÓN Nro. PCI-DCP-REF-PAC-2025-036",
+                  "Dado en Ibarra, a 26 de mayo de 2025", "RESUELVE:", "Artículo 1.- Otra cosa."]])
     _expediente(o / "otra.pdf", [_oficio("PCI-DGVI-SEI-2025-0062-O", "27 de mayo de 2025")])
     idx = tmp_path / "i.docx"
     _docx(idx, [["33", "Resolución Nro. PCI-DGVI-2025-035", "14/11/2025", "Expediente", ""],
@@ -841,3 +845,7 @@ def test_numero_parecido_se_entrega_para_revisar(tmp_path):
     assert x.estado != EXTRAIDO and "revisar" in x.estado.lower(), x.estado
     assert "PCI-DCP-REF-PAC-2025-35" in x.observacion and "PARECIDO" in x.observacion
     assert r["32"].estado == "No encontrado"     # otro número final: no es parecido
+    # misma resolución parecida pero con OTRA fecha (26 de mayo): es otro documento
+    _docx(idx, [["34", "Resolución Nro. PCI-DGVI-2025-036", "14/11/2025", "Expediente", ""]])
+    r = crearEntrega(idx, [tmp_path / "o"], tmp_path / "E2")["resultados"]
+    assert r[0].estado == "No encontrado", (r[0].estado, r[0].observacion)

@@ -232,7 +232,11 @@ def _puntuar(b: Busqueda, paginas: list[int], textos: list[str], meta: dict | No
         elif _buscar(k, todo_cod):
             puntos += 2
         elif b.tipo and (otro := codigoParecido(k, enc_cod)) and \
-                ("_" + b.tipo) in textoNorm(encabezado(primera)):
+                ("_" + b.tipo) in textoNorm(encabezado(primera)) and (
+                    not b.fecha or (meta or {}).get("fecha") == b.fecha.isoformat()
+                    or any(x in textoNorm(primera) for x in _fechasTexto(b.fecha))):
+            # (con otra fecha es OTRO documento: caso David, resolución del 26 de mayo
+            # vs la del 14 de noviembre que cita el informe)
             puntos += 6
             motivos.append(f"número PARECIDO: el índice dice {b.mostrar(k)} y el documento dice "
                            f"{otro} (revise el número en el informe)")
@@ -602,7 +606,8 @@ def verificar(b: Busqueda, textos: list[str]) -> tuple[bool | None, str]:
         en_titulo = claveCodigo(tit[1])
         if any(_buscar(k, en_titulo) for k in b.codigos):
             return True, que
-        if tipo_ok and any(codigoParecido(k, en_titulo) for k in b.codigos):
+        if tipo_ok and any(codigoParecido(k, en_titulo) for k in b.codigos) and (
+                not b.fecha or any(x in textoNorm(" ".join(primeras)) for x in _fechasTexto(b.fecha))):
             return True, que      # mismo tipo, año y número con otras siglas: lo dice la explicación
         if _tieneNumeroPropio(tit[1]):
             return False, que
