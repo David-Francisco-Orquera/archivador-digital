@@ -290,3 +290,14 @@ body, .barra, .tarjeta, .kpi, .parroquia, .obra, .panel { transition: background
   font-weight: 700; font-style: italic; font-family: Georgia, serif; }
 :root[data-tema="oscuro"] .ayuda-i { color: #0b1220; }
 .comparar .ayuda { margin-bottom: 10px; }
+
+/* período de años */
+.chip.en-rango { background: var(--acento-suave); border-color: var(--acento); color: var(--acento); }
+.periodo { display: inline-flex; align-items: center; gap: 6px; margin-left: 6px; padding-left: 10px; border-left: 1px solid var(--borde-2);
+  color: var(--texto-2); font-size: 13px; }
+.periodo select { padding: 4px 8px; border-radius: 8px; }
+
+/* volver */
+.volver-b { font-weight: 600; border-color: var(--acento); color: var(--acento); animation: aparecer .25s ease-out backwards; }
+.volver-b:hover { background: var(--acento-suave); }
+.volver-b[hidden] { display: none; }
