@@ -744,6 +744,39 @@ def _noHallado(ent: EntradaIndice, convenio: str) -> str:
             "y pulse «Actualizar carpeta»: se ubica y se renombra solo.")
 
 
+def _citadoEn(ent: EntradaIndice, buscador: "Buscador", lector: "LectorGrandes", convenio: str,
+              resultados: list) -> tuple | None:
+    """¿Algún PDF de las carpetas CITA el número de este documento? (pdf, «hoja n», resultado
+    de la entrega que copió ese pdf o None). Solo con números fuertes (IMI-OP-2026-00086-O)."""
+    from salida import extraer_documento as ed
+    b = ed.preparar(ent.documento, ent.fecha, excluir=[convenio])
+    fuertes = [k for k in b.codigos if not ed.esDebil(k)]
+    if not fuertes:
+        return None
+    entregados = {r.origen: r for r in resultados if r.destino is not None and r.origen is not None}
+    pdfs = [p for _, p in buscador.por_ext.get("pdf", [])
+            if p in buscador.manuales or not any(_CARPETAS_SALIDA.match(x) for x in p.parent.parts)]
+    pdfs.sort(key=lambda p: (p not in entregados, buscador.orden[p]))
+    for p in pdfs:
+        todo = lector.claveTodo(p)
+        if not any(k in todo for k in fuertes):
+            continue
+        leido = lector.documentos(p)
+        if isinstance(leido, Exception):
+            continue
+        textos = leido[0]
+        if ed.esTrabajoPropio(p.name, textos[0] if textos else ""):
+            continue
+        hojas = [i for i, t in enumerate(textos) if any(k in ed.claveCodigo(t or "") for k in fuertes)]
+        if not hojas:
+            continue
+        r = entregados.get(p)
+        if r is not None and r.destino is not None and not r.destino.exists():
+            r = None
+        return p, ("hoja " + ed.rangoTexto(hojas[:3])), r
+    return None
+
+
 def _porContenido(ent: EntradaIndice, buscador: "Buscador", lector: LectorGrandes, convenio: str,
                   ya_usados: set[Path], excluir: Path | None = None, min_hojas: int = 0):
     """Busca el documento de la fila por lo que DICE (número en el encabezado, fecha, tipo)
@@ -767,6 +800,21 @@ def _porContenido(ent: EntradaIndice, buscador: "Buscador", lector: LectorGrande
 
     patrones = [re.compile(ed.patronNumero(n, b.tipo)) for n in b.numeros]
     patrones += [re.compile(x) for x in map(ed.patronParecido, b.codigos) if x and b.tipo]
+    # archivo suelto cuyo NOMBRE ya lleva el número (2022-11-24_Memorando_GPI-NA-DGVI-2022-797-M
+    # .pdf), aunque su OCR no lo lea bien (caso David 2026-12-14)
+    fuertes = [k for k in b.codigos if not ed.esDebil(k)]
+    for p in sorted(pdfs, key=prioridad) if fuertes else []:
+        if p == excluir or not any(ed.codigoEnNombre(k, p.stem) for k in fuertes):
+            continue
+        n = _paginas(p, buscador.npags) or 0
+        if not n or n > ed.MAXIMO_COPIA_ENTERA or n < min_hojas:
+            continue
+        if ed.esTrabajoPropio(p.name) and not ed.pideTrabajoPropio(ent.documento):
+            continue
+        exacto = any(k.replace("_", "") in ed.claveCodigo(p.stem).replace("_", "") for k in fuertes)
+        return p, None, False, (f"Se halló por el NOMBRE del archivo «{p.name}»"
+                                + ("" if exacto else " (con una letra distinta)")
+                                + ": revise que sea el documento.")
     vistos: set[str] = set()
     for p in sorted(pdfs, key=prioridad):
         try:
@@ -1530,6 +1578,22 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
 
     if incluir_indice:
         shutil.copy2(indice, destino / f"{'0' * ancho}_{indice.name}")
+
+    # lo que no está pero otro documento lo cita: cita indirecta (REGLA DE DAVID 2026-12-14:
+    # «yo trabajo con lo que me dan»; el respaldo es el documento que lo cita)
+    for i, r in enumerate(resultados):
+        if r.estado != "No encontrado":
+            continue
+        avance(f"Buscando quién cita «{r.entrada.documento[:50]}»…")
+        c = _citadoEn(r.entrada, buscador, lector, convenio, resultados)
+        if c:
+            p_c, hojas_c, r_c = c
+            o = (f"No se tiene el documento: lo cita «{p_c.name}» ({hojas_c}). Cita indirecta: el "
+                 "respaldo es ese documento; no hace falta conseguirlo.")
+            if r_c is not None:
+                o += f" Ese documento va en la entrega como «{r_c.destino.name}»."
+            resultados[i] = Resultado(r.entrada, r.pedido, CITA_INDIRECTA, p_c,
+                                      r_c.destino if r_c is not None else None, o)
 
     avance("Armando el índice en PDF con enlaces…")
     indice_pdf = escribirIndicePdf(destino, resultados, convenio, indice)
