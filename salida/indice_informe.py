@@ -608,6 +608,29 @@ def detectarDocumentos(parrafos: list[Parrafo], datos: dict, reglas: dict | None
             k = "n|" + _sinTildes(nombre).lower()
         # "Oficio Nro. 130" y "Oficio Nro. 130 GAD AMBUQUÍ 2023" son el mismo
         kc = _claveCod(codigo) if codigo else ""
+        # "Memorando 0339-M" (abreviado, p. ej. en Conclusiones) = "Memorando
+        # PCI-DFIS-SFIS-2026-0339-M" si es el único de ese tipo que termina así (caso David 029)
+        if codigo and kc.count("_") <= 3 and re.search(r"\d{3,}", kc):
+            largos = [k2 for k2, d2 in docs.items() if k2 != k and d2.codigo and d2.tipo == tipo
+                      and _claveCod(d2.codigo).count("_") >= 4 and _claveCod(d2.codigo).endswith(kc)]
+            if len(largos) == 1:
+                k = largos[0]
+        elif codigo and kc.count("_") >= 4:
+            cortos = [k2 for k2, d2 in docs.items() if k2 != k and d2.codigo and d2.tipo == tipo
+                      and _claveCod(d2.codigo).count("_") <= 3 and kc.endswith(_claveCod(d2.codigo))
+                      and re.search(r"\d{3,}", _claveCod(d2.codigo))]
+            for k2 in cortos:    # el abreviado salió antes: pasa a ser el completo
+                d = docs.pop(k2)
+                d.codigo, d.clave = codigo, k
+                if k in docs:      # ya existía el completo: se juntan sus menciones
+                    d0 = docs[k]
+                    d0.menciones += [m for m in d.menciones if m not in d0.menciones]
+                    d0.fechas += [f for f in d.fechas if f not in d0.fechas]
+                    d0.montos += [x for x in d.montos if x not in d0.montos]
+                    orden.remove(k2)
+                else:
+                    docs[k] = d
+                    orden[orden.index(k2)] = k
         for k2 in list(docs):
             d2 = docs[k2]
             if not (codigo and d2.codigo and k2 != k and d2.tipo == tipo):

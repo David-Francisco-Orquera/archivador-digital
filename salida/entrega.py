@@ -127,7 +127,18 @@ def separarArchivos(celda: str) -> list[Pedido]:
     """'a.pdf; b.pdf (el de 3 páginas; nota)' -> pedidos con su nota.
     Los ';' dentro de parentesis no separan."""
     piezas, actual, nota, nivel = [], [], [], 0
-    for c in celda + ";":
+    texto = celda + ";"
+    i = 0
+    while i < len(texto):
+        c = texto[i]
+        i += 1
+        # "Aprobacion de obra (1).pdf": el "(1)" justo antes de la extensión es del NOMBRE
+        m = re.match(r"\((\d{1,3})\)(?=\.(?:" + "|".join(EXTENSIONES) + r")\b)",
+                     texto[i - 1:], re.I) if c == "(" and nivel == 0 else None
+        if m:
+            actual.append(m.group(0))
+            i += len(m.group(0)) - 1
+            continue
         if c == "(":
             nivel += 1
             if nivel == 1:
@@ -1263,6 +1274,7 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
     resultados: list[Resultado] = []
     usados: set[str] = set()
     usados_origen: set[Path] = set()
+    entregados: dict = {}   # (origen, hojas) -> Resultado ya copiado
 
     capas = 0  # hojas escaneadas que quedaron con texto buscable (OCR guardado)
     numero = 0  # solo cuentan los documentos que si se copian (sin huecos)
@@ -1435,6 +1447,15 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                      f"{rangoTexto(hojas)} de «{origen.name}»). Nombre y fecha leídos del documento.")
                 finales.append((ped, origen, estado, o, hojas, nom, f))
 
+        # el mismo documento ya se entregó para otra fila (índice viejo con «Memorando 0339-M» y
+        # «Memorando PCI-…-0339-M» en dos filas): no se copia dos veces, se enlaza al mismo
+        repetidos = [x for x in finales if (x[1], tuple(x[4] or ())) in entregados]
+        for ped, origen, estado, obs, paginas, _n, _f in repetidos:
+            r0 = entregados[(origen, tuple(paginas or ()))]
+            resultados.append(Resultado(ent, ped, r0.estado, origen, r0.destino, (
+                f"Es el mismo documento de la fila {r0.entrada.numero} del índice "
+                f"(«{r0.destino.name}»): no se copió dos veces.")))
+        finales = [x for x in finales if x not in repetidos]
         if finales:
             numero += 1
         prefijo = f"{numero:0{ancho}d}"
@@ -1476,6 +1497,7 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                 shutil.copy2(origen, final)  # COPIA: el original queda intacto
             usados_origen.add(origen)
             res = Resultado(ent, ped, estado, origen, final, obs)
+            entregados[(origen, tuple(paginas or ()))] = res
             if marcador:
                 marcador.marcar(res, nom_doc)
             # despues de marcar: el OCR guardado como texto invisible (buscable) en la copia

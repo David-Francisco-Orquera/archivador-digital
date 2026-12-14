@@ -224,3 +224,23 @@ def test_proceso_junto_al_contrato_no_es_fila_aparte():
     nombres = [d.descripcion() for d in detectarDocumentos([p], {"convenio": "33-PSM-2020"})]
     assert any("Contrato 002-MCO-GADAM-2021" in n for n in nombres), nombres
     assert not any(n.startswith("Proceso") for n in nombres), nombres
+
+
+def test_memorando_abreviado_es_el_mismo_documento():
+    """Caso David 2026-12-14 (029-GPI-PS-2023): «Memorando 0339-M» en Conclusiones (11) es el
+    «Memorando PCI-DFIS-SFIS-2026-0339-M» de 2.16: una sola fila con los dos numerales."""
+    from salida.indice_informe import Parrafo
+    ps = [Parrafo("2.16", "Mediante Memorando Nro. PCI-DFIS-SFIS-2026-0339-M de 22 de abril de 2026 "
+                          "se aprobó la liquidación y con Memorando Nro. PCI-DGVI-SEI-2026-0310-M "
+                          "de 22 de abril de 2026 se remitió la planilla.", 1, "CONDICIONES"),
+          Parrafo("11", "Con los Memorandos 0339-M y 0310-M se aprobó la liquidación de la obra.",
+                  2, "CONCLUSIONES")]
+    docs = detectarDocumentos(ps, {"convenio": "029-GPI-PS-2023"})
+    memos = [d for d in docs if d.tipo.startswith("Memorando")]
+    assert len(memos) == 2, [d.descripcion() for d in docs]
+    for d in memos:
+        assert "2.16" in d.numerales and "11" in d.numerales, (d.descripcion(), d.numerales)
+    # y al revés: el abreviado aparece primero
+    docs = detectarDocumentos(list(reversed(ps)), {"convenio": "029-GPI-PS-2023"})
+    memos = [d for d in docs if d.tipo.startswith("Memorando")]
+    assert len(memos) == 2 and all("PCI-" in d.codigo for d in memos), [d.descripcion() for d in docs]

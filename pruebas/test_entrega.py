@@ -790,3 +790,32 @@ def test_fila_sin_archivo_con_numero_se_busca_dentro_de_los_pdf(tmp_path):
     assert "53.837,37" in fitz.open(x.destino)[0].get_text()
     y = next(y for y in r if y.entrada.numero == "52")
     assert y.estado == "No encontrado" and "Nro. 999" in y.observacion
+
+
+def test_archivo_con_numero_de_copia_y_fila_repetida(tmp_path):
+    """Caso David 2026-12-14 (029-GPI-PS-2023): «Aprobacion de Liquidacion de obra (1).pdf» se
+    leía sin el «(1)» → tomaba también el (2) y cada fila salía 2 veces; y «Memorando 0339-M»
+    (fila 42) es el de la fila 40: no se copia dos veces."""
+    from salida.entrega import crearEntrega
+    o = tmp_path / "o"
+    _expediente(o / "Aprobacion de Liquidacion de obra (1).pdf",
+                [_oficio("PCI-DFIS-SFIS-2026-0339-M", "22 de abril de 2026", tipo="Memorando")] * 3)
+    _expediente(o / "Aprobacion de Liquidacion de obra (2).pdf",
+                [_oficio("PCI-DGVI-SEI-2026-0310-M", "22 de abril de 2026", tipo="Memorando")] * 2)
+    idx = tmp_path / "i.docx"
+    _docx(idx, [["40", "Memorando PCI-DFIS-SFIS-2026-0339-M", "22/04/2026",
+                 "Aprobacion de Liquidacion de obra (1).pdf (3 pp.)", ""],
+                ["41", "Memorando PCI-DGVI-SEI-2026-0310-M", "22/04/2026",
+                 "Aprobacion de Liquidacion de obra (2).pdf (2 pp.)", ""],
+                ["42", "Memorando 0339-M", "22/04/2026",
+                 "Aprobacion de Liquidacion de obra (1).pdf (3 pp.)", ""]])
+    E = tmp_path / "E"
+    r = crearEntrega(idx, [o], E)["resultados"]
+    por = {}
+    for x in r:
+        por.setdefault(x.entrada.numero, []).append(x)
+    assert all(len(v) == 1 for v in por.values()), {k: [x.destino for x in v] for k, v in por.items()}
+    assert por["40"][0].origen.name.endswith("(1).pdf") and por["41"][0].origen.name.endswith("(2).pdf")
+    assert por["42"][0].destino == por["40"][0].destino and "fila 40" in por["42"][0].observacion
+    pdfs = [p for p in E.iterdir() if p.suffix == ".pdf" and not p.name.startswith("00")]
+    assert len(pdfs) == 2, [p.name for p in pdfs]
