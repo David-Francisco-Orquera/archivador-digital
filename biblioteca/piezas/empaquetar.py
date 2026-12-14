@@ -124,6 +124,8 @@ def armar(p: Paquete) -> Path:
     PyInstaller.__main__.run(argumentos(p, destino, p.carpeta / "build_usb"))
     if p.con_tesseract:
         _copiar_tesseract(app)
+    from .arranque_qt import escribir_manifiesto
+    escribir_manifiesto(app)   # tamaños de cada archivo: al abrir se revisa que no falte nada (antivirus, copia a medias)
     (app / "logs").mkdir(exist_ok=True)
     (app / "version.txt").write_text(p.version, encoding="utf-8")
     if p.leeme:

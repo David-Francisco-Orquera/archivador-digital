@@ -64,6 +64,22 @@ jobs:
           if (Get-Process -Name $env:EXE -ErrorAction SilentlyContinue) { Write-Error "El .exe quedo abierto en segundo plano"; exit 1 }
           Remove-Item "$app\logs\*" -Force
 
+      - name: Abrir la ventana de verdad con variables de Qt de otros programas (como QGIS)
+        shell: pwsh
+        run: |
+          $app = "$env:CARPETA\dist_usb\$env:EXE"
+          $env:QT_PLUGIN_PATH = "C:\OSGeo4W\apps\Qt5\plugins"
+          $env:QT_QPA_PLATFORM_PLUGIN_PATH = "C:\no\existe"
+          $p = Start-Process "$app\$env:EXE.exe" -ArgumentList "--sin-actualizar" -PassThru
+          Start-Sleep -Seconds 25
+          $logs = Get-ChildItem "$app\logs" -Filter *.log -ErrorAction SilentlyContinue | Get-Content -ErrorAction SilentlyContinue
+          $logs
+          $vivo = -not $p.HasExited
+          if ($vivo) { Stop-Process -Id $p.Id -Force }
+          if (-not $vivo) { Write-Error "La ventana no quedo abierta"; exit 1 }
+          if ($logs -match "No se puede abrir|Qt \(fatal\)") { Write-Error "Fallo el arranque de Qt"; exit 1 }
+          Remove-Item "$app\logs\*" -Force -ErrorAction SilentlyContinue
+
       - name: Comprimir
         shell: pwsh
         run: |

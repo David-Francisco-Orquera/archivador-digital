@@ -272,6 +272,14 @@ def diagnostico(silencioso: bool) -> int:
         return Path(exe).exists()
     dg.prueba("Motor del navegador", navegador)
     dg.prueba("Edge en esta PC", lambda: asistente.buscar_exe("msedge") or "no hay Edge (se usará Chrome)")
+    from piezas import arranque_qt
+
+    def sin_problema(problemas):
+        if problemas:
+            raise RuntimeError("; ".join(problemas[:5]))
+        return True
+    dg.prueba("Archivos del programa completos", lambda: sin_problema(arranque_qt.revisar_archivos()))
+    dg.prueba("Parte de ventanas (Qt) carga bien", lambda: sin_problema([m for m in [arranque_qt.probar_plugin()] if m]))
     dg.prueba("Carpeta de trabajo", lambda: str(rutas.carpeta_trabajo()))
     dg.prueba("Fecha de caducidad", lambda: ULTIMO_DIA)
     return dg.terminar(silencioso)
