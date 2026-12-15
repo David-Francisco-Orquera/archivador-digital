@@ -201,7 +201,7 @@ class PantallaEntrega(QWidget):
         self.b_vista.setToolTip("Ventana grande: lista del índice + las hojas de cada archivo "
                                 "entregado, con «Mostrar en carpeta» y «Copiar observación».")
         self.b_vista.setEnabled(False)
-        self.b_vista.clicked.connect(lambda: self._vistaPrevia(self.tabla.currentRow()))
+        self.b_vista.clicked.connect(lambda: self._vistaPrevia(-1))   # abre en lo pendiente
         fila5.addWidget(self.b_vista)
         fila5.addStretch()
         self.b_carpeta = _boton("Abrir carpeta de entrega")
@@ -451,6 +451,15 @@ class PantallaEntrega(QWidget):
         self.b_carpeta.setEnabled(True)
         self.b_informe.setEnabled(True)
         self.b_vista.setEnabled(bool(filas))
+        from gui.vista_entrega import PENDIENTES
+        pend = sum(any(k in x.estado for k in PENDIENTES) for x in filas)
+        self.b_vista.setText(f"Revisar lo pendiente ({pend})" if pend else "Revisar con vista previa")
+        volver, self._reabrir = getattr(self, "_reabrir", None), None
+        if volver is not None:   # viene de «Aplicar mis decisiones»: vuelve a la revisión
+            from PySide6.QtCore import QTimer
+            igual = next((x for x in filas if x.entrada.numero == volver[0]
+                          and x.entrada.documento == volver[1]), None)
+            QTimer.singleShot(0, lambda: self._vistaPrevia(filas.index(igual) if igual else -1))
 
     def _vistaPrevia(self, fila: int = 0):
         """Revisión rápida con vista previa (pedido de David, 2026-12-07)."""
@@ -460,9 +469,15 @@ class PantallaEntrega(QWidget):
         dlg = VistaEntrega(self._filas, COLOR, Path(self.ultimo["carpeta"]) if self.ultimo else None,
                            self, convenio=(self.ultimo or {}).get("convenio", ""), memoria=_memoria())
         if 0 <= fila < len(self._filas):
-            dlg.lista.setCurrentCell(fila, 1)
+            dlg.irADocumento(self._filas[fila])
         dlg.showMaximized()
         dlg.exec()
+        if dlg.aplicar:   # «Aplicar mis decisiones»: rehacer la entrega y volver al mismo documento
+            x = dlg.documento_actual
+            self._reabrir = (x.entrada.numero, x.entrada.documento) if x else ("", "")
+            self._crear()
+            if not self.ocupado():   # no arrancó (falta algo): no volver a abrir después
+                self._reabrir = None
 
     def _carpetaEntrega(self) -> Path | None:
         padre, nombre = self.e_destino.text().strip(), self.e_nombre.text().strip()
