@@ -1,0 +1,176 @@
+"""Lo que David decide en «Revisar entrega con vista previa» (pedido de David 2026-12-15).
+
+Antes, cada vez que un documento salía mal o «No encontrado», David lo contaba en el chat y se
+agregaba una regla nueva al código. Ahora el programa recuerda lo que él decide en la revisión
+y lo aplica solo la próxima vez que crea o actualiza la carpeta de entrega:
+
+- «Es este»: el archivo entregado es el correcto -> ya no sale «para revisar».
+- «No es este»: ese archivo no se vuelve a usar para esa fila del índice.
+- «Usar este» / «Usar otro archivo…»: ese archivo es el documento de la fila.
+  Además se aprende la equivalencia de números (el índice dice PCI-DGVI-2025-035 y el archivo
+  es PCI-DCP-REF-PAC-2025-035): en otros convenios ese número sale primero entre los
+  candidatos.
+
+Se guarda en datos\\memoria_entrega.json (no se pierde al actualizar el programa). Los archivos
+se reconocen por su contenido (huella), así que aunque cambien de nombre o de carpeta se sabe
+cuál es."""
+from __future__ import annotations
+
+import json
+import re
+from datetime import date
+from pathlib import Path
+from typing import Callable
+
+ARCHIVO = "memoria_entrega.json"
+SI, NO, USAR = "si", "no", "usar"
+
+
+def claveFila(documento: str) -> str:
+    """La fila se reconoce por lo que dice su documento (el número de fila cambia)."""
+    from salida.extraer_documento import textoNorm
+    return textoNorm(documento or "").strip("_")[:160]
+
+
+def claveConvenio(convenio: str) -> str:
+    return (convenio or "(sin convenio)").strip().upper()
+
+
+def _codigosNombre(nombre: str) -> list[str]:
+    """Códigos fuertes que lleva el nombre de un archivo (GPI-NA-DGVI-2022-736-M)."""
+    from salida.extraer_documento import esDebil, preparar
+    return [k for k in preparar(Path(nombre).stem.replace("_", " "), None).codigos
+            if not esDebil(k)]
+
+
+class MemoriaEntrega:
+    def __init__(self, ruta: str | Path | None = None):
+        if ruta is None:
+            from ocr.memoria_ocr import carpetaDatos
+            ruta = carpetaDatos() / ARCHIVO
+        self.ruta = Path(ruta)
+        self.datos: dict = {"version": 1, "filas": {}, "alias": {}}
+        try:
+            d = json.loads(self.ruta.read_text(encoding="utf-8"))
+            self.datos["filas"] = dict(d.get("filas", {}))
+            self.datos["alias"] = dict(d.get("alias", {}))
+        except Exception:
+            pass
+
+    def guardar(self) -> bool:
+        try:
+            self.ruta.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.ruta.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.datos, ensure_ascii=False, indent=1), encoding="utf-8")
+            tmp.replace(self.ruta)
+            return True
+        except OSError:
+            return False
+
+    # ------------------------------------------------------------------ leer
+    def fila(self, convenio: str, documento: str) -> dict | None:
+        return self.datos["filas"].get(claveConvenio(convenio), {}).get(claveFila(documento))
+
+    def hayDecisiones(self, convenio: str) -> bool:
+        return bool(self.datos["filas"].get(claveConvenio(convenio)))
+
+    def alias(self) -> dict[str, list[str]]:
+        return self.datos["alias"]
+
+    @staticmethod
+    def _mismo(reg: dict | None, p: Path, huella: Callable[[Path], str]) -> bool:
+        """¿Es ese archivo? Primero el tamaño (rápido); si coincide, la huella del contenido."""
+        if not reg:
+            return False
+        try:
+            if p.stat().st_size != reg.get("tam"):
+                return False
+            return huella(p) == reg.get("huella")
+        except OSError:
+            return False
+
+    def esConfirmado(self, convenio: str, documento: str, p: Path, huella) -> bool:
+        f = self.fila(convenio, documento)
+        return bool(f) and self._mismo(f.get(SI), p, huella)
+
+    def esRechazado(self, convenio: str, documento: str, p: Path, huella) -> bool:
+        f = self.fila(convenio, documento)
+        return bool(f) and any(self._mismo(r, p, huella) for r in f.get(NO, []))
+
+    def elegido(self, convenio: str, documento: str) -> dict | None:
+        f = self.fila(convenio, documento)
+        return f.get(USAR) if f else None
+
+    def ubicarElegido(self, convenio: str, documento: str, archivos: list[Path],
+                      huella) -> Path | None:
+        """El archivo elegido entre los que se revisan (aunque haya cambiado de nombre o de
+        carpeta); si no está entre ellos pero sigue en su ruta, esa ruta."""
+        reg = self.elegido(convenio, documento)
+        if not reg:
+            return None
+        por_nombre = [p for p in archivos if p.name.lower() == str(reg.get("nombre", "")).lower()]
+        for p in por_nombre + [p for p in archivos if p not in por_nombre]:
+            if self._mismo(reg, p, huella):
+                return p
+        r = Path(reg.get("ruta", ""))
+        if reg.get("ruta") and r.is_file() and self._mismo(reg, r, huella):
+            return r
+        return None
+
+    # ---------------------------------------------------------------- decidir
+    def decidir(self, convenio: str, documento: str, accion: str, archivo: Path,
+                huella: str, codigos_fila: list[str] = ()) -> None:
+        """Anota lo que decidió David para esa fila y ese archivo."""
+        archivo = Path(archivo)
+        reg = {"nombre": archivo.name, "ruta": str(archivo), "tam": archivo.stat().st_size,
+               "huella": huella, "fecha": date.today().isoformat()}
+        filas = self.datos["filas"].setdefault(claveConvenio(convenio), {})
+        f = filas.setdefault(claveFila(documento), {"documento": documento})
+        mismo = (lambda r: bool(r) and r.get("huella") == huella)
+        if accion == SI:
+            f[SI] = reg
+            f[NO] = [r for r in f.get(NO, []) if not mismo(r)]
+        elif accion == NO:
+            f[NO] = [r for r in f.get(NO, []) if not mismo(r)] + [reg]
+            for k in (SI, USAR):
+                if mismo(f.get(k)):
+                    f.pop(k)
+        elif accion == USAR:
+            f[USAR] = reg
+            f[NO] = [r for r in f.get(NO, []) if not mismo(r)]
+            self._aprenderAlias(codigos_fila, archivo.name)
+        else:
+            raise ValueError(accion)
+        if not f.get(NO):
+            f.pop(NO, None)
+
+    def olvidar(self, convenio: str, documento: str) -> None:
+        self.datos["filas"].get(claveConvenio(convenio), {}).pop(claveFila(documento), None)
+
+    def _aprenderAlias(self, codigos_fila: list[str], nombre: str) -> None:
+        """El índice dice un número y el archivo elegido lleva otro: se recuerda la pareja."""
+        del_archivo = _codigosNombre(nombre)
+        for k in codigos_fila or []:
+            if not k or any(k in c or c in k for c in del_archivo):
+                continue        # el archivo ya lleva ese número: no hay nada que aprender
+            lista = self.datos["alias"].setdefault(k, [])
+            for c in del_archivo:
+                if c not in lista and re.search(r"\d", c):
+                    lista.append(c)
+            if not lista:
+                self.datos["alias"].pop(k, None)
+
+    # ------------------------------------------------------------------ texto
+    def texto(self, convenio: str, documento: str) -> str:
+        """Lo decidido, en palabras, para la vista previa."""
+        f = self.fila(convenio, documento)
+        if not f:
+            return ""
+        partes = []
+        if f.get(USAR):
+            partes.append(f"Elegiste «{f[USAR]['nombre']}» ({f[USAR]['fecha']}).")
+        if f.get(SI):
+            partes.append(f"Confirmaste «{f[SI]['nombre']}» ({f[SI]['fecha']}).")
+        if f.get(NO):
+            partes.append("No es: " + ", ".join(f"«{r['nombre']}»" for r in f[NO]) + ".")
+        return " ".join(partes)

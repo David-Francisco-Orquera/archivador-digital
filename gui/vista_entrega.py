@@ -3,7 +3,11 @@
 Ventana grande: a la izquierda la lista del índice (N.º, documento, estado); a la derecha lo que
 dice el índice, la observación del programa y las hojas del archivo entregado, para ver de un
 vistazo si es el documento correcto. Botones: Abrir, Mostrar en carpeta (para mandar el archivo a
-Claude) y Copiar observación (texto listo para pegar en el chat con su comentario)."""
+Claude) y Copiar observación (texto listo para pegar en el chat con su comentario).
+
+Desde 2026-12-15 el programa APRENDE de la revisión (salida/memoria_entrega.py): «Es este»,
+«No es este», «Usar otro archivo…» y, en lo que falta, los archivos más parecidos con «Ver» y
+«Usar este». Lo decidido se aplica solo al volver a pulsar «Crear carpeta de entrega»."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -11,7 +15,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QAbstractItemView, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
     QPushButton, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -68,8 +72,12 @@ def textoParaClaude(x, comentario: str = "") -> str:
 
 
 class VistaEntrega(QDialog):
-    def __init__(self, resultados: list, colores: dict, carpeta: Path | None = None, parent=None):
+    def __init__(self, resultados: list, colores: dict, carpeta: Path | None = None, parent=None,
+                 convenio: str = "", memoria=None):
         super().__init__(parent)
+        self.convenio = convenio or ""
+        self.memoria = memoria
+        self._decididos: dict[int, str] = {}   # id(resultado) -> lo que decidió en esta revisión
         self.setWindowTitle("Revisar entrega con vista previa")
         self.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
         self.resize(1400, 900)
@@ -155,6 +163,38 @@ class VistaEntrega(QDialog):
         fila_com.addWidget(self.e_comentario, 1)
         dv.addLayout(fila_com)
 
+        # lo que el programa aprende: es este / no es este / usar otro (David 2026-12-15)
+        fila_dec = QHBoxLayout()
+        self.b_si = QPushButton("✓ Es este")
+        self.b_si.setToolTip("El archivo entregado es el documento correcto: ya no saldrá «para revisar».")
+        self.b_no = QPushButton("✗ No es este")
+        self.b_no.setToolTip("Ese archivo no se volverá a usar para esta fila del índice.")
+        self.b_otro = QPushButton("Usar otro archivo…")
+        self.b_otro.setToolTip("Elija usted el archivo que es este documento.")
+        self.b_si.clicked.connect(lambda: self._decidir("si"))
+        self.b_no.clicked.connect(lambda: self._decidir("no"))
+        self.b_otro.clicked.connect(self._usarOtro)
+        for b in (self.b_si, self.b_no, self.b_otro):
+            fila_dec.addWidget(b)
+        fila_dec.addSpacing(16)
+        self.lbl_cand = QLabel("Parecidos:")
+        self.c_cand = QComboBox()
+        self.c_cand.setMinimumWidth(320)
+        self.c_cand.currentIndexChanged.connect(lambda _i: self._verCandidato())
+        self.b_ver_cand = QPushButton("Ver")
+        self.b_ver_cand.clicked.connect(self._verCandidato)
+        self.b_usar_cand = QPushButton("Usar este")
+        self.b_usar_cand.setToolTip("Este archivo es el documento de la fila.")
+        self.b_usar_cand.clicked.connect(self._usarCandidato)
+        for w in (self.lbl_cand, self.c_cand, self.b_ver_cand, self.b_usar_cand):
+            fila_dec.addWidget(w)
+        fila_dec.addStretch()
+        dv.addLayout(fila_dec)
+        self.lbl_decidido = QLabel("")
+        self.lbl_decidido.setWordWrap(True)
+        self.lbl_decidido.setStyleSheet("color:#1E6B34")
+        dv.addWidget(self.lbl_decidido)
+
         self.lbl_archivo = QLabel("")
         self.lbl_archivo.setStyleSheet("color:#555")
         self.lbl_archivo.setWordWrap(True)
@@ -187,7 +227,8 @@ class VistaEntrega(QDialog):
         for x in self.visibles:
             i = self.lista.rowCount()
             self.lista.insertRow(i)
-            for c, val in enumerate([x.entrada.numero, x.entrada.documento, x.estado]):
+            estado = x.estado + (" · " + self._decididos[id(x)] if id(x) in self._decididos else "")
+            for c, val in enumerate([x.entrada.numero, x.entrada.documento, estado]):
                 it = QTableWidgetItem(str(val))
                 it.setToolTip(str(val))
                 if c == 2:
@@ -229,6 +270,7 @@ class VistaEntrega(QDialog):
         self.b_origen.setEnabled(bool(x and x.origen))
         self.b_ant.setEnabled(fila > 0)
         self.b_sig.setEnabled(0 <= fila < len(self.visibles) - 1)
+        self._mostrarDecision(x)
         if x is None:
             self.lbl_doc.setText("")
             self.lbl_obs.setText("")
@@ -246,18 +288,24 @@ class VistaEntrega(QDialog):
                                      + (f" Se buscó: {x.pedido.nombre}" if x.pedido.nombre else ""))
             self.b_abrir.setEnabled(False)
             self.b_carpeta.setEnabled(bool(self.carpeta))
+            if getattr(x, "candidatos", None):
+                self._verCandidato()
             return
+        self._dibujar(Path(x.destino))
+
+    def _dibujar(self, ruta: Path, titulo: str = ""):
+        self._limpiarHojas()
         ancho = max(400, self.area.viewport().width() - 40)
         try:
-            imagenes, total = hojasComoImagen(Path(x.destino), ancho)
+            imagenes, total = hojasComoImagen(ruta, ancho)
         except Exception as e:  # PDF dañado o bloqueado: igual se puede abrir
             imagenes, total = [], 0
-            self.lbl_archivo.setText(f"{x.destino.name} · no se pudo dibujar ({e}). Use «Abrir».")
+            self.lbl_archivo.setText(f"{titulo}{ruta.name} · no se pudo dibujar ({e}). Use «Abrir».")
         else:
             extra = (f" · se muestran las primeras {len(imagenes)}, use «Abrir» para ver todo"
                      if total > len(imagenes) else "")
-            self.lbl_archivo.setText(f"{x.destino.name} · {total} hoja(s){extra}" if imagenes else
-                                     f"{x.destino.name} · sin vista previa para este tipo de "
+            self.lbl_archivo.setText(f"{titulo}{ruta.name} · {total} hoja(s){extra}" if imagenes else
+                                     f"{titulo}{ruta.name} · sin vista previa para este tipo de "
                                      "archivo. Use «Abrir».")
         for n, img in enumerate(imagenes, 1):
             et = QLabel(f"Hoja {n}")
@@ -299,3 +347,82 @@ class VistaEntrega(QDialog):
         self.b_copiar.setText("✓ Copiado")
         from PySide6.QtCore import QTimer
         QTimer.singleShot(1500, lambda: self.b_copiar.setText("Copiar observación"))
+
+    # ------------------------------------------------ lo que el programa aprende
+    def _mostrarDecision(self, x):
+        hay = x is not None and self.memoria is not None
+        es_falta = hay and x.estado.startswith(("No encontrado", "No hallado", "No es"))
+        self.b_si.setEnabled(bool(hay and x.origen and not es_falta))
+        self.b_no.setEnabled(bool(hay and x.origen))
+        self.b_otro.setEnabled(bool(hay))
+        cands = list(getattr(x, "candidatos", None) or []) if hay else []
+        self.c_cand.blockSignals(True)
+        self.c_cand.clear()
+        for c in cands:
+            self.c_cand.addItem(f"{c.ruta.name} ({c.puntaje} %)", c)
+            self.c_cand.setItemData(self.c_cand.count() - 1, "; ".join(c.motivos), Qt.ToolTipRole)
+        self.c_cand.blockSignals(False)
+        for w in (self.lbl_cand, self.c_cand, self.b_ver_cand, self.b_usar_cand):
+            w.setVisible(bool(cands))
+        if not hay:
+            self.lbl_decidido.setText("" if x is None else
+                                      "No se pudo abrir la memoria de decisiones: los botones no están.")
+            return
+        ahora = self._decididos.get(id(x), "")
+        antes = self.memoria.texto(self.convenio, x.entrada.documento)
+        self.lbl_decidido.setText(
+            (f"Decidido ahora: {ahora}. Se aplica al volver a pulsar «Crear carpeta de entrega». "
+             if ahora else "") + (f"Lo que recuerdo de esta fila: {antes}" if antes else ""))
+
+    def _candidato(self):
+        return self.c_cand.currentData() if self.c_cand.count() else None
+
+    def _verCandidato(self):
+        c = self._candidato()
+        if c is not None and Path(c.ruta).exists():
+            self._dibujar(Path(c.ruta), f"Parecido {self.c_cand.currentIndex() + 1}: ")
+            self.lbl_archivo.setText(self.lbl_archivo.text() + " · " + "; ".join(c.motivos))
+
+    def _guardar(self, x, accion: str, archivo: Path, texto: str) -> bool:
+        from salida.entrega import _huella
+        from salida.extraer_documento import preparar
+        try:
+            codigos = preparar(x.entrada.documento, x.entrada.fecha, excluir=[self.convenio]).codigos
+            self.memoria.decidir(self.convenio, x.entrada.documento, accion, Path(archivo),
+                                 _huella(Path(archivo), {}), codigos)
+            ok = self.memoria.guardar()
+        except OSError as e:
+            self.lbl_decidido.setText(f"No se pudo guardar: {e}")
+            return False
+        if not ok:
+            self.lbl_decidido.setText("No se pudo guardar la decisión (¿carpeta datos protegida?).")
+            return False
+        self._decididos[id(x)] = texto
+        fila = self.lista.currentRow()
+        it = self.lista.item(fila, 2)
+        if it is not None:
+            it.setText(f"{x.estado} · {texto}")
+        self._mostrarDecision(x)
+        return True
+
+    def _decidir(self, accion: str):
+        x = self._actual()
+        if x is None or not x.origen or not Path(x.origen).exists():
+            return
+        self._guardar(x, accion, Path(x.origen),
+                      "es este" if accion == "si" else f"no es «{Path(x.origen).name}»")
+
+    def _usarCandidato(self):
+        x, c = self._actual(), self._candidato()
+        if x is not None and c is not None and Path(c.ruta).exists():
+            self._guardar(x, "usar", Path(c.ruta), f"usar «{Path(c.ruta).name}»")
+
+    def _usarOtro(self):
+        x = self._actual()
+        if x is None:
+            return
+        inicio = str(self.carpeta.parent) if self.carpeta else ""
+        ruta, _ = QFileDialog.getOpenFileName(self, f"Archivo para: {x.entrada.documento[:80]}",
+                                              inicio, "Documentos (*.pdf *.docx *.xlsx *.jpg *.png);;Todos (*.*)")
+        if ruta:
+            self._guardar(x, "usar", Path(ruta), f"usar «{Path(ruta).name}»")

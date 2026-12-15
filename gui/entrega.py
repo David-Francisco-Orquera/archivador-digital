@@ -34,6 +34,15 @@ def _boton(texto: str, principal: bool = False) -> QPushButton:
     return b
 
 
+def _memoria():
+    """Lo que David decidió en la revisión (salida/memoria_entrega.py); None si no se puede leer."""
+    try:
+        from salida.memoria_entrega import MemoriaEntrega
+        return MemoriaEntrega()
+    except Exception:
+        return None
+
+
 class _Trabajo(QObject):
     avance = Signal(str)
     terminado = Signal(object)
@@ -50,7 +59,8 @@ class _Trabajo(QObject):
                              avance=self.avance.emit, incluir_escaneos_fisicos=escaneos,
                              config=cargarConfig(),
                              cache_ruta=str(rutaCache()),
-                             informe_final=informe_final)
+                             informe_final=informe_final,
+                             memoria=_memoria())
             self.terminado.emit(r)
         except Exception as e:  # se muestra al usuario
             self.fallo.emit(str(e))
@@ -448,7 +458,7 @@ class PantallaEntrega(QWidget):
             return
         from gui.vista_entrega import VistaEntrega
         dlg = VistaEntrega(self._filas, COLOR, Path(self.ultimo["carpeta"]) if self.ultimo else None,
-                           self)
+                           self, convenio=(self.ultimo or {}).get("convenio", ""), memoria=_memoria())
         if 0 <= fila < len(self._filas):
             dlg.lista.setCurrentCell(fila, 1)
         dlg.showMaximized()
