@@ -54,6 +54,7 @@ Son piezas más especializadas que no se pasaron a la biblioteca, pero ya están
 | Varias personas con copias por USB que se fusionan sin duplicar | `registro_personas/rp/compartir.py` |
 | Hojas de asistencia escaneadas: recortar filas, casillas marcadas, dígitos a mano | `registro_personas/rp/hojas.py`, `digitos.py` |
 | Leer convenios (número, parroquia, barrio, calle, quien suscribe) | `base_convenios/bc/campos.py` |
+| Fotogramas cada N segundos, mosaicos 3x3 con el minuto marcado y transcripción de voz sin internet (ffmpeg de imageio-ffmpeg + faster-whisper) | `analizar_videos/app/nucleo.py` |
 | Buscador y Quitar repetidos en tkinter con Python portable (sin instalar nada) | `/mnt/project-files/buscador_indice/codigo_fuente`, `quitar_repetidos/codigo_fuente` |
 
 Si uno de estos se vuelve a necesitar en un segundo programa, se pasa a `piezas/` con sus pruebas.
