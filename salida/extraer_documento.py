@@ -903,7 +903,7 @@ _VACIAS_CITA = {"de", "del", "la", "las", "el", "los", "y", "e", "en", "a", "al"
 _SINONIMOS_CITA = {"bce": ("bce", "banco_central"), "gpi": ("gpi", "gobierno_provincial"),
                    "gad": ("gad", "gobierno_autonomo")}
 VENTANA_CITA = 320          # caracteres alrededor de la fecha donde tienen que estar las palabras
-_RE_HECHO = re.compile(r"_(?:aprob|entreg|emit|suscri|firm|acredit|recib|present|remit|transfer|"
+_RE_HECHO = re.compile(r"_(?:aprob|entreg|emit|suscri|firm|acredit|recib|present(?:o|a|ad|aron)|remit|transfer|"
                        r"debit|deposit)")
 # una obligación («se compromete a elaborar los estudios», cláusula tercera) no es el documento
 _RE_OBLIGACION = re.compile(r"_(?:compromet|oblig|deber[aá]n?_|encarg|elaborar_|realizar_|"

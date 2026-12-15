@@ -795,6 +795,8 @@ def _citadoEn(ent: EntradaIndice, buscador: "Buscador", lector: "LectorGrandes",
     from salida import extraer_documento as ed
     b = ed.preparar(ent.documento, ent.fecha, excluir=[convenio])
     fuertes = [k for k in b.codigos if not ed.esDebil(k)]
+    if not fuertes and b.numeros:
+        return []   # «Oficio Nro. 999»: lo que lo distingue es su número, no sus palabras
     palabras = [] if fuertes else ed.palabrasCita(ent.documento, [convenio])
     if not fuertes and not ed.necesarias(palabras)[0]:
         return []
