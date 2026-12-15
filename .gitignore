@@ -113,3 +113,9 @@ __pycache__/
 /envio_whatsapp/build*/
 /envio_whatsapp/dist*/
 /envio_whatsapp/logs/
+
+# Programa aparte "Buscador de arbitraje": solo el codigo (nunca cuotas ni respuestas guardadas)
+!/buscador_arbitraje/
+/buscador_arbitraje/build*/
+/buscador_arbitraje/dist*/
+/buscador_arbitraje/logs/

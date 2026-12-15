@@ -1,0 +1,135 @@
+"""Pruebas con datos FICTICIOS (ninguna casa real, sin internet). Correr: python -m pytest buscador_arbitraje/pruebas -q"""
+import datetime as dt
+import sys
+from pathlib import Path
+
+AQUI = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(AQUI))
+for arriba in (AQUI.parent, AQUI.parent.parent):
+    if (arriba / "biblioteca" / "piezas").is_dir():
+        sys.path.insert(0, str(arriba / "biblioteca"))
+        break
+
+from app import lectores, nucleo  # noqa: E402
+from app.nucleo import Evento  # noqa: E402
+
+UTC = dt.timezone.utc
+FUTURO = dt.datetime(2030, 12, 31, 20, 0, tzinfo=UTC)
+
+
+def ev(casa, local, visita, cuotas, inicio=FUTURO, deporte="Futbol"):
+    e = Evento(casa, deporte, local, visita, inicio)
+    for m, rs in cuotas.items():
+        for r, c in rs.items():
+            e.poner(m, r, c)
+    return e
+
+
+def test_encuentra_arbitraje_1x2_y_montos():
+    a = ev("A", "Equipo Uno FC", "Equipo Dos", {"1X2": {"1": 2.6, "X": 3.1, "2": 2.7}})
+    b = ev("B", "Equipo Uno", "Equipo Dos SC", {"1X2": {"1": 2.2, "X": 3.8, "2": 3.3}})
+    arbs = nucleo.buscar_arbitrajes([a, b], monto=100, redondeo=0)
+    assert len(arbs) == 1
+    x = arbs[0]
+    assert [(p.resultado, p.casa, p.cuota) for p in x.apuestas] == [("1", "A", 2.6), ("X", "B", 3.8), ("2", "B", 3.3)]
+    assert round(x.porcentaje, 2) == 5.17
+    assert abs(sum(p.monto for p in x.apuestas) - 100) < 0.05
+    assert x.ganancia > 4.9
+
+
+def test_sin_ganancia_no_aparece():
+    a = ev("A", "Uno", "Dos", {"1X2": {"1": 2.0, "X": 3.0, "2": 3.5}})
+    b = ev("B", "Uno", "Dos", {"1X2": {"1": 1.9, "X": 3.1, "2": 3.6}})
+    assert nucleo.buscar_arbitrajes([a, b]) == []
+
+
+def test_equipos_al_reves_y_totales():
+    a = ev("A", "Leones", "Tigres", {"GANADOR": {"1": 2.2, "2": 1.6}, "TOTAL 2.5": {"MAS": 2.15, "MENOS": 1.7}},
+           deporte="Tenis")
+    b = ev("B", "Tigres", "Leones", {"GANADOR": {"1": 1.5, "2": 1.6}, "TOTAL 2.5": {"MAS": 1.6, "MENOS": 2.1}},
+           deporte="Tenis")
+    arbs = {x.mercado: x for x in nucleo.buscar_arbitrajes([a, b])}
+    # GANADOR: Leones 2.2 en A, Tigres 1.5 en B (girado) -> 1/2.2 + 1/1.5 > 1, no hay
+    assert "GANADOR" not in arbs
+    # TOTAL 2.5: Más 2.15 en A, Menos 2.1 en B -> sí hay
+    assert "TOTAL 2.5" in arbs and {p.casa for p in arbs["TOTAL 2.5"].apuestas} == {"A", "B"}
+    b.cuotas["GANADOR"] = {"1": 1.95, "2": 1.6}   # Tigres 1.95 en B
+    arbs = {x.mercado: x for x in nucleo.buscar_arbitrajes([a, b])}
+    assert "GANADOR" in arbs and "al revés" in arbs["GANADOR"].revisar
+
+
+def test_no_mezcla_partidos_distintos():
+    a = ev("A", "Emelec", "Aucas", {"1X2": {"1": 3.0, "X": 3.5, "2": 2.5}})
+    b = ev("B", "Emelec Sub 20", "Aucas Sub 20", {"1X2": {"1": 1.5, "X": 8.0, "2": 9.0}})
+    c = ev("C", "Emelec", "Aucas", {"1X2": {"1": 1.5, "X": 8.0, "2": 9.0}},
+           inicio=FUTURO + dt.timedelta(days=3))
+    assert nucleo.buscar_arbitrajes([a, b, c]) == []
+
+
+def test_partido_ya_empezado_se_ignora():
+    pasado = dt.datetime(2020, 1, 1, tzinfo=UTC)
+    a = ev("A", "Uno", "Dos", {"1X2": {"1": 2.6, "X": 3.1, "2": 2.7}}, inicio=pasado)
+    b = ev("B", "Uno", "Dos", {"1X2": {"1": 2.2, "X": 3.8, "2": 3.3}}, inicio=pasado)
+    assert nucleo.buscar_arbitrajes([a, b]) == []
+
+
+def test_leer_csv(tmp_path):
+    (tmp_path / "c.csv").write_text(
+        "casa;deporte;local;visita;inicio;mercado;resultado;cuota\n"
+        "A;Futbol;Uno;Dos;31/12/2030 20:00;1X2;1;2,10\n"
+        "A;Futbol;Uno;Dos;31/12/2030 20:00;1X2;Empate;3,30\n"
+        "A;Futbol;Uno;Dos;31/12/2030 20:00;Total 2,5;Más;1,90\n", encoding="utf-8")
+    evs = lectores.leer_carpeta_manual(tmp_path)
+    assert len(evs) == 1
+    assert evs[0].cuotas == {"1X2": {"1": 2.1, "X": 3.3}, "TOTAL 2.5": {"MAS": 1.9}}
+    assert evs[0].inicio == dt.datetime(2031, 1, 1, 1, 0, tzinfo=UTC)
+
+
+def test_leer_altenar_json():
+    datos = {
+        "sports": [{"id": 66, "name": "Fútbol"}],
+        "competitors": [{"id": 10, "name": "Uno"}, {"id": 11, "name": "Dos"}],
+        "events": [{"id": 1, "sportId": 66, "competitorIds": [10, 11], "marketIds": [5, 6, 7],
+                    "startDate": "2030-12-31T20:00:00Z"},
+                   {"id": 2, "isLive": True, "competitorIds": [10, 11], "marketIds": [5]}],
+        "markets": [{"id": 5, "typeId": 1, "name": "1x2", "oddIds": [1, 2, 3]},
+                    {"id": 6, "typeId": 18, "name": "Total", "sv": "2.5", "oddIds": [4, 5]},
+                    {"id": 7, "typeId": 99, "name": "Hándicap", "oddIds": [1]}],
+        "odds": [{"id": 1, "typeId": 1, "price": 2.1, "name": "Uno"}, {"id": 2, "typeId": 2, "price": 3.2, "name": "X"},
+                 {"id": 3, "typeId": 3, "price": 3.4, "name": "Dos"},
+                 {"id": 4, "typeId": 12, "price": 1.9, "name": "Más de 2.5"},
+                 {"id": 5, "typeId": 13, "price": 1.95, "name": "Menos de 2.5"}],
+    }
+    evs = lectores.leer_altenar_json(datos, "Casa")
+    assert len(evs) == 1
+    e = evs[0]
+    assert (e.deporte, e.local, e.visita) == ("Fútbol", "Uno", "Dos")
+    assert e.cuotas == {"1X2": {"1": 2.1, "X": 3.2, "2": 3.4}, "TOTAL 2.5": {"MAS": 1.9, "MENOS": 1.95}}
+
+
+def test_casa_que_falla_no_detiene_a_las_demas(tmp_path, monkeypatch):
+    monkeypatch.setenv("BUSCADOR_DE_ARBITRAJE_DATOS", str(tmp_path / "trabajo"))
+
+    def falla(casa):
+        raise ConnectionError("sin conexión")
+    monkeypatch.setattr(lectores, "leer_altenar", falla)
+    monkeypatch.setattr(lectores, "PAUSA_ENTRE_CASAS", 0)
+    casas = [{"casa": "X", "tipo": "altenar", "activa": True}, {"casa": "P", "tipo": "pendiente", "activa": False},
+             {"casa": "Manual", "tipo": "archivo", "activa": True}]
+    evs, estado = lectores.leer_todas(None, casas)
+    assert evs == []
+    assert [e["estado"] for e in estado] == ["No se pudo", "Sin lector", "Sin partidos"]
+
+
+def test_excel(tmp_path):
+    a = ev("A", "Uno", "Dos", {"1X2": {"1": 2.6, "X": 3.1, "2": 2.7}})
+    b = ev("B", "Uno", "Dos", {"1X2": {"1": 2.2, "X": 3.8, "2": 3.3}})
+    arbs = nucleo.buscar_arbitrajes([a, b])
+    assert nucleo.guardar_excel(arbs, [{"casa": "A", "estado": "Leída", "eventos": 1}], tmp_path / "r.xlsx").exists()
+
+
+def test_diagnostico(tmp_path, monkeypatch):
+    monkeypatch.setenv("BUSCADOR_DE_ARBITRAJE_DATOS", str(tmp_path / "trabajo"))
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from app import ventana
+    assert ventana.diagnostico(True) == 0
