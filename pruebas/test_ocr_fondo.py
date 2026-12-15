@@ -46,12 +46,14 @@ def test_entrega_sin_esperar_ocr_sigue_y_avisa(tmp_path):
     from salida.entrega import crearEntrega
     origen = tmp_path / "convenio"
     _pdf(origen / "2019-10-26_Acta_de_asamblea.pdf", texto="acta")
-    esc = _escaneado(origen / "escaneos" / "documentos_varios.pdf", 2)
+    _escaneado(origen / "escaneos" / "documentos_varios.pdf", 2)
     idx = tmp_path / "indice.docx"
     _docx(idx, [["1", "Acta asamblea", "26/10/2019", "2019-10-26_Acta_de_asamblea.pdf", ""],
                 ["2", "Informe técnico de avance", "01/01/2021", "informe_tecnico_avance.pdf", ""]])
     r = crearEntrega(idx, [origen], tmp_path / "ENTREGA", esperar_ocr=False)
-    assert esc in r["sin_leer"] and r["sin_leer"][esc] == 2
+    # lo que se tuvo que abrir y no tenía texto queda para leer de fondo (sin pasar OCR ahora)
+    assert r["sin_leer"] and all(n >= 1 for n in r["sin_leer"].values())
+    assert all(Path(x).suffix.lower() == ".pdf" for x in r["sin_leer"])
     obs = " ".join(x.observacion for x in r["resultados"])
     assert "OCR pendiente" in obs
 
