@@ -29,7 +29,7 @@ class Ventana(vq.VentanaBase):
     def __init__(self):
         super().__init__(NOMBRE, VERSION)
         self.arbitrajes: list = []
-        self.estado: list[dict] = []
+        self.estado_casas: list[dict] = []
         fila = QHBoxLayout()
         fila.addWidget(QLabel("Monto total a repartir ($):"))
         self.monto = QDoubleSpinBox()
@@ -66,10 +66,10 @@ class Ventana(vq.VentanaBase):
         self.en_segundo_plano(buscar, self.monto.value(), self.minimo.value(), al_terminar=self.mostrar)
 
     def mostrar(self, resultado):
-        self.arbitrajes, self.estado = resultado
+        self.arbitrajes, self.estado_casas = resultado
         self.casas.setText("  |  ".join(f"{e['casa']}: {e['estado']}"
                                         + (f" ({e['eventos']} partidos)" if e.get("eventos") else "")
-                                        for e in self.estado))
+                                        for e in self.estado_casas))
         filas = [nucleo.fila(a) for a in self.arbitrajes]
         self.tabla.setRowCount(len(filas))
         for i, f in enumerate(filas):
@@ -83,10 +83,10 @@ class Ventana(vq.VentanaBase):
             self.aviso("No se encontraron arbitrajes con esas condiciones en este momento.")
 
     def guardar(self):
-        if not self.estado:
+        if not self.estado_casas:
             return self.aviso("Primero busque arbitrajes.")
         ruta = rutas.carpeta_trabajo() / f"Arbitrajes {dt.datetime.now():%Y-%m-%d %H%M}.xlsx"
-        self.abrir(nucleo.guardar_excel(self.arbitrajes, self.estado, ruta))
+        self.abrir(nucleo.guardar_excel(self.arbitrajes, self.estado_casas, ruta))
 
 
 def diagnostico(silencioso: bool) -> int:

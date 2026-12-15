@@ -133,3 +133,21 @@ def test_diagnostico(tmp_path, monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from app import ventana
     assert ventana.diagnostico(True) == 0
+
+
+def test_ventana_muestra_y_termina(tmp_path, monkeypatch):
+    """La ventana no debe pisar la barra de estado de abajo (error de la 1.0: 'list' no tiene setText)."""
+    monkeypatch.setenv("BUSCADOR_DE_ARBITRAJE_DATOS", str(tmp_path / "trabajo"))
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from app import ventana
+    _app = QApplication.instance() or QApplication([])  # noqa: F841
+    monkeypatch.setattr(ventana.Ventana, "aviso", lambda self, *a, **k: None)
+    v = ventana.Ventana()
+    a = ev("A", "Uno", "Dos", {"1X2": {"1": 2.6, "X": 3.1, "2": 2.7}})
+    b = ev("B", "Uno", "Dos", {"1X2": {"1": 2.2, "X": 3.8, "2": 3.3}})
+    v.mostrar((nucleo.buscar_arbitrajes([a, b]), [{"casa": "A", "estado": "Leída", "eventos": 1}]))
+    v._fin(None)                      # lo que hace la base al terminar el trabajo en segundo plano
+    assert v.estado.text() == "Listo."
+    assert v.tabla.rowCount() == 1
+    v.close()
