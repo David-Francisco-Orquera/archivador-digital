@@ -535,6 +535,22 @@ _SINONIMOS = {
     "impresion": ("impresion", "consulta", "sercop", "compras_publicas"),
     "registro": ("registro", "asistencia"),
 }
+# documentos que a veces son el mismo papel con otro nombre (David 2026-12-15: «el acta de fiel
+# cumplimiento es a veces también el acta de recepción definitiva»). Se entregan PARA REVISAR.
+EQUIVALENTES = (("fiel_cumplimiento", "recepcion_definitiva"),)
+
+
+def equivalentesDe(documento: str) -> list[tuple[str, str]]:
+    """[(lo que dice el índice, el otro nombre que puede tener)] en forma textoNorm sin '_' extremos."""
+    t = textoNorm(documento)
+    out = []
+    for a, b in EQUIVALENTES:
+        for x, y in ((a, b), (b, a)):
+            if f"_{x}_" in t and f"_{y}_" not in t:
+                out.append((x, y))
+    return out
+
+
 LINEAS_VERIFICAR = 25      # lineas del inicio de cada hoja donde tiene que verse el tipo
 MIN_TEXTO_VERIFICAR = 80   # menos texto que esto: la hoja no se puede verificar (no se descarta)
 

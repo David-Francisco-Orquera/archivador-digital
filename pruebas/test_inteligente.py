@@ -175,3 +175,34 @@ def test_no_encontrado_trae_los_mas_parecidos(tmp_path):
     # sin memoria (como antes) no cambia nada
     x = crearEntrega(idx, [o], tmp_path / "E2")["resultados"][0]
     assert x.estado == "No encontrado" and not x.candidatos
+
+
+# ------------------------------------------------------------- acta de fiel cumplimiento
+def test_fiel_cumplimiento_equivale_a_recepcion_definitiva():
+    """David 15/12: «el acta de fiel cumplimiento es a veces también el acta de recepción
+    definitiva»."""
+    from salida.extraer_documento import equivalentesDe
+    assert equivalentesDe("Acta de Fiel Cumplimiento") == [("fiel_cumplimiento", "recepcion_definitiva")]
+    assert equivalentesDe("Acta de recepción definitiva") == [("recepcion_definitiva", "fiel_cumplimiento")]
+    assert equivalentesDe("Oficio Nro. 130") == []
+    b = preparar("Acta de Fiel Cumplimiento", None)
+    p, mot = puntuar(b, "escaneo_4.pdf", claveCodigo("ACTA DE RECEPCIÓN DEFINITIVA En Ibarra"), {})
+    assert p >= 30 and any(m.startswith("acta de recepcion definitiva") for m in mot), (p, mot)
+
+
+def test_entrega_usa_recepcion_definitiva_para_fiel_cumplimiento(tmp_path):
+    from pruebas.test_entrega import _docx
+    from salida.entrega import crearEntrega
+    o = tmp_path / "o"
+    o.mkdir()
+    (o / "ACTA DE RECEPCION DEFINITIVA.pdf").write_bytes(b"%PDF-1.4 acta")
+    idx = tmp_path / "i.docx"
+    _docx(idx, [["40", "Acta de Fiel Cumplimiento", "", "Expediente", ""]])
+    x = crearEntrega(idx, [o], tmp_path / "E")["resultados"][0]
+    assert x.estado == "Copiado - revisar", (x.estado, x.observacion)
+    assert x.origen.name == "ACTA DE RECEPCION DEFINITIVA.pdf"
+    assert "a veces es también el acta de fiel cumplimiento" in x.observacion
+    # si también está la de fiel cumplimiento, va esa
+    (o / "ACTA FIEL CUMPLIMIENTO.pdf").write_bytes(b"%PDF-1.4 otra")
+    x = crearEntrega(idx, [o], tmp_path / "E2")["resultados"][0]
+    assert x.origen.name == "ACTA FIEL CUMPLIMIENTO.pdf", x.observacion
