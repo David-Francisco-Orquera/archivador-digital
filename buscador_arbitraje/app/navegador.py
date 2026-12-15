@@ -29,13 +29,31 @@ from PySide6.QtWebEngineWidgets import QWebEngineView
 from piezas import rutas
 
 ESPERA_CARGA = 40        # segundos máximos para que abra la página
-ESPERA_DATOS = 45        # segundos máximos esperando que la página cargue sus cuotas
+ESPERA_DATOS = 75        # segundos máximos esperando que la página cargue sus cuotas
 CALMA = 6                # segundos sin datos nuevos = la página ya terminó
 VERIFICACION = re.compile(r"just a moment|un momento|checking your browser|verify you are human|verifica que eres "
                           r"humano|no soy un robot|i'?m not a robot|captcha|access denied|acceso denegado|attention "
                           r"required|request blocked|has been blocked|ha sido bloquead", re.I)
 SITIOS_VERIFICACION = re.compile(r"challenges\.cloudflare|hcaptcha|recaptcha|captcha-delivery|perimeterx|px-captcha|"
                                  r"geo\.captcha|arkoselabs", re.I)
+
+from .lector_general import RASTREADORES  # noqa: E402
+
+# Si la página no carga cuotas, se abre una vez su sección de fútbol o deportes (solo un enlace del mismo sitio).
+IR_A_DEPORTES = r"""
+(function(){
+ var h = location.hostname.replace(/^www\./, '');
+ var a = Array.prototype.filter.call(document.querySelectorAll('a[href]'), function(e){
+   var t = (e.innerText || '').trim();
+   if (!/^(f[úu]tbol|soccer|football|deportes|sports?|apuestas deportivas)$/i.test(t)) return false;
+   try { var u = new URL(e.href); return u.hostname === h || u.hostname.slice(-(h.length + 1)) === '.' + h; }
+   catch (x) { return false; }
+ });
+ if (!a.length) return '';
+ a[0].click();
+ return (a[0].innerText || '').trim();
+})()
+"""
 
 # Se inyecta en la página y en sus marcos: copia las respuestas JSON que la página pide (fetch y XHR).
 CAPTURA = r"""
@@ -54,6 +72,24 @@ CAPTURA = r"""
    window.__ult = Date.now();
  }
  function sirve(t){ t = (t || '').replace(/^\s+/, ''); return t[0] === '{' || t[0] === '['; }
+ var RASTREO = new RegExp('__RASTREO__', 'i');
+ var guardar0 = guardar;
+ guardar = function(u, t){ if (!RASTREO.test(u)) guardar0(u, t); };
+ // datos en vivo (WebSocket, por ejemplo SignalR): se guardan los mensajes de texto con JSON
+ var WS = window.WebSocket;
+ if (WS) {
+   var nws = 0;
+   var Nuevo = function(u, p){
+     var s = (p === undefined) ? new WS(u) : new WS(u, p), url = 'ws:' + String(u);
+     s.addEventListener('message', function(e){
+       if (typeof e.data === 'string' && sirve(e.data) && nws++ < 300) guardar(url, e.data);
+     });
+     return s;
+   };
+   Nuevo.prototype = WS.prototype;
+   ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED'].forEach(function(k){ Nuevo[k] = WS[k]; });
+   window.WebSocket = Nuevo;
+ }
  var f = window.fetch;
  if (f) window.fetch = function(){
    var a = arguments, p = f.apply(this, a);
@@ -76,6 +112,8 @@ CAPTURA = r"""
  };
 })();
 """
+CAPTURA = CAPTURA.replace("__RASTREO__", RASTREADORES.pattern.replace("\\", "\\\\"))
+
 
 # Cierra anuncios y ventanas emergentes. Devuelve JSON: {cerrados, pide_persona, motivo}.
 CERRAR = r"""
@@ -242,7 +280,7 @@ class Navegador:
         if not self.cargar(url):
             return {"estado": "No abrió", "detalle": "La página no abrió (sin internet, o la red bloquea este sitio).",
                     "capturas": []}
-        inicio, pausado, cerrados = time.monotonic(), False, 0
+        inicio, pausado, cerrados, fue_a_deportes = time.monotonic(), False, 0, ""
         r = None
         while time.monotonic() - inicio < ESPERA_DATOS and not self.parar():
             self.dormir(1.5)
@@ -263,6 +301,9 @@ class Navegador:
                             "detalle": "La casa pide confirmar edad o términos; usted eligió saltarla."}
                 inicio = time.monotonic()
                 continue
+            if not n and not fue_a_deportes and time.monotonic() - inicio > 15:
+                fue_a_deportes = self.js(IR_A_DEPORTES, 5) or "-"
+                continue
             self.js("window.scrollBy(0, 900)", 3)      # para que cargue lo de más abajo
             if n and (r or {}).get("quieto", 0) >= CALMA * 1000:
                 break
@@ -273,6 +314,8 @@ class Navegador:
         except ValueError:
             pass
         detalle = f"Cerró {cerrados} anuncio(s)." if cerrados else ""
+        if fue_a_deportes and fue_a_deportes != "-":
+            detalle = (detalle + f" Abrió su sección «{fue_a_deportes}».").strip()
         return {"estado": "Abrió", "detalle": detalle, "capturas": capturas}
 
     def cerrar(self) -> None:
