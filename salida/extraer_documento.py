@@ -887,3 +887,144 @@ def esContinuacion(b: Busqueda, texto: str) -> bool:
     if not tit or not b.codigos or esPrimeraHoja(texto):
         return False
     return any(_buscar(k, claveCodigo(tit[1])) for k in b.codigos)
+
+
+# ---------------------------------------------------------------------------------------------
+# Citas por lo que DICE el documento (sin número): «con fecha 14 de agosto de 2024 se aprobaron
+# los estudios definitivos» (caso David 2026-12-15, convenio 029: estudios definitivos y reporte
+# del BCE). El índice da el nombre y la fecha; se busca en el texto de los otros PDF una frase con
+# esas palabras cerca de esa fecha.
+_VACIAS_CITA = {"de", "del", "la", "las", "el", "los", "y", "e", "en", "a", "al", "por", "para",
+                "con", "que", "se", "su", "sus", "o", "u", "un", "una", "nro", "no", "n", "num",
+                "numero", "segun", "sobre", "entre", "como", "fecha", "documento", "documentos",
+                "copia", "archivo", "anexo", "anexos", "adjunto", "digital", "fisico", "original",
+                "firmado", "firmada", "signed", "pdf", "cita", "indirecta", "citado", "citada",
+                "carpeta", "pag", "pags", "pagina", "paginas", "hoja", "hojas", "ver", "mismo"}
+_SINONIMOS_CITA = {"bce": ("bce", "banco_central"), "gpi": ("gpi", "gobierno_provincial"),
+                   "gad": ("gad", "gobierno_autonomo")}
+VENTANA_CITA = 320          # caracteres alrededor de la fecha donde tienen que estar las palabras
+_RE_HECHO = re.compile(r"_(?:aprob|entreg|emit|suscri|firm|acredit|recib|present|remit|transfer|"
+                       r"debit|deposit)")
+# una obligación («se compromete a elaborar los estudios», cláusula tercera) no es el documento
+_RE_OBLIGACION = re.compile(r"_(?:compromet|oblig|deber[aá]n?_|encarg|elaborar_|realizar_|"
+                            r"contratar_|financiar_)")
+
+
+def palabrasCita(documento: str, excluir: list[str] = ()) -> list[tuple[str, ...]]:
+    """Palabras que dicen QUÉ es el documento (hasta 4), cada una con sus formas: raíz de 5
+    letras («estudios» -> «estud») o sinónimos (BCE / Banco Central). Sin números, fechas, meses
+    ni las palabras del número del convenio."""
+    fuera = set()
+    for x in excluir:
+        fuera |= {p for p in textoNorm(x).strip("_").split("_") if p}
+    sin_fechas = re.sub(r"\b\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b", " ", documento or "")
+    sin_fechas = re.sub(r"\(.*?\)", " ", sin_fechas)       # notas: «(págs. 3-4)», «(cita …)»
+    salida: list[tuple[str, ...]] = []
+    for p in textoNorm(sin_fechas).strip("_").split("_"):
+        if (len(p) < 3 and p not in _SINONIMOS_CITA) or any(c.isdigit() for c in p) \
+                or p in _VACIAS_CITA or p in _MESES or p in fuera:
+            continue
+        formas = _SINONIMOS_CITA.get(p, (p[:5] if len(p) > 5 else p,))
+        if formas not in salida:
+            salida.append(formas)
+        if len(salida) == 4:
+            break
+    return salida
+
+
+# nombres de «papel» que no dicen de qué trata (sí cuentan «estudios», «planilla», «contrato»)
+_GENERICAS_CITA = ("repor", "infor", "ofici", "memor", "regis", "docum", "certi", "compr",
+                   "solic", "notif", "acta", "impre")
+
+
+def _esTipo(formas: tuple[str, ...]) -> bool:
+    return formas[0] in _GENERICAS_CITA
+
+
+def necesarias(palabras: list[tuple[str, ...]]) -> tuple[list[tuple[str, ...]], int]:
+    """Las palabras que cuentan (el tipo genérico «reporte», «informe» solo si es la única) y
+    cuántas tienen que aparecer."""
+    propias = [p for p in palabras if not _esTipo(p)] or palabras
+    if len(propias) <= 2:
+        return propias, len(propias)
+    return propias, max(2, -(-len(propias) * 6 // 10))
+
+
+def _fechasCita(f: date) -> list[str]:
+    return _fechasTexto(f) + [f"_{f.day}_{f.month}_{f.year}_", f"_{f.day:02d}_{f.month:02d}_{f.year % 100:02d}_"]
+
+
+def _hay(formas: tuple[str, ...], t: str) -> int:
+    """Posición de la palabra (cualquiera de sus formas) en el texto normalizado, -1 si no está."""
+    pos = [t.find("_" + f) for f in formas]
+    pos = [p for p in pos if p >= 0]
+    return min(pos) if pos else -1
+
+
+def _frase(t: str, ini: int, fin: int) -> str:
+    """El pedazo del texto normalizado como frase legible (palabras enteras)."""
+    ini = t.rfind("_", 0, max(ini, 1))
+    fin = t.find("_", fin)
+    s = t[max(ini, 0):fin if fin > 0 else None].strip("_").replace("_", " ")
+    return " ".join(s.split())
+
+
+def citaEnTexto(palabras: list[tuple[str, ...]], fecha: date | None, texto: str) -> str | None:
+    """Si el texto (una hoja) cita el documento: la frase donde lo cita; si no, None.
+    Con fecha: las palabras cerca de la fecha. Sin fecha: las dos primeras palabras seguidas y un
+    verbo de hecho («se aprobaron», «se entregó»…) al lado."""
+    propias, minimo = necesarias(palabras)
+    if not propias:
+        return None
+    t = textoNorm(texto)
+    if fecha is not None:
+        for f in _fechasCita(fecha):
+            i = t.find(f)
+            while i >= 0:
+                a, b = max(0, i - VENTANA_CITA), i + len(f) + VENTANA_CITA
+                ventana = t[a:b]
+                pos = [_hay(p, ventana) for p in propias]
+                hallados = [x for x in pos if x >= 0]
+                if len(hallados) >= minimo:
+                    ini = min(hallados + [i - a]) + a
+                    fin = max([x + 12 for x in hallados] + [i - a + len(f)]) + a
+                    return _frase(t, max(ini - 60, a), min(fin + 60, b))
+                i = t.find(f, i + 1)
+        return None
+    if len(propias) < 2:
+        return None
+    r = re.compile(r"_(?:%s)[a-z0-9]*_(?:[a-z0-9]+_){0,2}?(?:%s)[a-z0-9]*_" % (
+        "|".join(map(re.escape, propias[0])), "|".join(map(re.escape, propias[1]))))
+    for m in r.finditer(t):
+        a, b = max(0, m.start() - 90), m.end() + 90
+        if _RE_HECHO.search(t[a:b]) and not _RE_OBLIGACION.search(t[a:b]):
+            return _frase(t, a, b)
+    return None
+
+
+def encabezadoDice(palabras: list[tuple[str, ...]], fecha: date | None, texto: str) -> bool:
+    """¿La hoja ES ese documento? Sus palabras en el encabezado y su fecha en la hoja (p. ej. el
+    reporte del BCE dentro del PDF de Financiero)."""
+    if fecha is None:
+        return False
+    propias, minimo = necesarias(palabras)
+    if not propias or (len(propias) < 2 and propias[0][0] not in _SINONIMOS_CITA):
+        return False
+    # solo líneas cortas del inicio (títulos, membrete), no una frase que lo cite
+    titulos = [x for x in encabezado(texto).splitlines() if x.strip()][:6]
+    cab = textoNorm(" ".join(x for x in titulos if len(x.strip()) <= 70))
+    if sum(_hay(p, cab) >= 0 for p in propias) < minimo:
+        return False
+    t = textoNorm(texto)
+    return any(f in t for f in _fechasCita(fecha))
+
+
+def fraseCodigo(texto: str, mostrados: list[str]) -> str:
+    """La frase de la hoja donde aparece el número citado (para mostrarla en el informe)."""
+    t = textoNorm(texto)
+    for m in mostrados:
+        k = textoNorm(m).strip("_")
+        i = t.find(k) if k else -1
+        if i >= 0:
+            return _frase(t, max(0, i - 120), i + len(k) + 80)
+    return ""
