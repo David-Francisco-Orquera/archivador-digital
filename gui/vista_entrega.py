@@ -7,7 +7,10 @@ Claude) y Copiar observación (texto listo para pegar en el chat con su comentar
 
 Desde 2026-12-15 el programa APRENDE de la revisión (salida/memoria_entrega.py): «Es este»,
 «No es este», «Usar otro archivo…» y, en lo que falta, los archivos más parecidos con «Ver» y
-«Usar este». Lo decidido se aplica solo al volver a pulsar «Crear carpeta de entrega»."""
+«Usar este». Lo decidido se aplica con «Aplicar mis decisiones» (rehace la entrega y vuelve aquí).
+
+Más intuitiva (David 2026-12-15): abre en lo pendiente, avanza sola al decidir, atajos Alt+S / Alt+N
+/ Alt+U y el botón «Aplicar mis decisiones» sin salir de la revisión."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -24,7 +27,9 @@ from gui.herramientas_comun import abrir, mostrar_en_carpeta
 MAX_HOJAS_VISTA = 25          # hojas que se dibujan (el resto: botón Abrir)
 _IMAGENES = (".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".gif")
 
+PENDIENTES = ("revisar", "No es", "No encontrado", "No hallado")
 FILTROS = (
+    ("Pendientes: para revisar y no encontrados", PENDIENTES),
     ("Todos", None),
     ("Para revisar (amarillo)", ("revisar",)),
     ("No es el documento / no encontrados", ("No es", "No encontrado", "No hallado")),
@@ -86,6 +91,8 @@ class VistaEntrega(QDialog):
         self.colores = colores
         self.carpeta = carpeta
         self._comentarios: dict[int, str] = {}
+        self.aplicar = False            # True: cerrar y rehacer la entrega con lo decidido
+        self.documento_actual = None    # el resultado que se veía al cerrar
 
         v = QVBoxLayout(self)
         arriba = QHBoxLayout()
@@ -93,13 +100,25 @@ class VistaEntrega(QDialog):
         self.filtro = QComboBox()
         for texto, _ in FILTROS:
             self.filtro.addItem(texto)
+        # abre en lo pendiente; si no hay nada pendiente, en todos
+        if not any(any(k in x.estado for k in PENDIENTES) for x in self.todos):
+            self.filtro.setCurrentIndex(1)
         self.filtro.currentIndexChanged.connect(self._llenar)
         arriba.addWidget(self.filtro)
         self.lbl_cuenta = QLabel("")
         arriba.addWidget(self.lbl_cuenta, 1)
-        ayuda = QLabel("↑ ↓ cambia de documento · doble clic en la lista = abrir el archivo")
+        ayuda = QLabel("↑ ↓ cambia de documento · Alt+S es este · Alt+N no es este · "
+                       "Alt+U usar el parecido")
         ayuda.setStyleSheet("color:#666")
         arriba.addWidget(ayuda)
+        self.b_aplicar = QPushButton("Aplicar mis decisiones")
+        self.b_aplicar.setObjectName("principal")
+        self.b_aplicar.setMinimumHeight(34)
+        self.b_aplicar.setToolTip("Rehace la carpeta de entrega con lo que decidió y vuelve a esta "
+                                  "revisión, en el mismo documento.")
+        self.b_aplicar.setEnabled(False)
+        self.b_aplicar.clicked.connect(self._aplicar)
+        arriba.addWidget(self.b_aplicar)
         v.addLayout(arriba)
 
         div = QSplitter(Qt.Horizontal)
@@ -165,11 +184,11 @@ class VistaEntrega(QDialog):
 
         # lo que el programa aprende: es este / no es este / usar otro (David 2026-12-15)
         fila_dec = QHBoxLayout()
-        self.b_si = QPushButton("✓ Es este")
+        self.b_si = QPushButton("✓ E&s este")
         self.b_si.setToolTip("El archivo entregado es el documento correcto: ya no saldrá «para revisar».")
-        self.b_no = QPushButton("✗ No es este")
+        self.b_no = QPushButton("✗ &No es este")
         self.b_no.setToolTip("Ese archivo no se volverá a usar para esta fila del índice.")
-        self.b_otro = QPushButton("Usar otro archivo…")
+        self.b_otro = QPushButton("Usar &otro archivo…")
         self.b_otro.setToolTip("Elija usted el archivo que es este documento.")
         self.b_si.clicked.connect(lambda: self._decidir("si"))
         self.b_no.clicked.connect(lambda: self._decidir("no"))
@@ -183,7 +202,7 @@ class VistaEntrega(QDialog):
         self.c_cand.currentIndexChanged.connect(lambda _i: self._verCandidato())
         self.b_ver_cand = QPushButton("Ver")
         self.b_ver_cand.clicked.connect(self._verCandidato)
-        self.b_usar_cand = QPushButton("Usar este")
+        self.b_usar_cand = QPushButton("&Usar este")
         self.b_usar_cand.setToolTip("Este archivo es el documento de la fila.")
         self.b_usar_cand.clicked.connect(self._usarCandidato)
         for w in (self.lbl_cand, self.c_cand, self.b_ver_cand, self.b_usar_cand):
@@ -215,6 +234,18 @@ class VistaEntrega(QDialog):
         QShortcut(QKeySequence(Qt.Key_PageDown), self, activated=lambda: self._mover(1))
         QShortcut(QKeySequence(Qt.Key_PageUp), self, activated=lambda: self._mover(-1))
         self._llenar()
+
+    def irADocumento(self, resultado) -> None:
+        """Se para en ese documento; si el filtro lo esconde, muestra todos."""
+        if resultado not in self.visibles:
+            self.filtro.setCurrentIndex(1)
+        if resultado in self.visibles:
+            self.lista.setCurrentCell(self.visibles.index(resultado), 1)
+
+    def _aplicar(self):
+        self.aplicar = True
+        self.documento_actual = self._actual()
+        self.accept()
 
     # ------------------------------------------------------------------ lista
     def _llenar(self):
@@ -371,7 +402,8 @@ class VistaEntrega(QDialog):
         ahora = self._decididos.get(id(x), "")
         antes = self.memoria.texto(self.convenio, x.entrada.documento)
         self.lbl_decidido.setText(
-            (f"Decidido ahora: {ahora}. Se aplica al volver a pulsar «Crear carpeta de entrega». "
+            (f"Decidido ahora: {ahora}. Pulse «Aplicar mis decisiones» (arriba) para verlo en "
+             "la entrega. "
              if ahora else "") + (f"Lo que recuerdo de esta fila: {antes}" if antes else ""))
 
     def _candidato(self):
@@ -403,6 +435,10 @@ class VistaEntrega(QDialog):
         if it is not None:
             it.setText(f"{x.estado} · {texto}")
         self._mostrarDecision(x)
+        self.b_aplicar.setEnabled(True)
+        # sigue solo con el próximo documento (deja ver el ✓ un momento)
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(500, lambda: self._actual() is x and self._mover(1))
         return True
 
     def _decidir(self, accion: str):
