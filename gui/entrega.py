@@ -8,14 +8,14 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView,
+    QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView,
     QLabel, QLineEdit, QListWidget, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
 )
 
 from config.cargador import cargarConfig
 from ocr.memoria_ocr import rutaCache
-from gui.herramientas_comun import ponerTexto, rutaPaso
+from gui.herramientas_comun import guardar_json, leer_json, ponerTexto, rutaPaso
 
 from salida.entrega import (CITA_INDIRECTA, ESTADOS_ORDEN, EXTRAIDO, EXTRAIDO_REVISAR, FISICO, NO_ADENTRO, NO_COINCIDE,
                             crearEntrega, leerIndice, nombreSugerido, revisionAnterior,
@@ -43,14 +43,49 @@ def _memoria():
         return None
 
 
+# Qué hacer con los PDF escaneados que aún no tienen texto (David 2026-12-15)
+OPCIONES_OCR = (  # (texto, esperar el OCR, leerlos de fondo después)
+    ("Seguir con lo ya leído y leerlos de fondo (recomendado)", False, True),
+    ("Saltarlos (no leerlos)", False, False),
+    ("Leerlos ahora, antes de armar la entrega (más lento)", True, False),
+)
+PREFS = "entrega.json"
+
+
+class _TrabajoFondo(QObject):
+    """Lee con OCR, de fondo, los escaneados que la entrega no esperó (salida/ocr_fondo.py)."""
+    avance = Signal(str)
+    terminado = Signal(object)
+
+    def __init__(self, sin_leer: dict, carpetas: list, excluir: list):
+        super().__init__()
+        import threading
+        self.args = (sin_leer, carpetas, excluir)
+        self.parar = threading.Event()
+
+    def ejecutar(self):
+        from salida.ocr_fondo import leerDeFondo, pdfsParaFondo
+        try:
+            sin_leer, carpetas, excluir = self.args
+            pdfs = pdfsParaFondo(sin_leer, carpetas, excluir)
+            r = leerDeFondo(pdfs, cargarConfig(), str(rutaCache()), self.avance.emit,
+                            self.parar.is_set)
+        except Exception as e:   # nunca tumbar el programa por la lectura de fondo
+            r = {"pdfs": 0, "total": 0, "errores": [str(e)]}
+        r["detenido"] = self.parar.is_set()
+        self.terminado.emit(r)
+
+
 class _Trabajo(QObject):
     avance = Signal(str)
     terminado = Signal(object)
     fallo = Signal(str)
 
-    def __init__(self, indice, carpetas, destino, incluir, escaneos, informe_final=None):
+    def __init__(self, indice, carpetas, destino, incluir, escaneos, informe_final=None,
+                 esperar_ocr=True):
         super().__init__()
         self.args = (indice, carpetas, destino, incluir, escaneos, informe_final)
+        self.esperar_ocr = esperar_ocr
 
     def ejecutar(self):
         try:
@@ -60,7 +95,7 @@ class _Trabajo(QObject):
                              config=cargarConfig(),
                              cache_ruta=str(rutaCache()),
                              informe_final=informe_final,
-                             memoria=_memoria())
+                             memoria=_memoria(), esperar_ocr=self.esperar_ocr)
             self.terminado.emit(r)
         except Exception as e:  # se muestra al usuario
             self.fallo.emit(str(e))
@@ -162,6 +197,17 @@ class PantallaEntrega(QWidget):
         self.c_escaneos = QCheckBox("Si un documento FÍSICO ya tiene su escaneo en las carpetas, "
                                     "copiarlo también")
         f.addRow(self.c_escaneos)
+        self.c_ocr = QComboBox()
+        for texto, _e, _f in OPCIONES_OCR:
+            self.c_ocr.addItem(texto)
+        self.c_ocr.setToolTip("Los PDF escaneados que nunca se leyeron necesitan OCR, que es lento. "
+                              "De fondo: la entrega se arma ya con lo leído y el resto se lee "
+                              "mientras usted sigue; luego pulse «Actualizar carpeta de entrega».")
+        self.c_ocr.setCurrentIndex(min(max(int(leer_json(PREFS).get("ocr", 0) or 0), 0),
+                                       len(OPCIONES_OCR) - 1))
+        self.c_ocr.currentIndexChanged.connect(
+            lambda i: guardar_json(PREFS, {**leer_json(PREFS), "ocr": i}))
+        f.addRow("Escaneados sin leer:", self.c_ocr)
         v.addWidget(g)
 
         fila4 = QHBoxLayout()
@@ -178,6 +224,20 @@ class PantallaEntrega(QWidget):
         self.e_destino.textChanged.connect(lambda _: self._revisarAnterior())
         fila4.addWidget(self.b_crear)
         v.addLayout(fila4)
+
+        # lectura de fondo (OCR) de lo que la entrega no esperó
+        self.hilo_fondo: QThread | None = None
+        self.fondo: _TrabajoFondo | None = None
+        fila_fondo = QHBoxLayout()
+        self.lbl_fondo = QLabel("")
+        self.lbl_fondo.setWordWrap(True)
+        self.lbl_fondo.setStyleSheet("color:#1565C0")
+        fila_fondo.addWidget(self.lbl_fondo, 1)
+        self.b_parar_fondo = QPushButton("Detener lectura de fondo")
+        self.b_parar_fondo.setVisible(False)
+        self.b_parar_fondo.clicked.connect(lambda: self.detenerFondo(esperar=False))
+        fila_fondo.addWidget(self.b_parar_fondo)
+        v.addLayout(fila_fondo)
 
         self.tabla = QTableWidget(0, 5)
         self.tabla.setHorizontalHeaderLabels(["N.º", "Documento", "Estado", "Nombre en la entrega",
@@ -366,13 +426,16 @@ class PantallaEntrega(QWidget):
         if any(c in nombre for c in '\\/:*?"<>|'):
             QMessageBox.information(self, "Nombre", 'El nombre no puede llevar \\ / : * ? " < > |')
             return
+        if self.fondoOcupado():   # la lectura de fondo y la entrega no escriben a la vez
+            self.detenerFondo(esperar=True)
         self.b_crear.setEnabled(False)
         self.b_crear_indice.setEnabled(False)
         self.tabla.setRowCount(0)
         self.hilo = QThread(self)
+        _t, esperar, _f = OPCIONES_OCR[self.c_ocr.currentIndex()]
         self.trabajo = _Trabajo(indice, carpetas, str(Path(padre) / nombre),
                               self.c_indice.isChecked(), self.c_escaneos.isChecked(),
-                              informe_final)
+                              informe_final, esperar_ocr=esperar)
         self.trabajo.moveToThread(self.hilo)
         self.hilo.started.connect(self.trabajo.ejecutar)
         self.trabajo.avance.connect(self.lbl.setText)
@@ -451,6 +514,14 @@ class PantallaEntrega(QWidget):
         self.b_carpeta.setEnabled(True)
         self.b_informe.setEnabled(True)
         self.b_vista.setEnabled(bool(filas))
+        sin_leer = r.get("sin_leer") or {}
+        if sin_leer:
+            _t, _e, de_fondo = OPCIONES_OCR[self.c_ocr.currentIndex()]
+            if de_fondo:
+                self._empezarFondo(sin_leer, r)
+            else:
+                self.lbl_fondo.setText(f"Se saltaron {len(sin_leer)} PDF escaneado(s) sin leer. "
+                                       "Para usarlos, elija «leerlos de fondo» o «leerlos ahora».")
         from gui.vista_entrega import PENDIENTES
         pend = sum(any(k in x.estado for k in PENDIENTES) for x in filas)
         self.b_vista.setText(f"Revisar lo pendiente ({pend})" if pend else "Revisar con vista previa")
@@ -538,3 +609,44 @@ class PantallaEntrega(QWidget):
 
     def ocupado(self) -> bool:
         return self.hilo is not None and self.hilo.isRunning()
+
+    # ------------------------------------------------------- lectura de fondo
+    def fondoOcupado(self) -> bool:
+        return self.hilo_fondo is not None and self.hilo_fondo.isRunning()
+
+    def _empezarFondo(self, sin_leer: dict, r: dict):
+        if self.fondoOcupado():
+            return
+        self.hilo_fondo = QThread(self)
+        self.fondo = _TrabajoFondo(sin_leer, self._carpetas(), [r["carpeta"]])
+        self.fondo.moveToThread(self.hilo_fondo)
+        self.hilo_fondo.started.connect(self.fondo.ejecutar)
+        self.fondo.avance.connect(lambda t: self.lbl_fondo.setText(
+            f"Leyendo de fondo {len(sin_leer)} PDF escaneado(s) y luego el resto de la carpeta; "
+            f"puede seguir trabajando. {t}"))
+        self.fondo.terminado.connect(lambda res: self._fondoListo(res, len(sin_leer)))
+        self.fondo.terminado.connect(self.hilo_fondo.quit)
+        self.hilo_fondo.finished.connect(self.fondo.deleteLater)
+        self.lbl_fondo.setText(f"Leyendo de fondo {len(sin_leer)} PDF escaneado(s); puede seguir "
+                               "trabajando.")
+        self.b_parar_fondo.setVisible(True)
+        self.hilo_fondo.start()
+
+    def _fondoListo(self, res: dict, pendientes: int):
+        self.b_parar_fondo.setVisible(False)
+        if res.get("detenido"):
+            self.lbl_fondo.setText(f"Lectura de fondo detenida: {res['pdfs']} de {res['total']} PDF "
+                                   "quedaron leídos (lo leído no se pierde).")
+            return
+        err = f" No se pudieron leer: {'; '.join(res['errores'][:3])}." if res["errores"] else ""
+        self.lbl_fondo.setText(f"Listo: ya se leyeron de fondo los {pendientes} PDF escaneado(s) que "
+                               "faltaban y el resto de la carpeta. Pulse «Actualizar carpeta de "
+                               "entrega» para que los use." + err)
+
+    def detenerFondo(self, esperar: bool = True):
+        """Para la lectura de fondo (al cerrar el programa o al volver a crear la entrega)."""
+        if self.fondo is not None and self.fondoOcupado():
+            self.fondo.parar.set()
+            if esperar:
+                self.hilo_fondo.quit()
+                self.hilo_fondo.wait(120000)
