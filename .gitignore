@@ -119,3 +119,9 @@ __pycache__/
 /buscador_arbitraje/build*/
 /buscador_arbitraje/dist*/
 /buscador_arbitraje/logs/
+
+# Programa aparte "Analizar videos": solo el codigo (nunca videos ni resultados reales)
+!/analizar_videos/
+/analizar_videos/build*/
+/analizar_videos/dist*/
+/analizar_videos/logs/
