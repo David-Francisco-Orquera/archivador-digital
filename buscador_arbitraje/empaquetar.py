@@ -27,6 +27,16 @@ USO
 4. "Cuotas a mano..." abre la carpeta para poner cuotas copiadas en .csv (hay un ejemplo).
 5. "Casas..." abre casas.json, donde se ve qué casas se leen.
 
+NAVEGADOR
+- Bet593, Ecuabet y Sportbet se abren una por una en un navegador dentro del programa (más lento).
+- Los anuncios, promociones y ventanas emergentes se cierran solos; en cookies elige lo mínimo.
+- Si una casa pide confirmar su edad o aceptar términos, se abre una ventana para que USTED lo
+  confirme (el programa no lo hace por usted). "Saltar esta casa" la deja fuera.
+- Si una casa pide "no soy un robot", el programa no lo intenta y la salta.
+- Lo que carga cada casa queda en Documentos\{NOMBRE}\respuestas\<casa> navegador.json.
+  Si la casa sale "Sin lector aún", mande ese archivo para hacerle su lector.
+- Si una casa sale "No abrió", su red puede estar bloqueando las páginas de apuestas.
+
 AVISOS
 - Solo muestra resultados: no apuesta ni entra a ninguna cuenta.
 - Las cuotas cambian en segundos: confirme cada cuota en la casa antes de apostar.
@@ -42,4 +52,5 @@ el programa, cambia los archivos y lo vuelve a abrir. Sus datos (Documentos\\{NO
 if __name__ == "__main__":
     armar(Paquete(nombre=EXE, script=AQUI / "BuscadorArbitraje.pyw", carpeta=AQUI, version=VERSION, titulo=NOMBRE,
                   leeme=LEEME, con_tesseract=False, usa_office=False,
+                  permitir=["PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets"],   # lector con navegador
                   actualizacion={"repo": DESCARGAS, "etiqueta": ETIQUETA}))

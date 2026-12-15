@@ -172,6 +172,7 @@ def test_busqueda_completa_en_segundo_plano(tmp_path, monkeypatch):
         t.avisar(2, 2, "Casa B")
         return [a, b], [{"casa": "A", "estado": "Leída", "eventos": 1}, {"casa": "B", "estado": "Leída", "eventos": 1}]
     monkeypatch.setattr(ventana.lectores, "leer_todas", leer)
+    monkeypatch.setattr(ventana.lectores, "cargar_casas", lambda: [])   # sin casas de navegador aquí
     v = ventana.Ventana()
     v.buscar()
     reloj = QElapsedTimer()
@@ -183,3 +184,115 @@ def test_busqueda_completa_en_segundo_plano(tmp_path, monkeypatch):
     assert v.estado.text() == "Listo."
     assert v.tabla.rowCount() == 1
     v.close()
+
+
+ALTENAR_CAPTURA = {"events": [{"id": 7, "name": "Uno vs. Dos", "startDate": "2030-01-01T20:00:00Z", "sportId": 66,
+                               "champId": 3, "competitorIds": [11, 12], "marketIds": [70]}],
+                   "markets": [{"id": 70, "typeId": 1, "name": "1x2", "oddIds": [1, 2, 3]}],
+                   "odds": [{"id": 1, "typeId": 1, "price": 2.6}, {"id": 2, "typeId": 2, "price": 3.8},
+                            {"id": 3, "typeId": 3, "price": 3.3}],
+                   "competitors": [{"id": 11, "name": "Uno"}, {"id": 12, "name": "Dos"}],
+                   "sports": [{"id": 66, "name": "Fútbol"}], "champs": [{"id": 3, "name": "Liga"}]}
+
+
+def test_eventos_de_capturas_sin_repetir():
+    import json
+    capturas = [{"url": "x", "body": json.dumps(ALTENAR_CAPTURA)}, {"url": "y", "body": json.dumps(ALTENAR_CAPTURA)},
+                {"url": "z", "body": '{"otra": "cosa"}'}, {"url": "w", "body": "no es json"}]
+    evs, entendidas = lectores.eventos_de_capturas(capturas, "Bet593")
+    assert len(evs) == 1 and evs[0].casa == "Bet593"
+    assert evs[0].cuotas["1X2"] == {"1": 2.6, "X": 3.8, "2": 3.3}
+    assert entendidas >= 1
+
+
+def test_casas_viejas_se_actualizan(tmp_path, monkeypatch):
+    monkeypatch.setenv("BUSCADOR_DE_ARBITRAJE_DATOS", str(tmp_path))
+    import json
+    lectores.archivo_casas().write_text(json.dumps([{"casa": "Vieja", "tipo": "altenar", "activa": True}]),
+                                        encoding="utf-8")
+    casas = lectores.cargar_casas()
+    tipos = {c["casa"]: c["tipo"] for c in casas}
+    assert tipos["Ecuabet"] == "navegador" and tipos["Sportbet"] == "navegador"
+    assert lectores.archivo_casas().with_name("casas anterior.json").exists()
+    assert lectores.cargar_casas() == casas      # la segunda vez ya no cambia nada
+
+
+def test_memoria_de_lectura():
+    lectores._memoria.clear()
+    lectores.recordar("Casa M", [ev("Casa M", "A", "B", {})], {"casa": "Casa M", "estado": "Leída", "detalle": ""})
+    evs, est = lectores.de_memoria("Casa M")
+    assert len(evs) == 1 and "Lectura de hace" in est["detalle"]
+    lectores._memoria.clear()
+    assert lectores.de_memoria("Casa M") is None
+
+
+class NavFalso:
+    def __init__(self, respuesta):
+        self.respuesta = respuesta
+
+    def leer(self, casa):
+        return self.respuesta
+
+
+def test_leer_con_navegador_estados(tmp_path, monkeypatch):
+    monkeypatch.setenv("BUSCADOR_DE_ARBITRAJE_DATOS", str(tmp_path))
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    import json
+    from app import ventana
+    lectores._memoria.clear()
+    eventos = []
+    est = ventana.leer_con_navegador(NavFalso({"estado": "Abrió", "detalle": "Cerró 1 anuncio(s).",
+                                               "capturas": [{"url": "x", "body": json.dumps(ALTENAR_CAPTURA)}]}),
+                                     {"casa": "Bet593"}, eventos)
+    assert est["estado"] == "Leída" and est["eventos"] == 1 and len(eventos) == 1
+    assert (tmp_path / "respuestas" / "Bet593 navegador.json").exists()
+    est = ventana.leer_con_navegador(NavFalso({"estado": "Abrió", "detalle": "",
+                                               "capturas": [{"url": "x", "body": '{"otra": 1}'}]}),
+                                     {"casa": "Ecuabet"}, eventos)
+    assert est["estado"] == "Sin lector aún" and (tmp_path / "respuestas" / "Ecuabet navegador.json").exists()
+    est = ventana.leer_con_navegador(NavFalso({"estado": "Pidió verificación", "detalle": "", "capturas": []}),
+                                     {"casa": "Sportbet"}, eventos)
+    assert est["estado"] == "Pidió verificación" and len(eventos) == 1
+    lectores._memoria.clear()
+
+
+def test_boton_con_casa_de_navegador(tmp_path, monkeypatch):
+    """El botón lee las casas de navegador una por una (con un navegador falso) y muestra el resultado."""
+    import json
+    monkeypatch.setenv("BUSCADOR_DE_ARBITRAJE_DATOS", str(tmp_path / "trabajo"))
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QCoreApplication, QElapsedTimer
+    from PySide6.QtWidgets import QApplication
+    from app import navegador, ventana
+    _app = QApplication.instance() or QApplication([])  # noqa: F841
+    lectores._memoria.clear()
+    errores = []
+    monkeypatch.setattr(ventana.Ventana, "aviso", lambda self, *a, **k: None)
+    monkeypatch.setattr(ventana.Ventana, "error", lambda self, texto, *a, **k: errores.append(texto))
+    otra = ev("Otra", "Uno", "Dos", {"1X2": {"1": 2.8, "X": 3.1, "2": 2.7}}, inicio=dt.datetime(2030, 1, 1, 20, tzinfo=dt.timezone.utc))
+    monkeypatch.setattr(ventana.lectores, "leer_todas", lambda t, casas: ([otra], [{"casa": "Otra", "estado": "Leída"}]))
+    monkeypatch.setattr(ventana.lectores, "cargar_casas",
+                        lambda: [{"casa": "Bet593", "tipo": "navegador", "activa": True, "pagina": "https://x"}])
+
+    class Falso:
+        def __init__(self, pedir_persona=None, parar=None):
+            pass
+
+        def leer(self, casa):
+            return {"estado": "Abrió", "detalle": "", "capturas": [{"url": "x", "body": json.dumps(ALTENAR_CAPTURA)}]}
+
+        def cerrar(self):
+            pass
+    monkeypatch.setattr(navegador, "Navegador", Falso)
+    v = ventana.Ventana()
+    v.buscar()
+    reloj = QElapsedTimer()
+    reloj.start()
+    while (v.ocupado() or v.trabajadores or v.buscando) and reloj.elapsed() < 5000:
+        QCoreApplication.processEvents()
+    QCoreApplication.processEvents()
+    assert errores == []
+    assert [e["estado"] for e in v.estado_casas] == ["Leída", "Leída"]
+    assert v.tabla.rowCount() == 1          # 2.8 (Otra), 3.8 y 3.3 (Bet593): suman menos de 1 → arbitraje
+    v.close()
+    lectores._memoria.clear()

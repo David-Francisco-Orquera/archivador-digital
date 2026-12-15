@@ -5,7 +5,8 @@ import datetime as dt
 import tempfile
 from pathlib import Path
 
-from PySide6.QtWidgets import (QDoubleSpinBox, QHBoxLayout, QLabel, QTableWidget, QTableWidgetItem)
+from PySide6.QtWidgets import (QDialog, QDoubleSpinBox, QHBoxLayout, QLabel, QPushButton, QTableWidget,
+                               QTableWidgetItem, QVBoxLayout)
 
 from piezas import rutas
 from piezas import ventana_qt as vq
@@ -20,15 +21,41 @@ AVISO = ("Solo muestra posibles arbitrajes; no apuesta ni entra a ninguna cuenta
          "segundos: confirme cada cuota en la casa antes de apostar.")
 
 
-def buscar(t, monto: float, minimo: float):
-    eventos, estado = lectores.leer_todas(t, lectores.cargar_casas())
-    return nucleo.buscar_arbitrajes(eventos, monto=monto, minimo_pct=minimo), estado
+def leer_sin_navegador(t):
+    casas = lectores.cargar_casas()
+    return casas, *lectores.leer_todas(t, casas)
+
+
+def leer_con_navegador(nav, casa: dict, eventos: list) -> dict:
+    """Abre una casa con el navegador, entiende lo que cargó y devuelve su línea de estado."""
+    r = nav.leer(casa)
+    nombre = casa.get("casa", "")
+    est = {"casa": nombre, "estado": r["estado"], "detalle": r.get("detalle", "")}
+    if r["estado"] == "Abrió":
+        evs, _ = lectores.eventos_de_capturas(r["capturas"], nombre)
+        if r["capturas"]:
+            from . import navegador
+            navegador.guardar_capturas(nombre, r["capturas"])
+        if evs:
+            est.update(estado="Leída", eventos=len(evs))
+        elif r["capturas"]:
+            est.update(estado="Sin lector aún", detalle=(
+                f"Guardé lo que cargó su página en respuestas\\{nombre} navegador.json: mándelo para hacer su lector. "
+                + est["detalle"]).strip())
+        else:
+            est.update(estado="Sin datos", detalle=("La página abrió, pero no cargó cuotas que el programa pueda ver. "
+                                                    + est["detalle"]).strip())
+        eventos += evs
+        lectores.recordar(nombre, evs, est)
+    return est
 
 
 class Ventana(vq.VentanaBase):
     def __init__(self):
         super().__init__(NOMBRE, VERSION)
         self.arbitrajes: list = []
+        self.buscando = False
+        self.cerrada = False
         self.estado_casas: list[dict] = []
         fila = QHBoxLayout()
         fila.addWidget(QLabel("Monto total a repartir ($):"))
@@ -63,7 +90,73 @@ class Ventana(vq.VentanaBase):
         lectores.cargar_casas()
 
     def buscar(self):
-        self.en_segundo_plano(buscar, self.monto.value(), self.minimo.value(), al_terminar=self.mostrar)
+        if self.buscando:
+            return
+        self.buscando = True
+        self.en_segundo_plano(leer_sin_navegador, al_terminar=self._con_navegador, al_fallar=self._fallo)
+
+    def _fallo(self, mensaje):
+        self.buscando = False
+        self.error(mensaje)
+
+    def _con_navegador(self, leido):
+        """Las casas que se abren en el navegador, una por una (en el hilo de la ventana)."""
+        casas, eventos, estado = leido
+        por_navegador = [c for c in casas if c.get("tipo") == "navegador" and c.get("activa")]
+        nav = None
+        try:
+            for i, c in enumerate(por_navegador, start=1):
+                if self.cerrada:
+                    break
+                m = lectores.de_memoria(c["casa"])
+                if m:
+                    eventos += m[0]
+                    estado.append(m[1])
+                    continue
+                self.estado.setText(f"Abriendo {c['casa']} en el navegador ({i} de {len(por_navegador)})...")
+                if nav is None:
+                    from . import navegador
+                    nav = navegador.Navegador(pedir_persona=self.pedir_persona, parar=lambda: self.cerrada)
+                est = leer_con_navegador(nav, c, eventos)
+                estado.append(est)
+        except Exception as e:  # noqa: BLE001  el navegador que falla no tumba el programa
+            estado.append({"casa": "Navegador", "estado": "No se pudo", "detalle": str(e)[:200]})
+        finally:
+            if nav is not None:
+                nav.cerrar()
+            self.buscando = False
+        self.estado.setText("Listo.")
+        self.mostrar((nucleo.buscar_arbitrajes(eventos, monto=self.monto.value(), minimo_pct=self.minimo.value()),
+                      estado))
+
+    def closeEvent(self, e):
+        super().closeEvent(e)
+        self.cerrada = e.isAccepted()   # la casa que se está leyendo en el navegador se deja de esperar
+
+    def pedir_persona(self, page, casa: str, motivo: str) -> bool:
+        """Muestra el navegador para que la persona confirme ELLA MISMA (edad, términos). Devuelve si sigue."""
+        from PySide6.QtWebEngineWidgets import QWebEngineView
+        d = QDialog(self)
+        d.setWindowTitle(f"{casa}: confirme usted en la página")
+        d.resize(1100, 750)
+        caja = QVBoxLayout(d)
+        caja.addWidget(QLabel(f"{casa} pide confirmar algo antes de mostrar sus cuotas (por ejemplo su edad). "
+                              "El programa no lo confirma por usted: si está de acuerdo, hágalo usted en la página "
+                              "y luego pulse «Listo, seguir». No inicie sesión ni apueste aquí."))
+        vista = QWebEngineView(d)
+        vista.setPage(page)
+        caja.addWidget(vista, 1)
+        fila = QHBoxLayout()
+        seguir, saltar = QPushButton("Listo, seguir"), QPushButton("Saltar esta casa")
+        seguir.clicked.connect(d.accept)
+        saltar.clicked.connect(d.reject)
+        fila.addStretch(1)
+        fila.addWidget(saltar)
+        fila.addWidget(seguir)
+        caja.addLayout(fila)
+        ok = d.exec() == QDialog.DialogCode.Accepted
+        d.deleteLater()
+        return ok
 
     def mostrar(self, resultado):
         self.arbitrajes, self.estado_casas = resultado

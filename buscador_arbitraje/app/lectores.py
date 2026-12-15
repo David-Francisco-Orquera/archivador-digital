@@ -30,16 +30,17 @@ AGENTE = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) BuscadorArbitraje/1.0 (solo 
 ESPERA_MINIMA = 60          # segundos entre una lectura por internet y la siguiente
 PAUSA_ENTRE_CASAS = 2       # segundos entre casa y casa
 
+VERSION_CASAS = 2
 CASAS_INICIALES = [
-    {"casa": "Bet593", "tipo": "altenar", "activa": True, "integracion": "bet593",
-     "servidor": "https://sb2frontend-altenar2.biahosted.com/api/widget/",
-     "nota": "Sin probar: si no lee, mande el archivo de la carpeta respuestas para ajustar el lector."},
-    {"casa": "Ecuabet", "tipo": "pendiente", "activa": False,
-     "nota": "Su página carga la plataforma Virtualsoft; falta ver de dónde salen sus cuotas."},
-    {"casa": "Sportbet", "tipo": "pendiente", "activa": False, "nota": "Falta ver de qué plataforma son sus cuotas."},
+    {"casa": "Bet593", "tipo": "navegador", "activa": True, "pagina": "https://bet593.ec/altenar",
+     "nota": "Se abre en el navegador del programa (su sección de deportes es de Altenar)."},
+    {"casa": "Ecuabet", "tipo": "navegador", "activa": True, "pagina": "https://ecuabet.com",
+     "nota": "Plataforma Virtualsoft: el programa guarda lo que carga para hacer su lector."},
+    {"casa": "Sportbet", "tipo": "navegador", "activa": True, "pagina": "https://sportbet.ec",
+     "nota": "El programa guarda lo que carga para hacer su lector."},
     {"casa": "Betano", "tipo": "pendiente", "activa": False,
      "nota": "Su página tiene protección contra programas; no se intenta saltarla."},
-    {"casa": "Betcris", "tipo": "pendiente", "activa": False, "nota": "Falta ver de qué plataforma son sus cuotas."},
+    {"casa": "Betcris", "tipo": "pendiente", "activa": False, "nota": "Falta la dirección de su página en Ecuador."},
     {"casa": "Cuotas copiadas a mano", "tipo": "archivo", "activa": True,
      "nota": "Archivos .csv en la carpeta cuotas_manuales (vea el ejemplo)."},
 ]
@@ -74,13 +75,21 @@ def carpeta_respuestas() -> Path:
 
 
 def cargar_casas() -> list[dict]:
+    """casas.json = {"version": 2, "casas": [...]}. El de la 1.0/1.1 (una lista) se guarda aparte y se cambia."""
     ruta = archivo_casas()
-    if not ruta.exists():
-        ruta.write_text(json.dumps(CASAS_INICIALES, ensure_ascii=False, indent=2), encoding="utf-8")
-    try:
-        return json.loads(ruta.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return [dict(c) for c in CASAS_INICIALES]
+    datos = None
+    if ruta.exists():
+        try:
+            datos = json.loads(ruta.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            datos = None
+        if isinstance(datos, list) or (isinstance(datos, dict) and datos.get("version", 0) < VERSION_CASAS):
+            ruta.replace(ruta.with_name("casas anterior.json"))
+            datos = None
+    if not isinstance(datos, dict) or not isinstance(datos.get("casas"), list):
+        datos = {"version": VERSION_CASAS, "casas": [dict(c) for c in CASAS_INICIALES]}
+        ruta.write_text(json.dumps(datos, ensure_ascii=False, indent=2), encoding="utf-8")
+    return datos["casas"]
 
 
 # ---------------------------------------------------------------- internet (con cuidado)
@@ -256,32 +265,67 @@ def leer_carpeta_manual(carpeta: Path | None = None) -> list[Evento]:
 
 
 # ---------------------------------------------------------------- todas las casas
-_ultima_lectura = 0.0
+_memoria: dict[str, tuple[float, list[Evento], dict]] = {}   # casa -> (cuándo, eventos, estado)
+
+
+def recordar(casa: str, eventos: list[Evento], estado: dict) -> None:
+    _memoria[casa] = (time.monotonic(), eventos, estado)
+
+
+def de_memoria(casa: str) -> tuple[list[Evento], dict] | None:
+    """Si la casa se leyó hace menos de ESPERA_MINIMA segundos, se usa lo mismo (para no cargarla)."""
+    m = _memoria.get(casa)
+    if not m or time.monotonic() - m[0] >= ESPERA_MINIMA:
+        return None
+    hace = int(time.monotonic() - m[0])
+    est = dict(m[2])
+    est["detalle"] = (f"Lectura de hace {hace} s (se vuelve a leer pasado 1 minuto). " + est.get("detalle", "")).strip()
+    return m[1], est
+
+
+def eventos_de_capturas(capturas: list, casa: str) -> tuple[list[Evento], int]:
+    """Lo que cargó la página de la casa -> eventos. Devuelve (eventos, respuestas que se entendieron)."""
+    eventos, entendidas = [], 0
+    for c in capturas or []:
+        try:
+            datos = json.loads(c.get("body", ""))
+        except (ValueError, AttributeError):
+            continue
+        if isinstance(datos, dict) and isinstance(datos.get("events"), list) and "odds" in datos:
+            evs = leer_altenar_json(datos, casa)
+            if evs:
+                entendidas += 1
+                eventos += evs
+    # la misma página puede pedir el mismo partido dos veces: se deja el que tiene más cuotas
+    unicos: dict[tuple, Evento] = {}
+    for e in eventos:
+        k = (clave(e.local), clave(e.visita), e.inicio)
+        if k not in unicos or sum(map(len, e.cuotas.values())) > sum(map(len, unicos[k].cuotas.values())):
+            unicos[k] = e
+    return list(unicos.values()), entendidas
 
 
 def leer_todas(t, casas: list[dict]) -> tuple[list[Evento], list[dict]]:
-    """Lee cada casa activa. Si una falla o bloquea, se anota y se sigue con las demás."""
-    global _ultima_lectura
+    """Lee cada casa activa que NO necesita navegador. Si una falla o bloquea, se anota y se sigue."""
     eventos: list[Evento] = []
     estado: list[dict] = []
-    por_internet = [c for c in casas if c.get("activa") and c.get("tipo") == "altenar"]
-    falta = ESPERA_MINIMA - (time.monotonic() - _ultima_lectura)
-    if por_internet and _ultima_lectura and falta > 0:
-        for c in por_internet:
-            estado.append({"casa": c["casa"], "estado": "Espere", "detalle":
-                           f"Para no cargar a la casa, vuelva a buscar en {int(falta)} segundos."})
-        por_internet = []
     for i, c in enumerate(casas, start=1):
         if t is not None:
             if t.parar:
                 break
             t.avisar(i, len(casas), c.get("casa", ""))
         tipo = c.get("tipo")
+        if tipo == "navegador" and c.get("activa"):
+            continue                     # estas las abre la ventana (el navegador va en su hilo)
         if not c.get("activa") or tipo == "pendiente":
             estado.append({"casa": c.get("casa", ""), "estado": "Sin lector", "detalle": c.get("nota", "")})
             continue
-        if tipo == "altenar" and c not in por_internet:
-            continue
+        if tipo == "altenar":
+            m = de_memoria(c["casa"])
+            if m:
+                eventos += m[0]
+                estado.append(m[1])
+                continue
         try:
             if tipo == "altenar":
                 evs = leer_altenar(c)
@@ -291,14 +335,15 @@ def leer_todas(t, casas: list[dict]) -> tuple[list[Evento], list[dict]]:
             else:
                 raise ValueError(f"tipo de lector desconocido: {tipo}")
             eventos += evs
-            estado.append({"casa": c["casa"], "estado": "Leída" if evs else "Sin partidos", "eventos": len(evs),
-                           "detalle": "" if evs else c.get("nota", "")})
+            est = {"casa": c["casa"], "estado": "Leída" if evs else "Sin partidos", "eventos": len(evs),
+                   "detalle": "" if evs else c.get("nota", "")}
+            estado.append(est)
+            if tipo == "altenar":
+                recordar(c["casa"], evs, est)
         except urllib.error.HTTPError as e:
             motivo = "bloqueó la lectura" if e.code in (401, 403, 429) else f"respondió {e.code}"
             estado.append({"casa": c["casa"], "estado": "No se pudo", "detalle": f"La casa {motivo}. "
                            "No se intenta saltar el bloqueo."})
         except Exception as e:  # noqa: BLE001  una casa que falla no detiene a las demás
             estado.append({"casa": c.get("casa", ""), "estado": "No se pudo", "detalle": str(e)[:200]})
-    if por_internet:
-        _ultima_lectura = time.monotonic()
     return eventos, estado
