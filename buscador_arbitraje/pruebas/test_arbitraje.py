@@ -296,3 +296,43 @@ def test_boton_con_casa_de_navegador(tmp_path, monkeypatch):
     assert v.tabla.rowCount() == 1          # 2.8 (Otra), 3.8 y 3.3 (Bet593): suman menos de 1 → arbitraje
     v.close()
     lectores._memoria.clear()
+
+
+# ---------------------------------------------------------------- lector general (datos ficticios)
+GENERAL_A = {"data": {"sports": [{"name": "Fútbol", "events": [
+    {"id": 1, "name": "Uno vs Dos", "startTime": 1893528000000,
+     "markets": [{"name": "Resultado final", "outcomes": [{"name": "1", "price": 2.8}, {"name": "X", "price": 3.1},
+                                                         {"name": "2", "price": 2.7}]},
+                 {"name": "Hándicap", "outcomes": [{"name": "Uno -1", "price": 4.0}]}]},
+    {"id": 2, "name": "Tres vs Cuatro", "markets": [{"outcomes": [{"name": "1", "price": "abc"}]}]}]}]}}
+GENERAL_B = [{"homeTeam": {"name": "Cinco"}, "awayTeam": {"name": "Seis"}, "date": "2030-01-02T01:00:00Z",
+              "odds": [{"label": "Cinco", "value": "1,90"}, {"label": "Seis", "value": "1,95"}]}]
+
+
+def test_lector_general_reconoce_y_no_inventa():
+    from app import lector_general as lg
+    a = lg.leer_json(GENERAL_A, "Casa G")
+    assert len(a) == 1 and (a[0].local, a[0].visita) == ("Uno", "Dos") and a[0].general
+    assert a[0].cuotas == {"1X2": {"1": 2.8, "X": 3.1, "2": 2.7}}
+    assert a[0].inicio == dt.datetime(2030, 1, 1, 20, tzinfo=dt.timezone.utc)
+    b = lg.leer_json(GENERAL_B, "Casa G")
+    assert len(b) == 1 and b[0].cuotas == {"GANADOR": {"1": 1.9, "2": 1.95}}
+    assert lg.leer_json({"cosa": [1, 2, 3], "name": "Hola vs Chao"}, "X") == []    # sin cuotas: nada
+
+
+def test_capturas_ignoran_contadores_y_leen_en_vivo():
+    import json
+    caps = [{"url": "https://api.fpjs.io/?q=1", "body": json.dumps(GENERAL_A)},
+            {"url": "ws:wss://ejemplo/hub", "body": '{"type":6}\x1e' + json.dumps(GENERAL_A) + "\x1e"}]
+    evs, entendidas = lectores.eventos_de_capturas(caps, "Casa G")
+    assert len(evs) == 1 and entendidas == 1
+    evs, _ = lectores.eventos_de_capturas(caps[:1], "Casa G")
+    assert evs == []
+
+
+def test_aviso_lector_general():
+    from app import lector_general as lg
+    g = lg.leer_json(GENERAL_A, "Casa G")[0]
+    otra = ev("Otra", "Uno", "Dos", {"1X2": {"1": 2.2, "X": 3.8, "2": 3.3}}, inicio=g.inicio)
+    arbs = nucleo.buscar_arbitrajes([g, otra])
+    assert arbs and "lector general en Casa G" in arbs[0].revisar

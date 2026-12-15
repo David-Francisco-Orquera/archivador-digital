@@ -284,15 +284,23 @@ def de_memoria(casa: str) -> tuple[list[Evento], dict] | None:
 
 
 def eventos_de_capturas(capturas: list, casa: str) -> tuple[list[Evento], int]:
-    """Lo que cargó la página de la casa -> eventos. Devuelve (eventos, respuestas que se entendieron)."""
-    eventos, entendidas = [], 0
+    """Lo que cargó la página de la casa -> eventos. Devuelve (eventos, respuestas que se entendieron).
+    Primero el lector propio (Altenar); si no entiende nada, el lector general (marcado para revisar)."""
+    from . import lector_general as lg
+    eventos, entendidas, todos = [], 0, []
     for c in capturas or []:
-        try:
-            datos = json.loads(c.get("body", ""))
-        except (ValueError, AttributeError):
+        if lg.es_rastreador(c.get("url", "")):
             continue
-        if isinstance(datos, dict) and isinstance(datos.get("events"), list) and "odds" in datos:
-            evs = leer_altenar_json(datos, casa)
+        for datos in lg.textos_json(c.get("body", "")):
+            todos.append(datos)
+            if isinstance(datos, dict) and isinstance(datos.get("events"), list) and "odds" in datos:
+                evs = leer_altenar_json(datos, casa)
+                if evs:
+                    entendidas += 1
+                    eventos += evs
+    if not eventos:
+        for datos in todos:
+            evs = lg.leer_json(datos, casa)
             if evs:
                 entendidas += 1
                 eventos += evs

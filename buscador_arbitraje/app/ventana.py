@@ -37,7 +37,8 @@ def leer_con_navegador(nav, casa: dict, eventos: list) -> dict:
             from . import navegador
             navegador.guardar_capturas(nombre, r["capturas"])
         if evs:
-            est.update(estado="Leída", eventos=len(evs))
+            est.update(estado="Leída" + (" (lector general: revisar)" if all(e.general for e in evs) else ""),
+                       eventos=len(evs))
         elif r["capturas"]:
             est.update(estado="Sin lector aún", detalle=(
                 f"Guardé lo que cargó su página en respuestas\\{nombre} navegador.json: mándelo para hacer su lector. "

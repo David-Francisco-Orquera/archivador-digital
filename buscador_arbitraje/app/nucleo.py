@@ -43,6 +43,7 @@ class Evento:
     inicio: dt.datetime | None = None            # con zona horaria
     liga: str = ""
     cuotas: dict[str, dict[str, float]] = field(default_factory=dict)   # {"1X2": {"1": 2.1, ...}}
+    general: bool = False                         # leído con el lector general: confirmar en la casa
 
     def poner(self, mercado: str, resultado: str, cuota) -> None:
         try:
@@ -216,6 +217,10 @@ def buscar_arbitrajes(eventos: list[Evento], monto: float = 100.0, minimo_pct: f
                 avisos.append("una casa tiene local y visita al revés")
             if arb.ganancia <= 0:
                 avisos.append("con el redondeo ya no deja ganancia")
+            generales = sorted({e.casa for e in g.eventos if e.general} & {a.casa for a in apuestas})
+            if generales:
+                avisos.append("cuotas leídas con el lector general en " + ", ".join(generales)
+                              + ": confirme partido y cuota en la casa")
             arb.revisar = "; ".join(avisos)
             hallados.append(arb)
     return sorted(hallados, key=lambda a: a.porcentaje, reverse=True)

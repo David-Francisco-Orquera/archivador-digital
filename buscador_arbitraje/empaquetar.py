@@ -33,6 +33,9 @@ NAVEGADOR
 - Si una casa pide confirmar su edad o aceptar términos, se abre una ventana para que USTED lo
   confirme (el programa no lo hace por usted). "Saltar esta casa" la deja fuera.
 - Si una casa pide "no soy un robot", el programa no lo intenta y la salta.
+- Si la página no carga cuotas, abre una vez su sección de Fútbol o Deportes.
+- Las casas sin lector propio se leen con un "lector general". Esos arbitrajes salen marcados
+  en Revisar: confirme el partido y la cuota en la casa antes de apostar.
 - Lo que carga cada casa queda en Documentos\{NOMBRE}\respuestas\<casa> navegador.json.
   Si la casa sale "Sin lector aún", mande ese archivo para hacerle su lector.
 - Si una casa sale "No abrió", su red puede estar bloqueando las páginas de apuestas.
