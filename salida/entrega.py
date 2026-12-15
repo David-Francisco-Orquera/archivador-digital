@@ -83,6 +83,7 @@ class Resultado:
     destino: Path | None = None
     observacion: str = ""
     citado: str = ""  # numerales del informe final que citan este documento
+    candidatos: list = field(default_factory=list)  # salida/candidatos.Candidato (no encontrados)
 
 
 # ============================================================ utilidades nombre
@@ -382,11 +383,14 @@ class Buscador:
         self.huellas: dict = {}
         self.npags: dict = {}
         self.manuales: set[Path] = set()   # puestos a mano en la carpeta de entrega
+        # archivos que David dijo que NO son el documento de la fila que se está buscando
+        # (salida/memoria_entrega.py); se cambia en cada fila
+        self.vetados: set[Path] = set()
 
     def candidatos(self, pedido: Pedido) -> tuple[list[Path], str]:
         """(rutas distintas en contenido, tipo de coincidencia: exacta|tolerante|parecida|'')"""
         stem, ext = _claveArchivo(pedido.nombre)
-        lista = self.por_ext.get(ext, [])
+        lista = [(s, p) for s, p in self.por_ext.get(ext, []) if p not in self.vetados]
         exactos = [p for s, p in lista if s == stem]
         tipo = "exacta"
         if not exactos:
@@ -431,6 +435,8 @@ class Buscador:
         mejor, puntaje = [], 0
         for ext, lista in self.por_ext.items():
             for stem, p in lista:
+                if p in self.vetados:
+                    continue
                 pal = [w for w in stem.split("_") if w and w not in _VACIAS]
                 if not pal or not any(len(w) >= 5 for w in pal) or any(w not in doc for w in pal):
                     continue
@@ -454,7 +460,8 @@ class Buscador:
         if not codigos:
             return []
         hallados = [p for _, p in self.por_ext.get("pdf", [])
-                    if p != excluir and all(k in claveCodigo(p.stem) for k in codigos)]
+                    if p != excluir and p not in self.vetados
+                    and all(k in claveCodigo(p.stem) for k in codigos)]
         unicos, vistos = [], set()
         for p in sorted(hallados, key=lambda x: self.orden[x]):
             h = _huella(p, self.huellas)
@@ -786,8 +793,8 @@ def _porContenido(ent: EntradaIndice, buscador: "Buscador", lector: LectorGrande
     b = ed.preparar(ent.documento, ent.fecha, excluir=[convenio])
     if not (b.codigos or b.numeros):
         return None   # solo con tipo y fecha, en todas las carpetas, se confundiria
-    pdfs = [p for _, p in buscador.por_ext.get("pdf", [])
-            if p in buscador.manuales or not any(_CARPETAS_SALIDA.match(x) for x in p.parent.parts)]
+    pdfs = [p for _, p in buscador.por_ext.get("pdf", []) if p not in buscador.vetados and (
+            p in buscador.manuales or not any(_CARPETAS_SALIDA.match(x) for x in p.parent.parts))]
 
     def prioridad0(p: Path):
         return 0 if p in buscador.manuales else 1   # lo que el usuario puso a mano, primero
@@ -1288,11 +1295,72 @@ def _capaTexto(final: Path, origen: Path, paginas: list[int] | None, lector: "Le
         return 0
 
 
+# ============================================================ lo que David decide (memoria)
+def _vetadosDeFila(ent: EntradaIndice, convenio: str, memoria, archivos: list[Path],
+                   elegidos: dict, buscador: "Buscador") -> set[Path]:
+    """Prepara la fila según lo que David decidió en la revisión. Si eligió un archivo, la fila
+    pide ese archivo (marcado «revisado», así no se descarta) y sus homónimos quedan fuera; los
+    archivos que dijo que NO son, no se usan para esta fila."""
+    if memoria is None:
+        return set()
+    from salida.memoria_entrega import NO, claveFila
+    vetados: set[Path] = set()
+    elegido = elegidos.get(claveFila(ent.documento))
+    if elegido is not None:
+        ent.pedidos = [Pedido(elegido.name, nota="revisado")]
+        ent.soporte = ""
+        vetados |= {p for p in archivos if p != elegido and p.name.lower() == elegido.name.lower()}
+    f = memoria.fila(convenio, ent.documento)
+    if f and f.get(NO):
+        vetados |= {p for p in archivos if memoria.esRechazado(
+            convenio, ent.documento, p, lambda x: _huella(x, buscador.huellas))}
+    return vetados
+
+
+FALTANTES = ("No encontrado", NO_ADENTRO, NO_COINCIDE)
+
+
+def _aplicarMemoria(resultados: list, convenio: str, memoria, elegidos: dict,
+                    buscador: "Buscador", lector: "LectorGrandes", archivos: list[Path],
+                    avance) -> None:
+    """Después de buscar: lo confirmado ya no sale «para revisar», lo elegido dice que lo eligió
+    David, y a cada documento que falta se le proponen los archivos más parecidos."""
+    from salida.candidatos import mejores, textoCandidatos
+    from salida.memoria_entrega import claveFila
+    huella = (lambda x: _huella(x, buscador.huellas))
+    for r in resultados:
+        if r.origen is None or r.estado in FALTANTES:
+            continue
+        doc = r.entrada.documento
+        if elegidos.get(claveFila(doc)) == r.origen:
+            if r.estado == "Copiado - revisar":
+                r.estado = "Copiado"
+            r.observacion = ("Lo elegiste tú en la revisión. " + (r.observacion or "")).strip()
+        elif "revisar" in r.estado and memoria.esConfirmado(convenio, doc, r.origen, huella):
+            r.estado = EXTRAIDO if r.estado == EXTRAIDO_REVISAR else "Copiado"
+            r.observacion = ("Confirmado por ti en la revisión. " + (r.observacion or "")).strip()
+    faltan = [r for r in resultados if r.estado in FALTANTES]
+    if not faltan:
+        return
+    avance("Buscando los archivos más parecidos a lo que falta…")
+    alias = memoria.alias()
+    for r in faltan:
+        doc = r.entrada.documento
+        # ni carpetas de entrega viejas ni lo que David dijo que no es
+        lista = [(p, lector.claves.get(p, "")) for p in archivos
+                 if (p in buscador.manuales or not any(_CARPETAS_SALIDA.match(x) for x in p.parent.parts))
+                 and not memoria.esRechazado(convenio, doc, p, huella)]
+        r.candidatos = mejores(doc, r.entrada.fecha, lista, alias, excluir=[convenio])
+        if r.candidatos:
+            r.observacion = " ".join(x for x in (r.observacion, textoCandidatos(r.candidatos)) if x)
+
+
 def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | Path,
                  incluir_indice: bool = False, avance=None,
                  incluir_escaneos_fisicos: bool = False, config: dict | None = None,
                  cache_ruta: str | Path | None = None,
-                 informe_final: str | Path | None = None, actualizar: bool = True) -> dict:
+                 informe_final: str | Path | None = None, actualizar: bool = True,
+                 memoria=None) -> dict:
     """Crea la carpeta de entrega y el informe. `destino` es la carpeta nueva
     (si ya existe se usa otro nombre con _2, _3...). `avance(texto)` opcional.
     Los documentos marcados FISICO en el indice no se copian, salvo que
@@ -1301,7 +1369,10 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
     del indice y se guarda SOLO ese documento (salida/extraer_documento.py); `config` y
     `cache_ruta` son para leer con OCR los PDF escaneados (con cache).
     Con `informe_final` (.docx) se marca en cada PDF lo que el informe toma de él
-    (salida/citas_informe.py): datos en amarillo y nota con los párrafos que lo citan."""
+    (salida/citas_informe.py): datos en amarillo y nota con los párrafos que lo citan.
+    Con `memoria` (salida/memoria_entrega.MemoriaEntrega) se aplica lo que David decidió en la
+    revisión con vista previa (es este / no es este / usar este archivo) y a cada documento que
+    falta se le proponen los archivos más parecidos (salida/candidatos.py)."""
     avance = avance or (lambda t: None)
     indice = Path(indice)
     entradas, convenio = leerIndice(indice)
@@ -1324,8 +1395,21 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
     # el informe final, sus versiones e índices no son respaldo: no se copian ni se buscan adentro
     archivos, informes = quitarInformes(archivos, Path(informe_final) if informe_final else None,
                                         cache_ruta)
+    # lo que David eligió en la revisión para cada fila (aunque esté fuera de estas carpetas)
+    huellas: dict = {}
+    elegidos: dict = {}
+    if memoria is not None and memoria.hayDecisiones(convenio):
+        from salida.memoria_entrega import claveFila
+        for e in entradas:
+            p_e = memoria.ubicarElegido(convenio, e.documento, archivos,
+                                        lambda x: _huella(x, huellas))
+            if p_e is not None:
+                elegidos[claveFila(e.documento)] = p_e
+                if p_e not in archivos:
+                    archivos.append(p_e)
     buscador = Buscador(archivos)
     buscador.manuales = set(manuales)
+    buscador.huellas = huellas
     lector = LectorGrandes(config, cache_ruta, avance)
     marcador = _Marcador(informe_final, convenio, config, avance) if informe_final else None
     # cuantas filas del indice citan cada archivo (si varias citan el mismo, es un expediente)
@@ -1357,6 +1441,7 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                         "No se entregó nada para esta fila; vuelva a crear el índice desde el "
                         "informe (la versión nueva ya no pone filas de procesos).")))
             continue
+        buscador.vetados = _vetadosDeFila(ent, convenio, memoria, archivos, elegidos, buscador)
         if ent.soporte == "indirecta":
             # si igual está en las carpetas (lo consiguió), se entrega; si no, no falta nada
             hallado = _porContenido(ent, buscador, lector, convenio, usados_origen)
@@ -1602,6 +1687,10 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                 o += f" Ese documento va en la entrega como «{r_c.destino.name}»."
             resultados[i] = Resultado(r.entrada, r.pedido, CITA_INDIRECTA, p_c,
                                       r_c.destino if r_c is not None else None, o)
+
+    buscador.vetados = set()
+    if memoria is not None:
+        _aplicarMemoria(resultados, convenio, memoria, elegidos, buscador, lector, archivos, avance)
 
     avance("Armando el índice en PDF con enlaces…")
     indice_pdf = escribirIndicePdf(destino, resultados, convenio, indice)

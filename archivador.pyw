@@ -11,6 +11,8 @@ import sys
 from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parent
+PROGRAMA = "Archivador Digital"
+ULTIMO_DIA = "2027-05-31"   # último día que SÍ abre (pedido de David 2026-12-15)
 if str(RAIZ) not in sys.path:
     sys.path.insert(0, str(RAIZ))
 
@@ -24,10 +26,6 @@ def main() -> int:
     configurar_log(resolver_ruta(config.get("log", {}).get("carpeta", "logs")),
                    nivel=str(config.get("log", {}).get("nivel", "INFO")))
 
-    if "--lote" in argumentos:
-        import main as linea_de_comandos
-        return linea_de_comandos.main(argumentos)
-
     if "--diagnostico" in argumentos:
         from utilidades.diagnostico import ejecutarDiagnostico
         ok, texto = ejecutarDiagnostico()
@@ -38,6 +36,14 @@ def main() -> int:
                                "Diagnóstico del Archivador", texto)
             caja.exec()
         return 0 if ok else 1
+
+    # caducidad sin avisos previos; el Archivador solo lo usa David: hasta mayo 2027 (David 2026-12-15)
+    from utilidades.caducidad import Caducidad, detener_si_vencio
+    detener_si_vencio(Caducidad(PROGRAMA, ULTIMO_DIA))
+
+    if "--lote" in argumentos:
+        import main as linea_de_comandos
+        return linea_de_comandos.main(argumentos)
 
     from PySide6.QtWidgets import QApplication
 
