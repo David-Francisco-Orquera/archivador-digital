@@ -10,7 +10,8 @@ const GRUPOS = {
   alerta: "Alerta", convenio: "Convenio", gasto: "Gasto corriente"
 };
 const ORDEN_GRUPOS = ["ejecutado", "en_marcha", "pendiente", "alerta", "convenio", "gasto"];
-const S = { datos: null, version: -1, hojas: {}, desde: null, hasta: null, grupo: "todos", buscar: "", par: "", fila: null };
+const S = { datos: null, version: -1, hojas: {}, desde: null, hasta: null, grupo: "todos", buscar: "", par: "", fila: null,
+  ayudas: new Set(JSON.parse(localStorage.getItem("ayudas") || "[]")), buscarTodo: "" };
 /* años elegidos: todos (desde = null), uno (desde = hasta) o un período (desde < hasta) */
 const todos = () => S.desde === null;
 const unAnio = () => S.desde !== null && S.desde === S.hasta;
@@ -62,15 +63,29 @@ function animarNumeros(raiz = document) {
   });
 }
 
-/* ------------------------------------------------------------------ tema */
-function ponerTema(t) {
+/* ------------------------------------------------------------------ tema (el mismo de la ventana del programa) */
+function ponerTema(t, avisarAlPrograma) {
   document.documentElement.dataset.tema = t;
-  localStorage.setItem("tema", t);
-  $("#b-tema").textContent = t === "oscuro" ? "☀ Claro" : "☾ Oscuro";
+  localStorage.setItem("tema", t);            // solo para pintar rápido al abrir; el que manda es el programa
+  $("#b-tema").textContent = t === "oscuro" ? "☀ Tema claro" : "☾ Tema oscuro";
+  $("#b-tema").title = "Cambia a tema " + (t === "oscuro" ? "claro" : "oscuro") + " (también en la ventana del programa)";
+  if (avisarAlPrograma) S.cambioLocal = Date.now();
+  if (avisarAlPrograma) api("/api/preferencias", { method: "POST", body: JSON.stringify({ tema: t }) }).catch(() => {});
 }
 ponerTema(localStorage.getItem("tema") || (matchMedia("(prefers-color-scheme: dark)").matches ? "oscuro" : "claro"));
-$("#b-ayuda").onclick = () => { Object.keys(AYUDAS).forEach((k) => localStorage.removeItem("ayuda-" + k)); mostrar(); aviso("Las ayudas se muestran otra vez en cada pantalla."); };
-$("#b-tema").onclick = () => ponerTema(document.documentElement.dataset.tema === "oscuro" ? "claro" : "oscuro");
+function tomarPreferencias(pr) {
+  if (!pr || Date.now() - (S.cambioLocal || 0) < 4000) return false;   // recién cambiado aquí: el programa aún no lo sabe
+  if (pr.tema && pr.tema !== document.documentElement.dataset.tema) ponerTema(pr.tema, false);
+  const antes = [...S.ayudas].sort().join("|");
+  S.ayudas = new Set(pr.ayudas || []);
+  localStorage.setItem("ayudas", JSON.stringify([...S.ayudas]));
+  return antes !== [...S.ayudas].sort().join("|");
+}
+$("#b-ayuda").onclick = async () => {
+  try { tomarPreferencias(await api("/api/preferencias", { method: "POST", body: JSON.stringify({ ayudas_otra_vez: true }) })); } catch (e) { S.ayudas.clear(); }
+  mostrar(); aviso("Las ayudas se muestran otra vez en cada pantalla.");
+};
+$("#b-tema").onclick = () => ponerTema(document.documentElement.dataset.tema === "oscuro" ? "claro" : "oscuro", true);
 
 /* ------------------------------------------------------------------ ayudas de una línea (se pueden cerrar) */
 const AYUDAS = {
@@ -78,17 +93,19 @@ const AYUDAS = {
   parroquia: "Cada fila es una <b>obra priorizada</b>. Los cuadritos de colores son los <b>años</b> con su dinero (verde = terminado, azul = en marcha, gris = pendiente). <b>Haga clic en una obra</b> para ver su ficha completa.",
   comparar: "A la <b>izquierda</b> están sus obras; a la <b>derecha</b>, la hoja de Excel tal como está en su archivo. <b>Haga clic en una obra</b> y se marca su fila en el Excel; también al revés. Puede arrastrar la raya del medio.",
   alertas: "Aquí está lo que el programa encontró para revisar: <b>errores en las fórmulas</b>, diferencias entre el <b>FI y la matriz</b>, y procesos del <b>portal</b> que no están en ninguna matriz. Nada de esto cambia sus archivos.",
+  hoja: "Esta es una hoja de su Excel que <b>no es de una parroquia</b> (por ejemplo la de pueblos y nacionalidades). Se muestra con los <b>mismos datos</b>, pero con el formato del tablero: dinero y porcentajes legibles, secciones marcadas y el <b>estado</b> de cada observación en color.",
   reparar: "El programa revisa las fórmulas y los totales de sus Excel. Lo seguro lo arregla solo; lo demás le pregunta. Al final crea una <b>copia reparada</b> y la usa. <b>Sus archivos originales nunca se tocan.</b>"
 };
 function ayuda(clave) {
-  if (localStorage.getItem("ayuda-" + clave) === "no") return "";
+  if (S.ayudas.has(clave)) return "";
   return `<div class="ayuda" data-ayuda="${clave}"><span class="ayuda-i" aria-hidden="true">i</span><div>${AYUDAS[clave]}</div>
     <button class="boton chico" data-cerrar-ayuda="${clave}">Entendido</button></div>`;
 }
 document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-cerrar-ayuda]");
   if (!b) return;
-  localStorage.setItem("ayuda-" + b.dataset.cerrarAyuda, "no");
+  S.ayudas.add(b.dataset.cerrarAyuda); S.cambioLocal = Date.now();
+  api("/api/preferencias", { method: "POST", body: JSON.stringify({ ayuda_cerrada: b.dataset.cerrarAyuda }) }).catch(() => {});
   const caja = b.closest(".ayuda"); caja.classList.add("cerrando"); setTimeout(() => caja.remove(), 250);
 });
 
@@ -184,6 +201,61 @@ function enganchar(raiz, alCambiar) {
   if (q) q.oninput = () => { S.buscar = q.value; clearTimeout(enganchar.t); enganchar.t = setTimeout(() => alCambiar(true), 180); };
 }
 
+function cajaOtras() {
+  const o = S.datos.otras_hojas || [];
+  if (!o.length) return "";
+  return `<h2 class="titulo-seccion">Otras hojas de su Excel</h2><div class="parroquias">${o.map((t, i) => {
+    const datos = t.filas.filter((f) => f.tipo === "dato").length;
+    return `<button class="parroquia anima" style="--i:${i}" data-hoja="${esc(t.hoja)}"><div class="nombre">${esc(t.hoja)}</div>
+      <div class="sub" style="margin:4px 0 0">${datos} filas · ${t.columnas.length} columnas${t.titulo ? " · " + esc(t.titulo) : ""}</div></button>`;
+  }).join("")}</div>`;
+}
+
+function vistaHoja(nombre) {
+  const t = (S.datos.otras_hojas || []).find((x) => x.hoja === nombre), v = $("#vista");
+  if (!t) { v.innerHTML = `<div class="vacio"><p>Esa hoja ya no está en el Excel.</p></div>`; return; }
+  const conEstado = [...new Set(t.filas.flatMap((f) => Object.keys(f.e || {})))].map(Number).sort((a, b) => a - b);
+  const celda = (c, x) => {
+    if (x === "" || x === null || x === undefined) return "";
+    if (typeof x !== "number") return esc(x);
+    if (c.tipo === "dinero") return dinero(x);
+    if (c.tipo === "pct") return `<span class="barra-pct"><i style="width:${Math.max(0, Math.min(100, x * 100))}%"></i></span> ${Math.round(x * 100)} %`;
+    return fmt.format(x);
+  };
+  const totales = t.columnas.map((c, j) => c.tipo === "dinero" ? t.filas.filter((f) => f.tipo === "dato" && typeof f.c[j] === "number").reduce((a, f) => a + f.c[j], 0) : null);
+  const dineroCols = t.columnas.map((c, j) => (c.tipo === "dinero" ? j : -1)).filter((j) => j >= 0);
+  v.innerHTML = `${ayuda("hoja")}
+    <div class="encabezado"><div><h1>${esc(t.hoja)}</h1><p class="sub">${t.titulo ? esc(t.titulo) + " · " : ""}la misma información de esa hoja de ${esc(S.datos.archivo)}, con el formato del tablero. Sale igual en el Excel exportado (hoja «TABLERO ${esc(t.hoja)}»).</p></div></div>
+    ${dineroCols.length ? `<div class="kpis">${dineroCols.slice(0, 4).map((j, i) => `<div class="kpi anima" style="--i:${i}"><small>${esc(t.columnas[j].titulo)} (suma de filas)</small><b>${corto(totales[j])}</b><span>${dinero(totales[j])}</span></div>`).join("")}</div>` : ""}
+    <div class="filtros"><input class="buscar" id="buscar-hoja" placeholder="Buscar en esta hoja" aria-label="Buscar en esta hoja"><span class="sub" id="n-hoja" style="margin:0"></span></div>
+    <div class="tarjeta"><div class="tabla-alta"><table class="tabla tabla-hoja"><thead><tr><th class="franja-th"></th>${t.columnas.map((c) => `<th class="${c.tipo === "texto" ? "" : "num"}">${esc(c.titulo)}</th>`).join("")}
+      ${conEstado.map(() => "<th>Estado</th>").join("")}</tr></thead><tbody>
+      ${t.filas.map((f) => {
+        if (f.tipo === "seccion") return `<tr class="fila-seccion"><td colspan="${t.columnas.length + 1 + conEstado.length}">${esc(f.c.find((x) => x !== "") || "")}</td></tr>`;
+        const e = conEstado.map((k) => (f.e || {})[k]).find(Boolean);
+        return `<tr class="${f.tipo === "total" ? "fila-total" : ""}"><td class="franja-td ${e ? "c-" + e[1] : ""}"></td>
+          ${t.columnas.map((c, j) => `<td class="${c.tipo === "texto" ? "" : "num"}">${celda(c, f.c[j])}</td>`).join("")}
+          ${conEstado.map((k) => { const x = (f.e || {})[k]; return `<td>${x ? `<span class="etiqueta e-${x[1]}">${esc(x[0].toLowerCase())}</span>` : ""}</td>`; }).join("")}</tr>`;
+      }).join("")}</tbody></table></div></div>`;
+  const q = $("#buscar-hoja"), filas = [...v.querySelectorAll(".tabla-hoja tbody tr")];
+  const contar = () => { $("#n-hoja").textContent = `${filas.filter((r) => !r.hidden && !r.classList.contains("fila-seccion")).length} filas`; };
+  q.oninput = () => {
+    const w = sinTildes(q.value.trim()).split(/\s+/).filter(Boolean);
+    filas.forEach((r) => { r.hidden = w.length > 0 && !r.classList.contains("fila-total") && !w.every((x) => sinTildes(r.textContent).includes(x)); });
+    contar();
+  };
+  contar();
+}
+
+function cajaFuentes() {
+  const f = S.datos.fuentes || [];
+  if (!f.length) return "";
+  return `<div class="tarjeta fuentes"><h2>De dónde salen los datos</h2><ul>${f.map((x) =>
+    `<li class="${x.listo ? "si" : "no"}"><span class="marca-f" aria-hidden="true">${x.listo ? "✓" : "·"}</span><div><b>${esc(x.que)}</b> <span class="sub">— ${esc(x.aporta)}</span>
+      <div class="sub">${esc(x.detalle)}</div></div></li>`).join("")}</ul>
+    <p class="sub">Si cambia uno de estos Excel en su PC, el programa lo vuelve a leer solo y esta página se actualiza.</p></div>`;
+}
+
 /* ------------------------------------------------------------------ vistas */
 function vistaTablero() {
   const d = S.datos, todas = d.obras;
@@ -207,7 +279,10 @@ function vistaTablero() {
       <div class="kpi anima" style="--i:4"><small><i class="punto c-pendiente"></i>Pendiente</small><b><span data-num="${pct(g.pendiente || 0, total)}">0</span> %</b><span>${corto(g.pendiente || 0)}</span></div>
       <div class="kpi anima" style="--i:5"><small><i class="punto" style="background:var(--revisar)"></i>Para revisar</small><b data-num="${revisar}">0</b><span>obra-año con algo raro</span></div>
     </div>
-    ${leyenda()}
+    <div class="filtros buscar-todo"><input class="buscar" id="buscar-todo" placeholder="Buscar una obra, barrio, contrato o proceso en todas las parroquias" value="${esc(S.buscarTodo)}" aria-label="Buscar en todas las parroquias">
+      <span class="sub" id="n-todo" style="margin:0"></span></div>
+    <div id="resultados-todo" class="obras"></div>
+    <div id="caja-parroquias">${leyenda()}
     <div class="parroquias">${d.parroquias.map((p, i) => {
       const obras = todas.filter((o) => o.parroquia === p.nombre);
       const s = sumaGrupos(obras), rv = obras.reduce((n, o) => n + aniosDe(o).filter((a) => a.revisar).length, 0);
@@ -217,20 +292,40 @@ function vistaTablero() {
         <div class="suya">${esc(t.nota)}</div>`; })()}
         <div class="datos"><span>${obras.length} obras</span><span>${p.con_sercop} con proceso SERCOP</span>
         ${rv ? `<span class="etiqueta e-revisar">${rv} a revisar</span>` : ""}</div></button>`;
-    }).join("")}</div>`;
+    }).join("")}</div></div>
+    ${cajaOtras()}
+    ${cajaFuentes()}`;
   enganchar(v, vistaTablero);
+  const q = $("#buscar-todo");
+  const buscarTodo = () => {
+    S.buscarTodo = q.value.trim();
+    const hay = S.buscarTodo.length >= 2;
+    $("#caja-parroquias").hidden = hay;
+    if (!hay) { $("#resultados-todo").innerHTML = ""; $("#n-todo").textContent = ""; return; }
+    const palabras = sinTildes(S.buscarTodo).split(/\s+/);
+    const hallados = todas.filter((o) => aniosDe(o).length && palabras.every((w) => sinTildes([o.parroquia, o.barrio, o.obra, o.sector,
+      ...o.anios.map((a) => a.contrato + " " + a.proceso + " " + a.observacion)].join(" ")).includes(w)));
+    $("#n-todo").textContent = `${hallados.length} obras encontradas${hallados.length > 80 ? " (se muestran 80)" : ""}`;
+    $("#resultados-todo").innerHTML = hallados.slice(0, 80).map((o, i) => tarjetaObra(o, i, true)).join("") ||
+      '<div class="vacio"><p>No se encontró ninguna obra con esas palabras.</p></div>';
+    $("#resultados-todo").querySelectorAll(".obra").forEach((b) => (b.onclick = () =>
+      (location.hash = "#/p/" + encodeURIComponent(b.dataset.par) + "?ficha=" + encodeURIComponent(b.dataset.id))));
+  };
+  q.oninput = () => { clearTimeout(buscarTodo.t); buscarTodo.t = setTimeout(buscarTodo, 160); };
+  if (S.buscarTodo) buscarTodo();
   animarNumeros(v);
   v.querySelectorAll("[data-par]").forEach((b) => (b.onclick = () => (location.hash = "#/p/" + encodeURIComponent(b.dataset.par))));
+  v.querySelectorAll("[data-hoja]").forEach((b) => (b.onclick = () => (location.hash = "#/hoja/" + encodeURIComponent(b.dataset.hoja))));
 }
 
-function tarjetaObra(o, i = 0) {
+function tarjetaObra(o, i = 0, conParroquia = false) {
   const as = aniosDe(o);
   const g = grupoDeObra(o), total = as.reduce((s, a) => s + (a.valor || 0), 0);
   const paso = (as.filter((a) => a.valor).slice(-1)[0] || o).paso;
   const rv = as.filter((a) => a.revisar).length;
-  return `<button class="obra anima" style="--i:${Math.min(i, 25)}" data-id="${esc(o.id)}">
+  return `<button class="obra anima" style="--i:${Math.min(i, 25)}" data-id="${esc(o.id)}" data-par="${esc(o.parroquia)}">
     <span class="franja c-${g}"></span>
-    <span><div class="nombre">${esc(o.obra)}</div><div class="barrio">${esc(o.barrio)} · ${esc(o.sector)} · fila ${o.fila}</div>
+    <span><div class="nombre">${esc(o.obra)}</div><div class="barrio">${conParroquia ? `<b>${esc(o.parroquia)}</b> · ` : ""}${esc(o.barrio)} · ${esc(o.sector)} · fila ${o.fila}</div>
       ${rv ? `<div class="aviso-revisar">▲ ${rv} cosa(s) para revisar</div>` : ""}</span>
     <span class="anios">${as.filter((a) => a.valor || a.observacion).map((a) =>
       `<span class="anio e-${a.grupo}" title="${esc(a.estado)}"><b>${a.anio}</b>${a.valor ? corto(a.valor) : "—"}</span>`).join("")}</span>
@@ -525,6 +620,7 @@ function rutaActual() {
   if (partes[0] === "comparar") return { vista: "comparar", par: partes[1], fila: Number(q.get("fila")) || null };
   if (partes[0] === "alertas") return { vista: "alertas" };
   if (partes[0] === "reparar") return { vista: "reparar" };
+  if (partes[0] === "hoja") return { vista: "hoja", hoja: partes[1] };
   return { vista: "tablero" };
 }
 function mostrar() {
@@ -532,11 +628,12 @@ function mostrar() {
   const r = rutaActual();
   S.base = location.hash.split("?")[0];
   document.querySelectorAll(".menu a").forEach((a) => a.classList.toggle("activo",
-    a.dataset.ruta === (r.vista === "parroquia" ? "tablero" : r.vista)));
+    a.dataset.ruta === (r.vista === "parroquia" || r.vista === "hoja" ? "tablero" : r.vista)));
   if (r.vista === "parroquia") vistaParroquia(r.par);
   else if (r.vista === "comparar") vistaComparar(r.par, r.fila);
   else if (r.vista === "alertas") vistaAlertas();
   else if (r.vista === "reparar") vistaReparar();
+  else if (r.vista === "hoja") vistaHoja(r.hoja);
   else vistaTablero();
   const v = $("#vista");
   v.classList.remove("vista-entra"); void v.offsetWidth; v.classList.add("vista-entra");
@@ -561,6 +658,7 @@ function nombreRuta(h) {
   if (p[0] === "comparar") return "Programa y Excel" + (p[1] ? " · " + p[1] : "");
   if (p[0] === "alertas") return "Alertas";
   if (p[0] === "reparar") return "Reparar Excel";
+  if (p[0] === "hoja") return "la hoja " + (p[1] || "");
   return "el tablero";
 }
 $("#b-volver").onclick = () => {
@@ -584,8 +682,10 @@ window.addEventListener("hashchange", () => {
 async function cargar() {
   try {
     const e = await api("/api/estado");
+    const cambiaronAyudas = tomarPreferencias(e.preferencias);
+    if (cambiaronAyudas && S.datos && e.version === S.version) mostrar();
     if (!e.cargado) {
-      $("#vista").innerHTML = '<div class="vacio"><h2>Todavía no hay datos</h2><p>En la ventana de Matriz PP elija la matriz por parroquias y pulse «Cargar y cruzar».<br>Esta página se actualiza sola.</p></div>';
+      $("#vista").innerHTML = '<div class="vacio"><h2>Todavía no hay datos</h2><p>En la ventana de Matriz PP elija la matriz de parroquias (recuadro 1) y pulse «Ver mi tablero».<br>Esta página se actualiza sola.</p></div>';
     } else if (e.version !== S.version) {
       S.datos = await api("/api/datos"); S.version = e.version; S.hojas = {};
       $("#archivo").textContent = S.datos.archivo;
@@ -594,7 +694,8 @@ async function cargar() {
       mostrar();
     }
   } catch (err) {
-    if (!S.datos) $("#vista").innerHTML = `<div class="vacio"><h2>No hay conexión con el programa</h2><p>Abra esta página desde el botón «Abrir tablero» de Matriz PP.<br>(${esc(err.message)})</p></div>`;
+    if (!S.datos) $("#vista").innerHTML = `<div class="vacio"><h2>No hay conexión con el programa</h2><p>Abra Matriz PP y pulse «Ver mi tablero»: esta página se abre sola.<br>Si cerró el programa, esta página ya no se actualiza.</p></div>`;
+    else aviso("Se perdió la conexión con el programa: ¿lo cerró? Vuelva a abrirlo y pulse «Abrir mi tablero».", 6000);
   }
 }
 $("#b-exportar").onclick = async () => {

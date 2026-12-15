@@ -11,16 +11,16 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
                                QInputDialog, QLabel, QLineEdit, QListWidget, QPushButton, QScrollArea, QSplitter,
                                QTableWidget, QTableWidgetItem, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
 
-from piezas import cierre, rutas
+from piezas import cierre, rutas, tema_qt
 from piezas import ventana_qt as vq
 from piezas.caducidad import Caducidad
 from piezas.diagnostico import Diagnostico
 
-from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, ficticio, nucleo, pantalla, sercop, servidor, vista_excel  # noqa: F401
+from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, ficticio, fuentes, nucleo, pantalla, sercop, servidor, vista_excel  # noqa: F401
 
 rutas.NOMBRE = NOMBRE
 FILTRO_XLSX = "Excel (*.xlsx *.xlsm)"
@@ -66,7 +66,7 @@ def letra_para(fondo: str | None) -> str:
     return "000000" if 0.299 * r + 0.587 * g + 0.114 * b >= 140 else "FFFFFF"
 
 
-# Las tablas son "papel": fondo blanco y letra negra aunque Windows esté en tema oscuro.
+# La hoja de Excel de la derecha es "papel": fondo blanco y letra negra en los dos temas (como en el navegador).
 ESTILO_TABLA = ("QTableWidget, QListWidget, QTextEdit { background: #FFFFFF; color: #000000; "
                 "gridline-color: #D0D0D0; selection-background-color: #2F75B5; selection-color: #FFFFFF; }"
                 "QTableWidget QTableCornerButton::section { background: #E7E6E6; }"
@@ -74,9 +74,16 @@ ESTILO_TABLA = ("QTableWidget, QListWidget, QTextEdit { background: #FFFFFF; col
                 "padding: 2px; }")
 
 
-def _celda(texto, fondo: str | None = None, derecha: bool = False, letra: str | None = None) -> QTableWidgetItem:
+def _celda(texto, fondo: str | None = None, derecha: bool = False, letra: str | None = None,
+           papel: bool = False) -> QTableWidgetItem:
+    """Celda de tabla. Sin color propio toma los colores del tema (claro u oscuro); con color (o en la hoja de
+    Excel, que es «papel» blanco) la letra se elige para que contraste con su fondo."""
     it = QTableWidgetItem("" if texto is None else str(texto))
     it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+    if derecha:
+        it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+    if not fondo and not papel:
+        return it
     fondo = (fondo or "FFFFFF").lstrip("#")
     it.setBackground(QColor("#" + fondo))
     # la letra que trae el Excel se respeta si se lee bien sobre su fondo; si no, se elige una que contraste
@@ -85,14 +92,13 @@ def _celda(texto, fondo: str | None = None, derecha: bool = False, letra: str | 
         it.setForeground(QBrush(QColor("#" + letra)))
     else:
         it.setForeground(QBrush(QColor("#" + base)))
-    if derecha:
-        it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
     return it
 
 
 class _Puente(QObject):
     """Lleva el proyecto recargado desde el hilo del tablero a la ventana (Qt solo se toca en su hilo)."""
     recargado = Signal(object)
+    tema = Signal(str)                  # el tablero cambió el tema: la ventana lo sigue
 
 
 class Ventana(vq.VentanaBase):
@@ -102,11 +108,17 @@ class Ventana(vq.VentanaBase):
         self.hojas_cache: dict[str, vista_excel.Hoja] = {}
         self.visibles: list[dict] = []
         self.aj = leer_ajustes()
+        self.tema = tema_qt.aplicar(QApplication.instance(), tema_qt.inicial(self.aj.get("tema")))
+        pantalla.poner_tema(self.tema)
         self.servidor = servidor.Servidor()
         self.servidor.estado.al_exportar = self._exportar_desde_tablero
         self.servidor.estado.al_reparar = self._reparar_desde_tablero
+        self.servidor.estado.preferencias = {"tema": self.tema, "ayudas": list(self.aj.get("ayudas_cerradas") or [])}
+        self.servidor.estado.al_cambiar_preferencias = self._preferencias_desde_tablero
         self.puente = _Puente()
         self.puente.recargado.connect(self._al_recargar)
+        self.puente.tema.connect(lambda t: self.poner_tema(t, desde_tablero=True))
+        self._firma_fuentes = None      # fechas de los archivos leídos: si cambian, se vuelven a leer solos
         cierre.al_cerrar(self.servidor.apagar)
         self._tablero_abierto = False
         self._abrir_al_cargar = False
@@ -117,11 +129,19 @@ class Ventana(vq.VentanaBase):
         # ============ página guiada (se lee de arriba hacia abajo) ============
         pagina = QWidget()
         pagina.setObjectName("pagina")
-        pagina.setStyleSheet(pantalla.ESTILO)
+        self.pagina = pagina
         lp = QVBoxLayout(pagina)
         lp.setContentsMargins(28, 22, 28, 22)
         lp.setSpacing(12)
-        lp.addWidget(pantalla.etiqueta("Matriz del Presupuesto Participativo", "titulo"))
+        cabeza = QHBoxLayout()
+        cabeza.addWidget(pantalla.etiqueta("Matriz del Presupuesto Participativo", "titulo"), 1)
+        self.b_tema = QPushButton()
+        self.b_tema.setObjectName("tema")
+        self.b_tema.setCursor(Qt.PointingHandCursor)
+        self.b_tema.setToolTip("Cambia entre tema claro y oscuro (la ventana y el tablero del navegador)")
+        self.b_tema.clicked.connect(lambda: self.poner_tema(tema_qt.otro(self.tema)))
+        cabeza.addWidget(self.b_tema, 0, Qt.AlignTop)
+        lp.addLayout(cabeza)
         lp.addWidget(pantalla.etiqueta(
             "Vea cómo avanzan las obras priorizadas de cada parroquia, compárelas con el portal de Compras "
             "Públicas (SERCOP) y saque sus Excel actualizados. Siga los dos pasos.", "subtitulo"))
@@ -184,6 +204,15 @@ class Ventana(vq.VentanaBase):
         lr.addWidget(self.resumen_txt)
         self.caja_resumen.setVisible(False)
         lp.addWidget(self.caja_resumen)
+
+        self.caja_fuentes = QFrame()
+        self.caja_fuentes.setObjectName("fuentes")
+        lf = QVBoxLayout(self.caja_fuentes)
+        lf.setContentsMargins(18, 12, 18, 12)
+        self.fuentes_txt = pantalla.etiqueta("", "fuentes_txt")
+        lf.addWidget(self.fuentes_txt)
+        self.caja_fuentes.setVisible(False)
+        lp.addWidget(self.caja_fuentes)
 
         accesos = QGridLayout()
         accesos.setSpacing(12)
@@ -279,8 +308,7 @@ class Ventana(vq.VentanaBase):
         self.matriz.setWordWrap(True)
         ld.addWidget(self.titulo_matriz)
         ld.addWidget(self.matriz, 1)
-        for w in (self.tabla, self.detalle, self.t_resumen, self.t_sercop, self.t_fi, self.l_errores, self.matriz):
-            w.setStyleSheet(ESTILO_TABLA)
+        self.matriz.setStyleSheet(ESTILO_TABLA)        # solo la hoja de Excel es «papel»
         div = QSplitter(Qt.Horizontal)
         div.addWidget(self.pestanas)
         div.addWidget(der)
@@ -298,9 +326,62 @@ class Ventana(vq.VentanaBase):
         self.cuerpo.setContentsMargins(0, 0, 0, 0)
         self.cuerpo.addWidget(desliza, 1)
         self.estado.setObjectName("estado_abajo")
+        self._pintar_tema()
         self.refrescar_tarjetas()
         if self._ruta("parroquias"):                     # ya los eligió antes: se leen solos al abrir
             QTimer.singleShot(400, self.cargar)
+        self._vigia = QTimer(self)                       # si un Excel cambia en la PC, se vuelve a leer solo
+        self._vigia.timeout.connect(self._revisar_cambios)
+        self._vigia.start(4000)
+
+    # ------------------------------------------------------------------ tema claro / oscuro
+    def poner_tema(self, nombre: str, desde_tablero: bool = False):
+        nombre = tema_qt.normalizar(nombre) or "claro"
+        if nombre != self.tema:
+            self.tema = tema_qt.aplicar(QApplication.instance(), nombre)
+            pantalla.poner_tema(self.tema)
+            self._pintar_tema()
+            for t in self.tarjetas.values():
+                t.repintar()
+            if self.proy is not None:
+                self._poner_resumen(self.proy)
+                self.llenar_resumen()
+                self.llenar_obras()
+        self.aj["tema"] = self.tema
+        guardar_ajustes(self.aj)
+        if not desde_tablero:                            # el tablero del navegador sigue a la ventana
+            self.servidor.estado.cambiar_preferencias({"tema": self.tema}, avisar=False)
+
+    def _pintar_tema(self):
+        self.pagina.setStyleSheet(pantalla.estilo())
+        self.estado.setStyleSheet(f"color: {pantalla.C['texto']};")
+        self.b_tema.setText("☀  Tema claro" if self.tema == "oscuro" else "☾  Tema oscuro")
+
+    def _preferencias_desde_tablero(self, prefs: dict):
+        """La llama el servidor (otro hilo) cuando en el navegador se cambia el tema o se cierra una ayuda."""
+        self.aj["ayudas_cerradas"] = list(prefs.get("ayudas") or [])
+        guardar_ajustes(self.aj)
+        if prefs.get("tema") and prefs["tema"] != self.tema:
+            self.puente.tema.emit(prefs["tema"])
+
+    # ------------------------------------------------------------------ archivos que cambian
+    def _rutas_leidas(self) -> list:
+        p = self.proy
+        if p is None:
+            return []
+        return [x for x in [p.ruta_parroquias, p.ruta_contratos, p.ruta_sercop, *p.rutas_fi] if x]
+
+    def _revisar_cambios(self):
+        if self.proy is None or self.ocupado():
+            return
+        firma = fuentes.firma(self._rutas_leidas())
+        if self._firma_fuentes is None:
+            self._firma_fuentes = firma
+        elif firma != self._firma_fuentes:
+            self._firma_fuentes = firma
+            if all(Path(x).exists() for x in self._rutas_leidas()):
+                self.estado.setText("Uno de sus Excel cambió: se vuelve a leer solo...")
+                self.cargar()
 
     # ------------------------------------------------------------------ archivos
     def _texto_ruta(self, clave: str) -> str:
@@ -403,7 +484,7 @@ class Ventana(vq.VentanaBase):
         if self.ocupado():
             return
         self.hojas_cache.clear()
-        self.resumen_txt.setText("<span style='color:#5b6578'>Leyendo sus Excel... (unos segundos)</span>")
+        self.resumen_txt.setText(pantalla.span("Leyendo sus Excel... (unos segundos)", "texto2"))
         self.caja_resumen.setVisible(True)
         self.en_segundo_plano(nucleo.cargar, par, self._ruta("contratos"), self._ruta("sercop"), self._ruta("fi"),
                               al_terminar=self.mostrar)
@@ -440,6 +521,7 @@ class Ventana(vq.VentanaBase):
             self.campos[k].setText(self._texto_ruta(k))
         self.hojas_cache.clear()
         self.proy = p
+        self._firma_fuentes = fuentes.firma(self._rutas_leidas())
         self.llenar_resumen()
         self.llenar_obras()
         self.refrescar_tarjetas()
@@ -459,6 +541,7 @@ class Ventana(vq.VentanaBase):
 
     def mostrar(self, p: nucleo.Proyecto):
         self.proy = p
+        self._firma_fuentes = fuentes.firma(self._rutas_leidas())
         try:
             self.servidor.estado.poner(p)
         except Exception as e:  # noqa: BLE001
@@ -508,9 +591,13 @@ class Ventana(vq.VentanaBase):
             lineas.append(f"<span style='color:#7c3aed'>●</span> {pistas} procesos del portal parecen del Presupuesto "
                           "Participativo pero no están en la matriz (ver «Alertas» en el tablero).")
         if p.avisos:
-            lineas.append("<span style='color:#5b6578'>" + " ".join(p.avisos) + "</span>")
+            lineas.append(pantalla.span(" ".join(p.avisos), "texto2"))
         self.resumen_txt.setText("<br>".join(lineas))
         self.caja_resumen.setVisible(True)
+        self.fuentes_txt.setText("<b>De dónde salen los datos</b><br>" + "<br>".join(
+            f"{'✓' if f['listo'] else '·'} <b>{f['que']}:</b> {f['detalle']}" for f in fuentes.lista(p))
+            + "<br>" + pantalla.span("Si cambia uno de estos Excel en su PC, el programa lo vuelve a leer solo.", "texto3"))
+        self.caja_fuentes.setVisible(True)
         self.caja_accesos.setVisible(True)
         self.b_grande.setText("▶  Abrir mi tablero")
 
@@ -644,7 +731,7 @@ class Ventana(vq.VentanaBase):
         m.setColumnCount(h.columnas)
         m.setHorizontalHeaderLabels([vista_excel.openpyxl.utils.get_column_letter(c) for c in range(1, h.columnas + 1)])
         for (f, c), cel in h.celdas.items():
-            it = _celda(cel.texto, cel.fondo, cel.derecha, cel.letra)
+            it = _celda(cel.texto, cel.fondo, cel.derecha, cel.letra, papel=True)
             if cel.negrita:
                 fuente = QFont()
                 fuente.setBold(True)
@@ -724,11 +811,13 @@ class Ventana(vq.VentanaBase):
 
     def exportar(self):
         if not self.proy:
-            return self.aviso("Primero pulse «Cargar y cruzar».")
+            return self.aviso("Primero elija la matriz de parroquias (recuadro 1) y pulse «Ver mi tablero».")
         proy = self.proy
         carpeta = rutas.carpeta_trabajo() / "Exportados"
-        self.en_segundo_plano(lambda t: nucleo.exportar_todo(proy, carpeta),
-                              al_terminar=lambda hechos: self.abrir(carpeta))
+        def listo(hechos):
+            self.estado.setText(f"Exportado: {', '.join(Path(h).name for h in hechos)}")
+            self.abrir(carpeta)
+        self.en_segundo_plano(lambda t: nucleo.exportar_todo(proy, carpeta), al_terminar=listo)
 
 
 def diagnostico(silencioso: bool) -> int:

@@ -408,3 +408,135 @@ def test_ventana_guiada_paso_a_paso(datos, monkeypatch):
     finally:
         w.servidor.apagar()
         w.close()
+
+
+# ------------------------------------------------------------------ versión 3.2
+def test_exportar_hojas_con_formato_del_tablero(tmp_path, datos):
+    from app import nucleo
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
+    b = openpyxl.load_workbook(nucleo.exportar(p, tmp_path / "out" / "export.xlsx"))
+    assert {"RESUMEN TABLERO", "CRUCE SERCOP"} <= set(b.sheetnames)
+    r = b["RESUMEN TABLERO"]
+    textos = [c.value for fila in r.iter_rows(max_row=r.max_row) for c in fila if isinstance(c.value, str)]
+    assert "PRUEBA NORTE" in textos and "TOTAL" in textos
+    total = next(c for fila in r.iter_rows() for c in fila if c.value == "TOTAL")
+    assert any(isinstance(c.value, str) and c.value.startswith("=SUM(") for c in r[total.row])
+    cab = next(c for fila in r.iter_rows() for c in fila if c.value == "Parroquia")
+    assert cab.fill.fgColor.rgb.endswith("1C2333") and cab.font.bold   # cabecera como el tablero
+    c = b["CRUCE SERCOP"]
+    cabeceras = [x.value for x in next(f for f in c.iter_rows() if "Estado" in [y.value for y in f])]
+    assert "Estado" in cabeceras
+    assert c.freeze_panes is not None
+
+
+def test_fuentes_firma_y_lista(datos, tmp_path):
+    import os
+    from app import fuentes, nucleo
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
+    lista = fuentes.lista(p)
+    assert [x["que"] for x in lista][:2] == ["Matriz de parroquias", "Contratos y convenios"]
+    assert all(x["listo"] for x in lista if "FI" not in x["que"])
+    f1 = fuentes.firma([datos["parroquias"], None])
+    st = Path(datos["parroquias"]).stat()
+    os.utime(datos["parroquias"], ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+    assert fuentes.firma([datos["parroquias"], None]) != f1             # se nota el cambio
+    assert "fuentes" in nucleo.datos_web(p)
+
+
+def test_preferencias_compartidas_con_el_tablero():
+    import urllib.request
+    from app import servidor
+    s = servidor.Servidor()
+    vistas = []
+    s.estado.preferencias = {"tema": "claro", "ayudas": []}
+    s.estado.al_cambiar_preferencias = vistas.append
+    try:
+        base = f"http://127.0.0.1:{s.http.server_address[1]}"
+
+        def pedir(ruta, cuerpo=None):
+            req = urllib.request.Request(base + ruta, method="POST" if cuerpo else "GET",
+                                         data=json.dumps(cuerpo).encode() if cuerpo else None,
+                                         headers={"X-Clave": s.clave, "Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return json.loads(r.read())
+        assert pedir("/api/estado")["preferencias"]["tema"] == "claro"
+        pedir("/api/preferencias", {"tema": "oscuro", "ayuda_cerrada": "tablero"})
+        pr = pedir("/api/estado")["preferencias"]
+        assert pr["tema"] == "oscuro" and "tablero" in pr["ayudas"]       # sobrevive al cambio de puerto
+        assert vistas and vistas[-1]["tema"] == "oscuro"                   # el programa se entera
+        pedir("/api/preferencias", {"ayudas_otra_vez": True})
+        assert pedir("/api/estado")["preferencias"]["ayudas"] == []
+    finally:
+        s.apagar()
+
+
+def test_ventana_tema_oscuro_y_relectura(datos, monkeypatch):
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from app import nucleo, pantalla, ventana
+    monkeypatch.setattr(ventana.QTimer, "singleShot", lambda *a, **k: None)
+    w = ventana.Ventana()
+    try:
+        w.poner_tema("oscuro")
+        assert w.tema == "oscuro" and w.aj["tema"] == "oscuro"
+        assert w.servidor.estado.preferencias["tema"] == "oscuro"
+        assert app.palette().window().color().lightness() < 80
+        assert pantalla.C["fondo"] in w.pagina.styleSheet() or pantalla.C["fondo"] in app.styleSheet() \
+            or pantalla.C["fondo"] in w.styleSheet()
+        w.poner_tema("claro")
+        assert app.palette().window().color().lightness() > 200
+        w.mostrar(nucleo.cargar(None, datos["parroquias"], None, datos["sercop"]))
+        assert "De dónde salen" in w.fuentes_txt.text()
+        leidas = []
+        monkeypatch.setattr(w, "cargar", lambda *a, **k: leidas.append(1))
+        w._revisar_cambios()
+        assert not leidas                                                  # nada cambió
+        st = Path(datos["parroquias"]).stat()
+        os.utime(datos["parroquias"], ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+        w._revisar_cambios()
+        assert leidas                                                      # cambió el Excel: lo vuelve a leer
+    finally:
+        w.servidor.apagar()
+        w.close()
+
+
+def test_ultima_pestana_con_formato_del_tablero(tmp_path, datos):
+    from app import ficticio, nucleo
+    ficticio.agregar_hoja_pueblos(datos["parroquias"])
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
+    t = next(x for x in nucleo.datos_web(p)["otras_hojas"] if x["hoja"] == "PUEBLOS Y NACIONALIDADES")
+    assert [c["titulo"] for c in t["columnas"]][:4] == ["PARROQUIA", "COMUNIDAD", "PROYECTO", "VALOR 2026"]
+    assert [c["tipo"] for c in t["columnas"]][3:5] == ["dinero", "pct"]
+    assert [f["tipo"] for f in t["filas"]] == ["seccion", "dato", "dato", "total"]
+    assert t["filas"][1]["e"]["5"] == ["EN EJECUCIÓN", "en_marcha"]           # estado leído de la observación
+    b = openpyxl.load_workbook(nucleo.exportar(p, tmp_path / "out" / "x.xlsx"))
+    ws = b["TABLERO PUEBLOS Y NACIONALIDADE"]                                   # 31 letras como máximo
+    vals = [c.value for fila in ws.iter_rows() for c in fila]
+    assert "Sistema de riego" in vals and "EN EJECUCIÓN" in vals
+    celda = next(c for fila in ws.iter_rows() for c in fila if c.value == 4000)
+    assert "$" in celda.number_format
+    assert "PUEBLOS Y NACIONALIDADES" in b.sheetnames                           # la hoja original sigue igual
+
+
+def test_pagos_plantilla_fusion_y_resumen(tmp_path, datos):
+    from app import nucleo, pagos
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
+    ruta = pagos.plantilla(p, tmp_path / "PAGOS.xlsx")
+    filas = pagos.leer(ruta)
+    assert len(filas) == 1 and filas[0]["contrato"] == "DA-UEC-2099-001" and not filas[0]["planilla"]
+    filas[0]["comprobante"] = "escrito a mano"                                   # lo que pone el usuario
+    llegan = [{"contrato": "DA.UEC-2099-001", "planilla": 1, "valor": 1500, "pagada": "si", "pagado": 1500,
+               "fuente": "smartgob ficticio"},
+              {"contrato": "DA-UEC-2099-001", "planilla": "2", "valor": 1000, "pagada": "pendiente"}]
+    juntas, nuevas, difs = pagos.fusionar(filas, llegan)
+    assert nuevas == 1 and difs == 0 and len(juntas) == 2
+    assert juntas[0]["comprobante"] == "escrito a mano" and juntas[0]["planilla"] == 1
+    otra, _n, difs = pagos.fusionar(juntas, [{"contrato": "DA-UEC-2099-001", "planilla": 1, "valor": 1600}])
+    assert difs == 1 and otra[0]["valor"] == 1500 and "1600" in otra[0]["revisar"]   # no pisa, avisa
+    r = pagos.resumen(otra)["contratos"]["DA-UEC-2099-001"]
+    assert r["planillado"] == 2500 and r["pagado"] == 1500 and r["sin_pagar"] == 1 and r["saldo"] == 3500
+    pagos.escribir(otra, ruta)
+    assert len(pagos.leer(ruta)) == 2                                            # se vuelve a leer igual
+    assert pagos.plantilla(p, ruta) and len(pagos.leer(ruta)) == 2               # rehacer no duplica ni borra

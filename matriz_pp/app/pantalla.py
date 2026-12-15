@@ -1,5 +1,5 @@
 """Piezas visuales de la ventana principal guiada (sin lógica): tarjetas de archivo, accesos grandes y estilos.
-Todo con colores fijos (fondo claro) para que se lea igual con el tema claro u oscuro de Windows."""
+Los colores salen del tema elegido (claro u oscuro): ver poner_tema() y estilo()."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -7,41 +7,69 @@ from pathlib import Path
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout
 
-AZUL, AZUL_OSC, VERDE, VERDE_SUAVE, GRIS, NARANJA = "#2563eb", "#1d4ed8", "#15803d", "#e7f6ec", "#64748b", "#b45309"
+from piezas.tema_qt import COLORES
 
-ESTILO = f"""
-QWidget#pagina {{ background: #f4f6f9; }}
-QWidget#pagina QLabel {{ color: #1c2333; }}
+# colores del tema en uso (los cambia poner_tema); las piezas los leen al pintarse
+C = dict(COLORES["claro"])
+
+
+def poner_tema(nombre: str) -> dict:
+    C.clear()
+    C.update(COLORES.get(nombre, COLORES["claro"]))
+    return C
+
+
+def estilo() -> str:
+    """Hoja de estilo de la página guiada con los colores del tema en uso (claro u oscuro)."""
+    return f"""
+QWidget#pagina {{ background: {C['fondo']}; }}
+QWidget#pagina QLabel {{ color: {C['texto']}; }}
 QLabel#titulo {{ font-size: 24px; font-weight: 700; }}
-QLabel#subtitulo {{ font-size: 14px; color: #5b6578; }}
-QLabel#paso {{ font-size: 17px; font-weight: 700; color: #1c2333; margin-top: 8px; }}
-QLabel#paso_ayuda {{ font-size: 13px; color: #5b6578; }}
-QFrame#tarjeta {{ background: #ffffff; border: 1px solid #e3e7ee; border-radius: 14px; }}
-QFrame#tarjeta[lista="true"] {{ border: 2px solid #16a34a; }}
-QFrame#tarjeta[arrastre="true"] {{ border: 2px dashed {AZUL}; background: #f0f5ff; }}
-QLabel#numero {{ background: #e8f0fe; color: {AZUL}; border-radius: 16px; font-weight: 700; font-size: 15px;
-                min-width: 32px; max-width: 32px; min-height: 32px; max-height: 32px; qproperty-alignment: AlignCenter; }}
-QLabel#numero[lista="true"] {{ background: #16a34a; color: white; }}
+QLabel#subtitulo, QLabel#paso_ayuda, QLabel#t_que, QLabel#acc_d {{ color: {C['texto2']}; }}
+QLabel#subtitulo {{ font-size: 14px; }}
+QLabel#paso {{ font-size: 17px; font-weight: 700; margin-top: 8px; }}
+QLabel#paso_ayuda {{ font-size: 13px; }}
+QLabel#t_opcional {{ color: {C['texto3']}; font-size: 12px; }}
+QFrame#tarjeta, QFrame#resumen, QFrame#fuentes {{ background: {C['tarjeta']}; border: 1px solid {C['borde']};
+    border-radius: 14px; }}
+QFrame#tarjeta[lista="true"] {{ border: 2px solid {C['ok']}; }}
+QFrame#tarjeta[arrastre="true"] {{ border: 2px dashed {C['acento']}; background: {C['acento_suave']}; }}
+QLabel#numero {{ background: {C['acento_suave']}; color: {C['acento']}; border-radius: 16px; font-weight: 700;
+    font-size: 15px; min-width: 32px; max-width: 32px; min-height: 32px; max-height: 32px;
+    qproperty-alignment: AlignCenter; }}
+QLabel#numero[lista="true"] {{ background: {C['ok']}; color: {C['sobre_acento']}; }}
 QLabel#t_titulo {{ font-size: 15px; font-weight: 700; }}
-QLabel#t_que {{ font-size: 13px; color: #5b6578; }}
+QLabel#t_que {{ font-size: 13px; }}
 QLabel#t_estado {{ font-size: 13px; font-weight: 600; }}
-QPushButton#secundario {{ background: #ffffff; color: #1c2333; border: 1px solid #cfd6e1; border-radius: 9px;
-                         padding: 7px 14px; font-size: 13px; }}
-QPushButton#secundario:hover {{ border-color: {AZUL}; color: {AZUL}; }}
-QPushButton#secundario:disabled {{ color: #a3acbb; border-color: #e3e7ee; }}
-QPushButton#grande {{ background: {AZUL}; color: white; border: 0; border-radius: 14px; padding: 16px 30px;
-                     font-size: 19px; font-weight: 700; }}
-QPushButton#grande:hover {{ background: {AZUL_OSC}; }}
-QPushButton#grande:disabled {{ background: #a9c1f5; }}
-QFrame#resumen {{ background: #ffffff; border: 1px solid #e3e7ee; border-radius: 14px; }}
-QLabel#resumen_txt {{ font-size: 15px; line-height: 150%; }}
-QPushButton#acceso {{ background: #ffffff; border: 1px solid #e3e7ee; border-radius: 14px; padding: 14px; text-align: left;
-                     font-size: 13px; color: #5b6578; }}
-QPushButton#acceso:hover {{ border: 2px solid {AZUL}; padding: 13px; }}
-QPushButton#acceso:disabled {{ color: #c0c6d0; }}
-QPushButton#enlace {{ background: transparent; border: 0; color: {AZUL}; font-size: 13px; text-decoration: underline; }}
-QLabel#estado_abajo {{ font-size: 13px; color: #1c2333; }}
+QPushButton#secundario {{ background: {C['tarjeta']}; color: {C['texto']}; border: 1px solid {C['borde2']};
+    border-radius: 9px; padding: 7px 14px; font-size: 13px; }}
+QPushButton#secundario:hover {{ border-color: {C['acento']}; color: {C['acento']}; }}
+QPushButton#secundario:disabled {{ color: {C['desactivado']}; border-color: {C['borde']}; }}
+QPushButton#grande {{ background: {C['acento']}; color: {C['sobre_acento']}; border: 0; border-radius: 14px;
+    padding: 16px 30px; font-size: 19px; font-weight: 700; }}
+QPushButton#grande:hover {{ background: {C['acento_osc']}; }}
+QPushButton#grande:disabled {{ background: {C['borde2']}; color: {C['texto3']}; }}
+QLabel#resumen_txt {{ font-size: 15px; }}
+QLabel#fuentes_txt {{ font-size: 13px; color: {C['texto2']}; }}
+QPushButton#acceso {{ background: {C['tarjeta']}; border: 1px solid {C['borde']}; border-radius: 14px;
+    padding: 14px; text-align: left; }}
+QPushButton#acceso:hover {{ border: 2px solid {C['acento']}; padding: 13px; }}
+QLabel#acc_i {{ font-size: 26px; color: {C['acento']}; background: transparent; }}
+QLabel#acc_t {{ font-size: 15px; font-weight: 700; color: {C['texto']}; background: transparent; }}
+QLabel#acc_d {{ font-size: 12.5px; background: transparent; }}
+QPushButton#enlace {{ background: transparent; border: 0; color: {C['acento']}; font-size: 13px;
+    text-decoration: underline; }}
+QPushButton#tema {{ background: {C['tarjeta']}; color: {C['texto']}; border: 1px solid {C['borde2']};
+    border-radius: 9px; padding: 6px 12px; font-size: 13px; }}
+QPushButton#tema:hover {{ border-color: {C['acento']}; }}
+QLabel#estado_abajo {{ font-size: 13px; }}
+QScrollArea {{ background: {C['fondo']}; border: 0; }}
 """
+
+
+def span(texto: str, clave: str) -> str:
+    """Texto de color (para etiquetas con formato) con un color del tema en uso."""
+    return f"<span style='color:{C[clave]}'>{texto}</span>"
 
 
 class TarjetaArchivo(QFrame):
@@ -64,17 +92,23 @@ class TarjetaArchivo(QFrame):
         lo.addWidget(self.numero, 0, Qt.AlignTop)
         texto = QVBoxLayout()
         texto.setSpacing(3)
-        t = QLabel(titulo + ("  <span style='color:#8a93a5;font-weight:400;font-size:12px'>(opcional)</span>"
-                             if opcional else ""))
+        t = QLabel(titulo)
         t.setObjectName("t_titulo")
-        t.setTextFormat(Qt.RichText)
+        fila_t = QHBoxLayout()
+        fila_t.setSpacing(6)
+        fila_t.addWidget(t)
+        if opcional:
+            op = QLabel("(opcional)")
+            op.setObjectName("t_opcional")
+            fila_t.addWidget(op)
+        fila_t.addStretch(1)
         q = QLabel(que_es)
         q.setObjectName("t_que")
         q.setWordWrap(True)
         self.estado = QLabel()
         self.estado.setObjectName("t_estado")
         self.estado.setWordWrap(True)
-        texto.addWidget(t)
+        texto.addLayout(fila_t)
         texto.addWidget(q)
         texto.addWidget(self.estado)
         lo.addLayout(texto, 1)
@@ -85,7 +119,12 @@ class TarjetaArchivo(QFrame):
         self.botones.addWidget(self.boton)
         self.botones.addStretch(1)
         lo.addLayout(self.botones)
+        self._ultimo = (False, "")
         self.poner(False, "")
+
+    def repintar(self) -> None:
+        """Vuelve a pintar el estado con los colores del tema nuevo."""
+        self.poner(*self._ultimo)
 
     def agregar_boton(self, texto: str) -> QPushButton:
         b = QPushButton(texto)
@@ -96,13 +135,13 @@ class TarjetaArchivo(QFrame):
 
     def poner(self, listo: bool, texto: str) -> None:
         """listo=True: borde verde y ✓; si no, «Falta elegir» u «Opcional»."""
+        self._ultimo = (listo, texto)
         if listo:
-            self.estado.setText(f"<span style='color:{VERDE}'>✓ {texto}</span>")
+            self.estado.setText(span(f"✓ {texto}", "ok"))
         elif texto:
-            self.estado.setText(f"<span style='color:{NARANJA}'>{texto}</span>")
+            self.estado.setText(span(texto, "aviso"))
         else:
-            self.estado.setText(f"<span style='color:{GRIS}'>"
-                                + ("No es obligatorio" if self.opcional else "Falta elegir este archivo") + "</span>")
+            self.estado.setText(span("No es obligatorio" if self.opcional else "Falta elegir este archivo", "texto3"))
         self.estado.setTextFormat(Qt.RichText)
         for w in (self, self.numero):
             w.setProperty("lista", "true" if listo else "false")
@@ -146,16 +185,20 @@ def acceso(icono: str, titulo: str, que_hace: str) -> QPushButton:
     lo = QHBoxLayout(b)
     lo.setContentsMargins(14, 10, 14, 10)
     ic = QLabel(icono)
-    ic.setStyleSheet(f"font-size: 26px; color: {AZUL}; background: transparent;")
-    txt = QLabel(f"<b style='font-size:15px;color:#1c2333'>{titulo}</b><br>"
-                 f"<span style='font-size:12.5px;color:#5b6578'>{que_hace}</span>")
-    txt.setTextFormat(Qt.RichText)
-    txt.setWordWrap(True)
-    txt.setStyleSheet("background: transparent;")
-    for w in (ic, txt):
+    ic.setObjectName("acc_i")
+    caja = QVBoxLayout()
+    caja.setSpacing(2)
+    t = QLabel(titulo)
+    t.setObjectName("acc_t")
+    d = QLabel(que_hace)
+    d.setObjectName("acc_d")
+    d.setWordWrap(True)
+    for w in (ic, t, d):
         w.setAttribute(Qt.WA_TransparentForMouseEvents)
+    caja.addWidget(t)
+    caja.addWidget(d)
     lo.addWidget(ic)
-    lo.addWidget(txt, 1)
+    lo.addLayout(caja, 1)
     return b
 
 

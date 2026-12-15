@@ -84,3 +84,23 @@ def todo(carpeta: Path) -> dict:
     return {"parroquias": libro_parroquias(carpeta / "PARROQUIAS_PRUEBA.xlsx"),
             "contratos": libro_contratos(carpeta / "CONTRATOS_PRUEBA.xlsx"),
             "sercop": csv_sercop(carpeta / "procesos_prueba.csv")}
+
+
+def agregar_hoja_pueblos(ruta: Path) -> Path:
+    """Agrega al final una hoja de todas las parroquias con otro formato (como la última pestaña real)."""
+    wb = openpyxl.load_workbook(ruta)
+    ws = wb.create_sheet("PUEBLOS Y NACIONALIDADES")
+    ws["A1"] = "PRESUPUESTO PARTICIPATIVO PUEBLOS Y NACIONALIDADES"
+    ws.merge_cells("A1:F1")
+    ws.append([])
+    ws.append(["PARROQUIA", "COMUNIDAD", "PROYECTO", "VALOR 2026", "% EJECUTADO", "OBSERVACIONES"])
+    ws.append(["ZONA FICTICIA"])
+    ws.append(["PRUEBA NORTE", "COMUNIDAD A", "Cancha de uso múltiple", 4000, 0.5, "COTO-GADM-IBARRA-2099-001 EN EJECUCIÓN AVANCE 50%"])
+    ws.append(["PRUEBA SUR", "COMUNIDAD B", "Sistema de riego", 2500, 0, "ENVIADO A PROYECTOS"])
+    ws.append(["TOTAL", None, None, "=SUM(D5:D6)", None, None])
+    ws["D7"].value = 6500                       # valor ya calculado, como lo deja Excel
+    for f in (5, 6, 7):
+        ws[f"D{f}"].number_format = '"$"#,##0.00'
+        ws[f"E{f}"].number_format = "0%"
+    wb.save(ruta)
+    return ruta

@@ -434,3 +434,19 @@ def test_recalcular_excel_con_libreoffice(tmp_path):
     wb.save(ruta)
     assert office.recalcular_excel(ruta) is True
     assert openpyxl.load_workbook(ruta, data_only=True).active["A2"].value == 6
+
+
+def test_tema_qt_claro_y_oscuro():
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from piezas import tema_qt
+    assert set(tema_qt.COLORES["claro"]) == set(tema_qt.COLORES["oscuro"])     # mismas claves en los dos
+    assert tema_qt.inicial("oscuro") == "oscuro" and tema_qt.inicial("Claro") == "claro"
+    assert tema_qt.inicial("raro") in tema_qt.TEMAS and tema_qt.inicial(None) in tema_qt.TEMAS
+    assert tema_qt.otro("claro") == "oscuro" and tema_qt.otro("oscuro") == "claro"
+    assert tema_qt.aplicar(app, "oscuro") == "oscuro"
+    assert app.palette().window().color().lightness() < 80
+    assert tema_qt.aplicar(app, "claro") == "claro"
+    assert app.palette().window().color().lightness() > 200

@@ -35,6 +35,25 @@ class Estado:
         self.hojas: dict[str, dict] = {}
         self.al_exportar = None          # función() que pone la ventana: exporta y devuelve las rutas
         self.al_reparar = None           # función(decisiones) que pone la ventana: repara, recarga y devuelve el resultado
+        # tema y ayudas cerradas: los guarda el PROGRAMA (el navegador abre cada vez en otra dirección y olvidaría)
+        self.preferencias = {"tema": "claro", "ayudas": []}
+        self.al_cambiar_preferencias = None   # función(prefs) que pone la ventana: guarda y sigue el tema
+
+    def cambiar_preferencias(self, cambios: dict, avisar: bool = True) -> dict:
+        with self.lock:
+            prefs = dict(self.preferencias)
+            if cambios.get("tema") in ("claro", "oscuro"):
+                prefs["tema"] = cambios["tema"]
+            ayudas = set(prefs.get("ayudas") or [])
+            if cambios.get("ayuda_cerrada"):
+                ayudas.add(str(cambios["ayuda_cerrada"])[:40])
+            if cambios.get("ayudas_otra_vez"):
+                ayudas.clear()
+            prefs["ayudas"] = sorted(ayudas)
+            self.preferencias = prefs
+        if avisar and self.al_cambiar_preferencias:
+            self.al_cambiar_preferencias(dict(prefs))
+        return prefs
 
     def poner(self, p: nucleo.Proyecto) -> None:
         d = nucleo.datos_web(p)
@@ -87,7 +106,8 @@ def _manejador(estado: Estado, clave: str):
                     return
                 try:
                     if u.path == "/api/estado":
-                        return self._json({"version": estado.version, "cargado": estado.datos is not None})
+                        return self._json({"version": estado.version, "cargado": estado.datos is not None,
+                                           "preferencias": estado.preferencias})
                     if u.path == "/api/datos":
                         return self._json(estado.datos or {"parroquias": [], "obras": []})
                     if u.path == "/api/reparaciones":
@@ -116,6 +136,13 @@ def _manejador(estado: Estado, clave: str):
             if not self._autorizado():
                 return
             ruta_api = urlparse(self.path).path
+            if ruta_api == "/api/preferencias":
+                try:
+                    largo = int(self.headers.get("Content-Length") or 0)
+                    cuerpo = json.loads(self.rfile.read(largo).decode("utf-8") or "{}") if largo else {}
+                    return self._json(estado.cambiar_preferencias(cuerpo if isinstance(cuerpo, dict) else {}))
+                except Exception as e:  # noqa: BLE001
+                    return self._json({"error": str(e)}, 500)
             if ruta_api in ("/api/exportar", "/api/reparar") and estado.proyecto is None:
                 return self._json({"error": "Todavía no se cargaron las matrices."}, 400)
             if ruta_api == "/api/exportar":

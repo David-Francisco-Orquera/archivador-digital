@@ -74,7 +74,7 @@ def leer_parroquias(ruta) -> tuple[list[Obra], list[str]]:
         if titulo.upper() in ("RESUMEN",):
             continue
         if titulo.upper().startswith("PUEBLOS"):
-            avisos.append(f"La hoja «{titulo}» (pueblos y nacionalidades) todavía no se muestra en el tablero.")
+            avisos.append(f"La hoja «{titulo}» (pueblos y nacionalidades) se muestra aparte en el tablero, con su mismo formato.")
             continue
         parroquia = "LA ESPERANZA" if norm(titulo) == "LA ESPERENZA" else titulo
         mapa, col_total, seccion = None, None, ""

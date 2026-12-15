@@ -12,11 +12,12 @@ from pathlib import Path
 
 import openpyxl
 from openpyxl.comments import Comment
-from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
-from openpyxl.utils import get_column_letter
 
 from . import cruce as C
+from . import formato_tablero as F
+from . import fuentes as FU
 from . import lectura as L
+from . import otras_hojas as OH
 from . import reparar as R
 
 VERDE, AMARILLO, NARANJA, AZUL = "E2EFDA", "FFF2CC", "FCE4D6", "1F4E78"
@@ -216,45 +217,6 @@ def comparar_fi(ruta_fi, obras) -> list[dict]:
 
 
 # ------------------------------------------------------------------ exportar
-COLS_CRUCE = [("Parroquia", "parroquia", 13), ("Fila", "fila", 6), ("Barrio/Comunidad", "barrio", 20),
-              ("Obra priorizada", "obra", 38), ("Año", "anio", 6), ("Valor", "valor", 12),
-              ("Observación (matriz)", "observacion", 40), ("Estado (deducido)", "estado", 18),
-              ("Contrato", "contrato", 16), ("Proceso SERCOP", "proceso", 26), ("Convenio", "convenio", 14),
-              ("Cómo se cruzó", "metodo", 22), ("Obra en la hoja del contrato", "detalle_obra", 32),
-              ("SERCOP: descripción", "sercop_desc", 40), ("SERCOP: monto", "sercop_monto", 13),
-              ("SERCOP: fecha", "sercop_fecha", 11), ("SERCOP: tipo", "sercop_tipo", 15), ("Revisar", "revisar", 40)]
-
-
-def _hoja_nueva(wb, nombre, columnas, filas, colores=None, nota=""):
-    if nombre in wb.sheetnames:
-        del wb[nombre]
-    ws = wb.create_sheet(nombre)
-    fino = Side(style="thin", color="BFBFBF")
-    borde = Border(left=fino, right=fino, top=fino, bottom=fino)
-    r0 = 1
-    if nota:
-        ws.cell(1, 1, nota).font = Font(italic=True, color="595959")
-        r0 = 3
-    for j, (titulo, _k, ancho) in enumerate(columnas, 1):
-        c = ws.cell(r0, j, titulo)
-        c.fill, c.font, c.border = PatternFill("solid", fgColor=AZUL), Font(color="FFFFFF", bold=True), borde
-        c.alignment = Alignment(wrap_text=True, vertical="center")
-        ws.column_dimensions[get_column_letter(j)].width = ancho
-    for i, f in enumerate(filas, r0 + 1):
-        relleno = colores(f) if colores else None
-        for j, (_t, k, _a) in enumerate(columnas, 1):
-            v = f.get(k)
-            c = ws.cell(i, j, v if v not in (None, "") else None)
-            c.border, c.alignment = borde, Alignment(wrap_text=True, vertical="top")
-            if isinstance(v, float):
-                c.number_format = "#,##0.00"
-            if relleno:
-                c.fill = PatternFill("solid", fgColor=relleno)
-    ws.freeze_panes = ws.cell(r0 + 1, 3)
-    ws.auto_filter.ref = f"A{r0}:{get_column_letter(len(columnas))}{r0 + max(1, len(filas))}"
-    return ws
-
-
 def recortar_filas_vacias(ws, margen: int = 10) -> int:
     """Quita las filas vacías con formato del final (algunas hojas llegan a la fila 3300 sin datos)."""
     ultima = 0
@@ -269,7 +231,9 @@ def recortar_filas_vacias(ws, margen: int = 10) -> int:
 
 
 def exportar(p: Proyecto, salida) -> Path:
-    """COPIA del Excel de parroquias con el mismo formato y fórmulas + notas del SERCOP + hojas nuevas al final."""
+    """COPIA del Excel de parroquias con el mismo formato y fórmulas + notas del SERCOP + hojas nuevas al final
+    (RESUMEN TABLERO, CRUCE SERCOP, SERCOP NO EN MATRIZ, POSIBLES ERRORES, FI VS MATRIZ y TABLERO <hoja> para las
+    hojas que no son de una parroquia, como PUEBLOS Y NACIONALIDADES) con el formato del tablero."""
     salida = Path(salida)
     salida.parent.mkdir(parents=True, exist_ok=True)
     tmp = salida.with_suffix(".tmp.xlsx")
@@ -289,19 +253,18 @@ def exportar(p: Proyecto, salida) -> Path:
             celda.comment = Comment(texto, "Matriz PP", width=320, height=130)
     for ws in wb.worksheets:
         recortar_filas_vacias(ws)
-    _hoja_nueva(wb, "CRUCE SERCOP", COLS_CRUCE, p.filas, color_fila,
-                nota=f"Generado por Matriz PP el {dt.datetime.now():%d/%m/%Y %H:%M}. Verde = código en la matriz y "
-                     "proceso en el SERCOP; amarillo = revisar; naranja = sugerido (no escrito en la matriz).")
+    # hojas nuevas al final, con el formato del tablero (mismos estados, colores y palabras)
+    d = datos_web(p)
+    F.hoja_resumen(wb, d, p.anios())
+    F.hoja_cruce(wb, p.filas, lambda r: etapa(r["estado"])[1])
     if p.no_en_matriz:
-        _hoja_nueva(wb, "SERCOP NO EN MATRIZ",
-                    [("Proceso", "proceso", 27), ("Fecha", "fecha", 11), ("Tipo", "tipo", 14),
-                     ("Descripción", "descripcion", 70), ("Monto", "monto", 14), ("Proveedor", "proveedor", 28),
-                     ("¿Posible PP?", "pista", 40)],
-                    p.no_en_matriz, lambda f: AMARILLO if f["pista"] else None,
-                    nota="Procesos de obra del Municipio en el SERCOP que no se nombran en ninguna matriz.")
+        F.hoja_no_en_matriz(wb, p.no_en_matriz)
     if p.hallazgos:
-        _hoja_nueva(wb, "POSIBLES ERRORES", [("Lo que encontró el programa (no se corrigió nada)", "t", 140)],
-                    [{"t": h} for h in p.hallazgos])
+        F.hoja_errores(wb, p.hallazgos)
+    if p.fi:
+        F.hoja_fi(wb, p.fi)
+    for t in d.get("otras_hojas", []):            # RESUMEN, PUEBLOS… con el formato del tablero
+        F.hoja_tabla(wb, t)
     wb.save(salida)
     tmp.unlink(missing_ok=True)
     return salida
@@ -451,6 +414,7 @@ def datos_web(p: Proyecto) -> dict:
         avance = L.leer_avance_anios(p.ruta_parroquias)
     except Exception:  # noqa: BLE001
         avance = {}
+    otras = OH.todas(p, lambda e: etapa(e)[1])
     parroquias = []
     for par in p.parroquias():
         mias = [o for o in obras if o["parroquia"] == par]
@@ -468,4 +432,4 @@ def datos_web(p: Proyecto) -> dict:
             "anios": p.anios(), "no_en_matriz": p.no_en_matriz, "hallazgos": p.hallazgos, "fi": p.fi,
             "avisos": p.avisos, "n_sercop": p.n_sercop, "n_municipio": p.n_municipio,
             "con_sercop": bool(p.ruta_sercop and p.ruta_sercop.exists()),
-            "con_contratos": bool(p.ruta_contratos)}
+            "con_contratos": bool(p.ruta_contratos), "fuentes": FU.lista(p), "otras_hojas": otras}

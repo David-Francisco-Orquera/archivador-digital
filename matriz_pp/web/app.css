@@ -8,7 +8,7 @@
   --convenio: #7c3aed; --convenio-suave: #f1ebfe; --convenio-texto: #5b21b6;
   --gasto: #0891b2; --gasto-suave: #e3f5f9; --gasto-texto: #155e75;
   --revisar: #f59e0b; --revisar-suave: #fff6e0; --revisar-texto: #92400e;
-  --radio: 14px; color-scheme: light;
+  --sobre: #ffffff; --radio: 14px; color-scheme: light;
 }
 :root[data-tema="oscuro"] {
   --fondo: #0f141c; --tarjeta: #171e29; --tarjeta-2: #1d2532; --texto: #e7ebf2; --texto-2: #a7b0c0; --texto-3: #7b8597;
@@ -20,7 +20,7 @@
   --convenio: #a37bff; --convenio-suave: #2a2142; --convenio-texto: #d3c0ff;
   --gasto: #2bb5d4; --gasto-suave: #14303a; --gasto-texto: #a3e6f5;
   --revisar: #f5b53f; --revisar-suave: #3a2e14; --revisar-texto: #ffd98a;
-  color-scheme: dark;
+  --sobre: #0b1220; color-scheme: dark;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
@@ -153,7 +153,7 @@ select { border: 1px solid var(--borde-2); background: var(--tarjeta); color: va
 .ruta-pasos .paso.si::before { background: var(--ejecutado); }
 .ruta-pasos .bola { width: 26px; height: 26px; border-radius: 50%; margin: 0 auto 6px; background: var(--tarjeta); border: 3px solid var(--borde);
   position: relative; z-index: 1; display: grid; place-items: center; font-size: 12px; font-weight: 700; }
-.ruta-pasos .paso.si .bola { background: var(--ejecutado); border-color: var(--ejecutado); color: #fff; }
+.ruta-pasos .paso.si .bola { background: var(--ejecutado); border-color: var(--ejecutado); color: var(--sobre); }
 .ruta-pasos .paso.actual .bola { box-shadow: 0 0 0 5px var(--ejecutado-suave); }
 .ruta-pasos .paso.actual { color: var(--texto); font-weight: 600; }
 .caja { border: 1px solid var(--borde); border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; background: var(--tarjeta-2); }
@@ -301,3 +301,35 @@ body, .barra, .tarjeta, .kpi, .parroquia, .obra, .panel { transition: background
 .volver-b { font-weight: 600; border-color: var(--acento); color: var(--acento); animation: aparecer .25s ease-out backwards; }
 .volver-b:hover { background: var(--acento-suave); }
 .volver-b[hidden] { display: none; }
+
+/* buscar en todas las parroquias */
+.buscar-todo .buscar { max-width: 560px; }
+#resultados-todo:empty { display: none; }
+#resultados-todo { margin-bottom: 18px; }
+
+/* de dónde salen los datos */
+.fuentes { margin-top: 20px; }
+.fuentes ul { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.fuentes li { display: flex; gap: 10px; align-items: flex-start; }
+.fuentes li.no { opacity: .7; }
+.fuentes .sub { margin: 2px 0 0; font-size: 12.5px; }
+.marca-f { flex: none; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-weight: 700;
+  font-size: 12px; background: var(--pendiente-suave); color: var(--pendiente-texto); }
+.fuentes li.si .marca-f { background: var(--ejecutado-suave); color: var(--ejecutado-texto); }
+
+/* tema oscuro: detalles que antes quedaban con letra blanca sobre colores claros */
+:root[data-tema="oscuro"] .contador { color: var(--sobre); }
+:root[data-tema="oscuro"] .ficha .ficha-fondo { background: rgba(0,0,0,.55); }
+:root[data-tema="oscuro"] .parroquia:hover { box-shadow: 0 8px 22px rgba(0,0,0,.45); }
+:root[data-tema="oscuro"] .barra-reparar { box-shadow: 0 -4px 14px rgba(0,0,0,.4); }
+:root[data-tema="oscuro"] .excel-caja { border-color: var(--borde-2); }
+
+/* otras hojas del Excel (RESUMEN, PUEBLOS…) con el formato del tablero */
+.titulo-seccion { font-size: 16px; margin: 26px 0 12px; }
+.tabla-hoja .num { text-align: right; white-space: nowrap; }
+.tabla-hoja th.franja-th, .tabla-hoja td.franja-td { width: 5px; padding: 0; }
+.tabla-hoja td.franja-td:not([class*="c-"]) { background: var(--borde); }
+.tabla-hoja .fila-seccion td { background: var(--acento-suave); color: var(--acento); font-weight: 700; padding: 7px 10px; }
+.tabla-hoja .fila-total td { font-weight: 700; background: var(--tarjeta-2, var(--fondo)); border-top: 2px solid var(--borde-2); }
+.barra-pct { display: inline-block; width: 46px; height: 7px; border-radius: 4px; background: var(--borde); vertical-align: middle; overflow: hidden; }
+.barra-pct i { display: block; height: 100%; background: var(--ejecutado); }
