@@ -785,21 +785,102 @@ def _noHallado(ent: EntradaIndice, convenio: str) -> str:
 
 
 def _citadoEn(ent: EntradaIndice, buscador: "Buscador", lector: "LectorGrandes", convenio: str,
-              resultados: list) -> tuple | None:
-    """¿Algún PDF de las carpetas CITA el número de este documento? (pdf, «hoja n», resultado
-    de la entrega que copió ese pdf o None). Solo con números fuertes (IMI-OP-2026-00086-O)."""
+              resultados: list, maximo: int = 3) -> list[tuple]:
+    """¿Qué PDF de las carpetas CITAN este documento? Lista de (pdf, «hoja n», resultado de la
+    entrega que copió ese pdf o None, frase donde lo cita), los entregados primero.
+    1) por su número fuerte (IMI-OP-2026-00086-O);
+    2) si no tiene número, por lo que dice y su fecha: «con fecha 14 de agosto de 2024 se
+       aprobaron los estudios definitivos» (caso David 2026-12-15). Una obligación («se
+       compromete a elaborar los estudios») no cuenta."""
     from salida import extraer_documento as ed
     b = ed.preparar(ent.documento, ent.fecha, excluir=[convenio])
     fuertes = [k for k in b.codigos if not ed.esDebil(k)]
-    if not fuertes:
-        return None
+    if not fuertes and b.numeros:
+        return []   # «Oficio Nro. 999»: lo que lo distingue es su número, no sus palabras
+    palabras = [] if fuertes else ed.palabrasCita(ent.documento, [convenio])
+    if not fuertes and not ed.necesarias(palabras)[0]:
+        return []
+    if fuertes:
+        def filtro(todo):
+            return any(k in todo for k in fuertes)
+    elif ent.fecha is not None:
+        fechas = [ed.claveCodigo(f) for f in ed._fechasCita(ent.fecha)]
+
+        def filtro(todo):
+            return any(f in todo for f in fechas)
+    else:
+        primera = ed.necesarias(palabras)[0][0]
+
+        def filtro(todo):
+            return any("_" + f.replace("o", "0") in todo for f in primera)
     entregados = {r.origen: r for r in resultados if r.destino is not None and r.origen is not None}
     pdfs = [p for _, p in buscador.por_ext.get("pdf", [])
             if p in buscador.manuales or not any(_CARPETAS_SALIDA.match(x) for x in p.parent.parts)]
     pdfs.sort(key=lambda p: (p not in entregados, buscador.orden[p]))
+    salida: list[tuple] = []
+    for p in pdfs:
+        if not filtro(lector.claveTodo(p)):
+            continue
+        leido = lector.documentos(p)
+        if isinstance(leido, Exception):
+            continue
+        textos = leido[0]
+        if ed.esTrabajoPropio(p.name, textos[0] if textos else ""):
+            continue        # el propio informe de cierre cita todo: no es respaldo
+        hojas, frase = [], ""
+        for n, t in enumerate(textos):
+            if fuertes:
+                k = ed.claveCodigo(t or "")
+                if any(c in k for c in fuertes):
+                    hojas.append(n)
+                    if not frase:
+                        frase = ed.fraseCodigo(t or "", [b.mostrar(c) for c in fuertes])
+            else:
+                f = ed.citaEnTexto(palabras, ent.fecha, t or "")
+                if f:
+                    hojas.append(n)
+                    frase = frase or f
+        if not hojas:
+            continue
+        r = entregados.get(p)
+        if r is not None and r.destino is not None and not r.destino.exists():
+            r = None
+        salida.append((p, "hoja " + ed.rangoTexto(hojas[:3]), r, frase))
+        if len(salida) >= maximo:
+            break
+    return salida
+
+
+def _textoCita(citas: list[tuple]) -> str:
+    """«lo cita «a.pdf» (hoja 3): «… frase …»; también «b.pdf» (hoja 2)»."""
+    p, hojas, r, frase = citas[0]
+    t = f"lo cita «{p.name}» ({hojas})"
+    if frase:
+        t += f": «…{frase[:220]}…»"
+    if r is not None and r.destino is not None:
+        t += f". Ese documento va en la entrega como «{r.destino.name}»"
+    if len(citas) > 1:
+        t += ". También lo citan " + "; ".join(f"«{c[0].name}» ({c[1]})" for c in citas[1:])
+    return t + "."
+
+
+def _porEncabezado(ent: EntradaIndice, buscador: "Buscador", lector: "LectorGrandes",
+                   convenio: str, excluir: Path | None = None):
+    """Documento sin número: la hoja cuyo encabezado lleva sus palabras («Banco Central»,
+    «reporte») y su fecha. Siempre «para revisar». (pdf, hojas|None, False, obs) o None."""
+    from salida import extraer_documento as ed
+    if ent.fecha is None:
+        return None
+    palabras = ed.palabrasCita(ent.documento, [convenio])
+    if not ed.necesarias(palabras)[0]:
+        return None
+    fechas = [ed.claveCodigo(f) for f in ed._fechasCita(ent.fecha)]
+    pdfs = [p for _, p in buscador.por_ext.get("pdf", []) if p not in buscador.vetados and p != excluir
+            and (p in buscador.manuales or not any(_CARPETAS_SALIDA.match(x) for x in p.parent.parts))]
+    pdfs.sort(key=lambda p: (p not in buscador.manuales, buscador.orden[p]))
     for p in pdfs:
         todo = lector.claveTodo(p)
-        if not any(k in todo for k in fuertes):
+        if not any(f in todo for f in fechas):
             continue
         leido = lector.documentos(p)
         if isinstance(leido, Exception):
@@ -807,13 +888,16 @@ def _citadoEn(ent: EntradaIndice, buscador: "Buscador", lector: "LectorGrandes",
         textos = leido[0]
         if ed.esTrabajoPropio(p.name, textos[0] if textos else ""):
             continue
-        hojas = [i for i, t in enumerate(textos) if any(k in ed.claveCodigo(t or "") for k in fuertes)]
+        hojas = [i for i, t in enumerate(textos) if ed.encabezadoDice(palabras, ent.fecha, t or "")]
         if not hojas:
             continue
-        r = entregados.get(p)
-        if r is not None and r.destino is not None and not r.destino.exists():
-            r = None
-        return p, ("hoja " + ed.rangoTexto(hojas[:3])), r
+        hojas = hojas[:3]
+        if len(hojas) >= len(textos):
+            return p, None, False, (f"Se halló por lo que dice su encabezado y su fecha en «{p.name}»: "
+                                    "revise que sea el documento.")
+        return p, hojas, False, (f"Se halló por lo que dice su encabezado y su fecha: hoja "
+                                 f"{ed.rangoTexto(hojas)} de {len(textos)} de «{p.name}». Revise "
+                                 "que sea el documento.")
     return None
 
 
@@ -825,7 +909,10 @@ def _porContenido(ent: EntradaIndice, buscador: "Buscador", lector: LectorGrande
     from salida import extraer_documento as ed
     b = ed.preparar(ent.documento, ent.fecha, excluir=[convenio])
     if not (b.codigos or b.numeros):
-        return None   # solo con tipo y fecha, en todas las carpetas, se confundiria
+        # solo con tipo y fecha, en todas las carpetas, se confundiría; sí vale una hoja cuyo
+        # ENCABEZADO dice lo que es y que trae su fecha (el reporte del BCE dentro del PDF de
+        # Financiero, caso David 2026-12-15)
+        return _porEncabezado(ent, buscador, lector, convenio, excluir)
     pdfs = [p for _, p in buscador.por_ext.get("pdf", []) if p not in buscador.vetados and (
             p in buscador.manuales or not any(_CARPETAS_SALIDA.match(x) for x in p.parent.parts))]
 
@@ -1732,17 +1819,29 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
     # lo que no está pero otro documento lo cita: cita indirecta (REGLA DE DAVID 2026-12-14:
     # «yo trabajo con lo que me dan»; el respaldo es el documento que lo cita)
     for i, r in enumerate(resultados):
+        if r.estado == CITA_INDIRECTA and r.origen is None:
+            # el índice dice «cita indirecta»: se busca QUIÉN lo cita y con qué frase, para que
+            # quede claro en el informe (David 2026-12-15)
+            avance(f"Buscando quién cita «{r.entrada.documento[:50]}»…")
+            c = _citadoEn(r.entrada, buscador, lector, convenio, resultados)
+            if c:
+                r_c = c[0][2]
+                r.origen = c[0][0]
+                r.destino = r_c.destino if r_c is not None else None
+                r.observacion = (f"{r.observacion} Comprobado: {_textoCita(c)}")
+            else:
+                r.observacion += (" Ojo: no se encontró en las carpetas qué documento lo cita; "
+                                  "revise que el índice diga cuál es.")
+            continue
         if r.estado != "No encontrado":
             continue
         avance(f"Buscando quién cita «{r.entrada.documento[:50]}»…")
         c = _citadoEn(r.entrada, buscador, lector, convenio, resultados)
         if c:
-            p_c, hojas_c, r_c = c
-            o = (f"No se tiene el documento: lo cita «{p_c.name}» ({hojas_c}). Cita indirecta: el "
-                 "respaldo es ese documento; no hace falta conseguirlo.")
-            if r_c is not None:
-                o += f" Ese documento va en la entrega como «{r_c.destino.name}»."
-            resultados[i] = Resultado(r.entrada, r.pedido, CITA_INDIRECTA, p_c,
+            r_c = c[0][2]
+            o = (f"No se tiene el documento como archivo propio: {_textoCita(c)} Cita indirecta: "
+                 "el respaldo es ese documento; no hace falta conseguirlo. Revise la frase.")
+            resultados[i] = Resultado(r.entrada, r.pedido, CITA_INDIRECTA, c[0][0],
                                       r_c.destino if r_c is not None else None, o)
 
     buscador.vetados = set()
