@@ -371,6 +371,9 @@ def _paginas(p: Path, cache: dict) -> int | None:
 
 _VACIAS = {"de", "del", "la", "las", "el", "los", "y", "e", "a", "al", "en", "por", "para", "con",
            "nro", "no", "n", "pdf"}
+# palabras de un NOMBRE de archivo que no dicen qué documento es («-signed-signed», «convenio»)
+_NEUTRAS_NOMBRE = {"signed", "firmado", "firmada", "firmas", "convenio", "copia", "escaneado"}
+_FIRMAS = {"signed", "firmado", "firmada"}
 
 
 class Buscador:
@@ -386,6 +389,7 @@ class Buscador:
         # archivos que David dijo que NO son el documento de la fila que se está buscando
         # (salida/memoria_entrega.py); se cambia en cada fila
         self.vetados: set[Path] = set()
+        self.convenio_pal: set[str] = set()   # palabras del código del convenio (029, gpi, ps…)
 
     def candidatos(self, pedido: Pedido) -> tuple[list[Path], str]:
         """(rutas distintas en contenido, tipo de coincidencia: exacta|tolerante|parecida|'')"""
@@ -435,18 +439,29 @@ class Buscador:
             return []
         # «Acta de fiel cumplimiento» también acepta «ACTA DE RECEPCION DEFINITIVA.pdf»
         propias = set(doc)
-        for _x, y in equivalentesDe(documento):
+        equivalentes = equivalentesDe(documento)
+        for _x, y in equivalentes:
             doc |= set(y.split("_"))
-        mejor, puntaje = [], (0, 0)
+        mejor, puntaje = [], (0, 0, 0)
         for ext, lista in self.por_ext.items():
             for stem, p in lista:
                 if p in self.vetados:
                     continue
-                pal = [w for w in stem.split("_") if w and w not in _VACIAS]
+                # el código del propio convenio en el nombre no estorba (acta_cierre_convenio_nro_
+                # 029-gpi-ps-2023…); el de OTRO convenio sí (sus números no están en el documento)
+                neutras = _NEUTRAS_NOMBRE | self.convenio_pal
+                pal = [w for w in stem.split("_") if w and w not in _VACIAS and w not in neutras]
                 if not pal or not any(len(w) >= 5 for w in pal) or any(w not in doc for w in pal):
                     continue
-                # el nombre propio gana al equivalente (si están las dos actas, va la pedida)
-                n = (int(all(w in propias for w in pal)), sum(len(w) for w in pal))
+                # el nombre propio gana al equivalente (si están las dos actas, va la pedida);
+                # entre copias iguales, la que tiene más firmas (…-signed-signed-signed)
+                if all(w in propias for w in pal):
+                    rango = 100
+                else:   # por equivalencia: la primera de EQUIVALENTES gana
+                    rango = next((50 - i for i, (_x, y) in enumerate(equivalentes)
+                                  if set(y.split("_")) <= set(pal)), 0)
+                n = (rango, sum(len(w) for w in pal),
+                     sum(w in _FIRMAS for w in stem.split("_")))
                 if n > puntaje:
                     mejor, puntaje = [p], n
                 elif n == puntaje:
@@ -1414,6 +1429,7 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                 if p_e not in archivos:
                     archivos.append(p_e)
     buscador = Buscador(archivos)
+    buscador.convenio_pal = {w for w in normalizar(convenio or "").split("_") if w}
     buscador.manuales = set(manuales)
     buscador.huellas = huellas
     lector = LectorGrandes(config, cache_ruta, avance)
@@ -1544,7 +1560,7 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                 otra = [x for x in buscador.porDocumento(ent.documento) if x not in usados_origen
                         and any(y in normalizar(x.stem) for _x, y in eq)] if eq else []
                 if otra:
-                    x, y = eq[0]
+                    x, y = next(((a, b) for a, b in eq if b in normalizar(otra[0].stem)), eq[0])
                     por_contenido.append((ped, otra[0], "Copiado - revisar",
                                           f"No hay ningún archivo con ese nombre; se usó "
                                           f"«{otra[0].name}»: el acta de {y.replace('_', ' ')} a "

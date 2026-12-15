@@ -182,7 +182,8 @@ def test_fiel_cumplimiento_equivale_a_recepcion_definitiva():
     """David 15/12: «el acta de fiel cumplimiento es a veces también el acta de recepción
     definitiva»."""
     from salida.extraer_documento import equivalentesDe
-    assert equivalentesDe("Acta de Fiel Cumplimiento") == [("fiel_cumplimiento", "recepcion_definitiva")]
+    assert ("fiel_cumplimiento", "recepcion_definitiva") in equivalentesDe("Acta de Fiel Cumplimiento")
+    assert ("fiel_cumplimiento", "cierre") in equivalentesDe("Acta de Fiel Cumplimiento")
     assert equivalentesDe("Acta de recepción definitiva") == [("recepcion_definitiva", "fiel_cumplimiento")]
     assert equivalentesDe("Oficio Nro. 130") == []
     b = preparar("Acta de Fiel Cumplimiento", None)
@@ -206,3 +207,28 @@ def test_entrega_usa_recepcion_definitiva_para_fiel_cumplimiento(tmp_path):
     (o / "ACTA FIEL CUMPLIMIENTO.pdf").write_bytes(b"%PDF-1.4 otra")
     x = crearEntrega(idx, [o], tmp_path / "E2")["resultados"][0]
     assert x.origen.name == "ACTA FIEL CUMPLIMIENTO.pdf", x.observacion
+
+
+def test_acta_de_cierre_del_029_es_el_acta_de_fiel_cumplimiento(tmp_path):
+    """El 029 tiene el «Acta de Cierre y Fiel Cumplimiento» con nombre de archivo
+    acta_cierre_convenio_nro_029-gpi-ps-2023-signed-signed-signed.pdf (y otra copia con una firma
+    menos). Va la que tiene más firmas; la de OTRO convenio nunca."""
+    from pruebas.test_entrega import _docx
+    from salida.entrega import crearEntrega
+    o = tmp_path / "o"
+    o.mkdir()
+    (o / "acta_cierre_convenio_nro_999-gpi-ps-2020-signed-signed.pdf").write_bytes(b"%PDF-1.4 dos")
+    (o / "acta_cierre_convenio_nro_999-gpi-ps-2020-signed-signed-signed.pdf").write_bytes(b"%PDF-1.4 tres")
+    (o / "acta_cierre_convenio_nro_179-gpi-ps-2021-signed-signed-signed-signed.pdf").write_bytes(b"%PDF-1.4 otro")
+    idx = tmp_path / "i.docx"
+    _docx(idx, [["47", "Acta de fiel cumplimiento", "", "Expediente", ""]])
+    x = crearEntrega(idx, [o], tmp_path / "E")["resultados"][0]
+    assert x.estado == "Copiado - revisar", (x.estado, x.observacion)
+    assert x.origen.name == "acta_cierre_convenio_nro_999-gpi-ps-2020-signed-signed-signed.pdf"
+    assert "acta de cierre a veces es también el acta de fiel cumplimiento" in x.observacion
+
+
+def test_candidato_acta_de_cierre():
+    b = preparar("Acta de fiel cumplimiento", None)
+    p, mot = puntuar(b, "acta_cierre_convenio_nro_029-gpi-ps-2023-signed.pdf", "", {})
+    assert p >= 30 and any(m.startswith("acta de cierre") for m in mot), (p, mot)
