@@ -29,6 +29,8 @@ def test_video_completo_sin_audio_pedido(tmp_path, monkeypatch):
     texto = (r["carpeta"] / "PARA_CLAUDE.txt").read_text(encoding="utf-8")
     assert "00:00 a 00:24" in texto and "No se pidió transcribir" in texto
     assert nucleo.sacar_audio(v, tmp_path / "a.wav") == ""
+    audio = nucleo.leer_wav(tmp_path / "a.wav")
+    assert audio.dtype.name == "float32" and 24 * 16000 < len(audio) < 26 * 16000
 
 
 def test_modelo_que_no_baja_avisa(tmp_path, monkeypatch):

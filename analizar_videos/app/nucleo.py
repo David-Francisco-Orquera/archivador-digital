@@ -127,7 +127,7 @@ def mosaicos(fotos: list[tuple[float, Path]], carpeta: Path) -> list[tuple[float
 def sacar_audio(video, destino: Path) -> str:
     """'' si salió bien; si no, el motivo."""
     _, err = _correr([ffmpeg(), "-hide_banner", "-loglevel", "error", "-y", "-i", video,
-                      "-vn", "-ac", "1", "-ar", "16000", destino])
+                      "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", destino])
     if destino.exists() and destino.stat().st_size > 1000:
         return ""
     return err.strip()[:300] or "no se pudo sacar el audio"
@@ -212,13 +212,27 @@ def cargar_modelo(carpeta: Path):
     return _modelos[clave]
 
 
+def leer_wav(wav: Path):
+    """El audio (16 kHz, mono, 16 bits, como lo deja sacar_audio) como números para el modelo.
+    Se lee aquí y no con la librería av, que cambia de una versión a otra."""
+    import wave
+
+    import numpy as np
+    with wave.open(str(wav), "rb") as w:
+        if w.getframerate() != 16000 or w.getnchannels() != 1 or w.getsampwidth() != 2:
+            raise ValueError("el audio no quedó en 16 kHz mono")
+        datos = w.readframes(w.getnframes())
+    return np.frombuffer(datos, dtype=np.int16).astype(np.float32) / 32768.0
+
+
 def transcribir(wav: Path, carpeta_mod: Path, idioma: str | None, avisar=None, parar=lambda: False):
     """Lista de (inicio, fin, texto) e idioma detectado."""
     m = cargar_modelo(carpeta_mod)
+    audio = leer_wav(wav)
     try:
-        segs, info = m.transcribe(str(wav), language=idioma, vad_filter=True, beam_size=5)
+        segs, info = m.transcribe(audio, language=idioma, vad_filter=True, beam_size=5)
     except Exception:  # noqa: BLE001 - sin filtro de silencios si ese paso falla
-        segs, info = m.transcribe(str(wav), language=idioma, beam_size=5)
+        segs, info = m.transcribe(audio, language=idioma, beam_size=5)
     total = max(1, int(info.duration or 1))
     salida = []
     for s in segs:
