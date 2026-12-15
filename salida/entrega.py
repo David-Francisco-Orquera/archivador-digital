@@ -429,10 +429,15 @@ class Buscador:
         """Archivos cuyo NOMBRE son palabras del documento del indice, p. ej.
         'ACTA DE RECEPCION DEFINITIVA.pdf' para 'Acta de recepción definitiva del contrato
         041-GPI-PS-2021'. Gana el nombre mas completo; sin copias repetidas."""
+        from salida.extraer_documento import equivalentesDe
         doc = set(normalizar(documento).split("_")) - _VACIAS
         if not doc:
             return []
-        mejor, puntaje = [], 0
+        # «Acta de fiel cumplimiento» también acepta «ACTA DE RECEPCION DEFINITIVA.pdf»
+        propias = set(doc)
+        for _x, y in equivalentesDe(documento):
+            doc |= set(y.split("_"))
+        mejor, puntaje = [], (0, 0)
         for ext, lista in self.por_ext.items():
             for stem, p in lista:
                 if p in self.vetados:
@@ -440,7 +445,8 @@ class Buscador:
                 pal = [w for w in stem.split("_") if w and w not in _VACIAS]
                 if not pal or not any(len(w) >= 5 for w in pal) or any(w not in doc for w in pal):
                     continue
-                n = sum(len(w) for w in pal)
+                # el nombre propio gana al equivalente (si están las dos actas, va la pedida)
+                n = (int(all(w in propias for w in pal)), sum(len(w) for w in pal))
                 if n > puntaje:
                     mejor, puntaje = [p], n
                 elif n == puntaje:
@@ -1490,6 +1496,14 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                 if por_doc:
                     o = (f"El índice no nombra un archivo; se usó «{por_doc[0].name}» porque su "
                          "nombre coincide con el documento. Revise que sea el correcto.")
+                    from salida.extraer_documento import equivalentesDe
+                    eq = [(x, y) for x, y in equivalentesDe(ent.documento)
+                          if y in normalizar(por_doc[0].stem)]
+                    if eq:
+                        x, y = eq[0]
+                        o = (f"El índice no nombra un archivo; se usó «{por_doc[0].name}»: el acta "
+                             f"de {y.replace('_', ' ')} a veces es también el acta de "
+                             f"{x.replace('_', ' ')}. Revise que sea el correcto.")
                     if len(por_doc) > 1:
                         o += " Otros con nombre parecido: " + ", ".join(x.name for x in por_doc[1:4]) + "."
                     copias.append((ped, por_doc[0], "Copiado - revisar", o))
@@ -1523,6 +1537,19 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                                           f"Puesto a mano en la carpeta de entrega como "
                                           f"«{a_mano[0].name}»; su nombre coincide con el documento.",
                                           None))
+                    continue
+                # «Acta de fiel cumplimiento» que no está: la de recepción definitiva suele ser ella
+                from salida.extraer_documento import equivalentesDe
+                eq = equivalentesDe(ent.documento)
+                otra = [x for x in buscador.porDocumento(ent.documento) if x not in usados_origen
+                        and any(y in normalizar(x.stem) for _x, y in eq)] if eq else []
+                if otra:
+                    x, y = eq[0]
+                    por_contenido.append((ped, otra[0], "Copiado - revisar",
+                                          f"No hay ningún archivo con ese nombre; se usó "
+                                          f"«{otra[0].name}»: el acta de {y.replace('_', ' ')} a "
+                                          f"veces es también el acta de {x.replace('_', ' ')}. "
+                                          "Revise que sea el correcto.", None))
                     continue
                 faltan.append(Resultado(ent, ped, "No encontrado",
                                         observacion="No hay ningún archivo con ese nombre "

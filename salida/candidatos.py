@@ -118,7 +118,16 @@ def puntuar(b, nombre: str, texto_clave: str = "", alias: dict | None = None
             total += 15
             motivos.append("la fecha aparece dentro")
 
-    # 4) palabras del documento en el nombre (ACTA DE RECEPCION DEFINITIVA.pdf)
+    # 4) el mismo papel con otro nombre (acta de fiel cumplimiento = de recepción definitiva)
+    nom_t = ed.textoNorm(stem)
+    for x, y in ed.equivalentesDe(b.documento):
+        if f"_{y}_" in nom_t or _comoClave(f"_{y}_") in texto_clave[:600]:
+            total += 35
+            motivos.append(f"acta de {y.replace('_', ' ')} (a veces es la de "
+                           f"{x.replace('_', ' ')})")
+            break
+
+    # 5) palabras del documento en el nombre (ACTA DE RECEPCION DEFINITIVA.pdf)
     comunes = sorted(_palabras(b.documento) & _palabras(stem))
     if comunes:
         total += min(12, 4 * len(comunes))
