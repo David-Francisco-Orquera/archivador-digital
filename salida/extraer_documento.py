@@ -537,7 +537,10 @@ _SINONIMOS = {
 }
 # documentos que a veces son el mismo papel con otro nombre (David 2026-12-15: «el acta de fiel
 # cumplimiento es a veces también el acta de recepción definitiva»). Se entregan PARA REVISAR.
-EQUIVALENTES = (("fiel_cumplimiento", "recepcion_definitiva"),)
+# El orden cuenta: si hay archivos de los dos, gana el primero.
+EQUIVALENTES = (# el del 029 es el «Acta de Cierre y Fiel Cumplimiento» (acta_cierre_convenio_…pdf)
+                ("fiel_cumplimiento", "cierre"),
+                ("fiel_cumplimiento", "recepcion_definitiva"))
 
 
 def equivalentesDe(documento: str) -> list[tuple[str, str]]:
