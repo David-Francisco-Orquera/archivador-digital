@@ -693,6 +693,7 @@ class VentanaPrincipal(QMainWindow):
                                     "Espere a que termine (o pulse Detener en la pantalla 9).")
             e.ignore()
             return
+        self.entrega.detenerFondo()   # la lectura de fondo se para sola (lo leído queda)
         if self.entrega.ocupado():
             QMessageBox.information(self, "Copiando archivos",
                                     "Espere a que termine de crearse la carpeta de entrega.")

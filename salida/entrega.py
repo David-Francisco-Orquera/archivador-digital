@@ -558,10 +558,14 @@ def quitarInformes(archivos: list[Path], informe: Path | None = None,
 class LectorGrandes:
     """Lee (una sola vez y con cache de OCR) los PDF grandes y los separa en documentos."""
 
-    def __init__(self, config: dict | None, cache_ruta, avance):
+    def __init__(self, config: dict | None, cache_ruta, avance, esperar_ocr: bool = True):
         self.config = config
         self.cache_ruta = cache_ruta
         self.avance = avance
+        # esperar_ocr=False: lo escaneado que aún no tiene texto NO se lee ahora (queda en
+        # self.sin_leer: pdf -> hojas sin leer) y la entrega sigue con lo que ya está leído
+        self.esperar_ocr = esperar_ocr
+        self.sin_leer: dict[Path, int] = {}
         self.cache = None
         self.leidos: dict[Path, tuple[list[str], list] | Exception] = {}
         self.leidas: dict[Path, list[tuple[str, float]]] = {}
@@ -575,8 +579,12 @@ class LectorGrandes:
                 self.config = cargarConfig()
             if self.cache is None:
                 self.cache = CacheOcr(Path(self.cache_ruta) if self.cache_ruta else None)
+            faltan: list[int] = []
             self.leidas[pdf] = textoPaginas(pdf, self.config, self.cache, avance=self.avance,
-                                            etiqueta=f"Leyendo {pdf.name} para buscar el documento: ")
+                                            etiqueta=f"Leyendo {pdf.name} para buscar el documento: ",
+                                            sin_ocr=not self.esperar_ocr, faltan=faltan)
+            if faltan:
+                self.sin_leer[pdf] = max(self.sin_leer.get(pdf, 0), len(faltan))
         return self.leidas[pdf]
 
     def claveTodo(self, pdf: Path) -> str:
@@ -614,8 +622,12 @@ class LectorGrandes:
                 self.config = cargarConfig()
             if self.cache is None:
                 self.cache = CacheOcr(Path(self.cache_ruta) if self.cache_ruta else None)
+            faltan: list[int] = []
             leidas = textoPaginas(pdf, self.config, self.cache, avance=self.avance, solo=list(paginas),
-                                  etiqueta=f"Leyendo {pdf.name} para separar sus documentos: ")
+                                  etiqueta=f"Leyendo {pdf.name} para separar sus documentos: ",
+                                  sin_ocr=not self.esperar_ocr, faltan=faltan)
+            if faltan:
+                self.sin_leer[pdf] = max(self.sin_leer.get(pdf, 0), len(faltan))
             return [leidas[p][0] for p in paginas], [float(leidas[p][1]) for p in paginas]
         except Exception:
             return None
@@ -1381,7 +1393,7 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                  incluir_escaneos_fisicos: bool = False, config: dict | None = None,
                  cache_ruta: str | Path | None = None,
                  informe_final: str | Path | None = None, actualizar: bool = True,
-                 memoria=None) -> dict:
+                 memoria=None, esperar_ocr: bool = True) -> dict:
     """Crea la carpeta de entrega y el informe. `destino` es la carpeta nueva
     (si ya existe se usa otro nombre con _2, _3...). `avance(texto)` opcional.
     Los documentos marcados FISICO en el indice no se copian, salvo que
@@ -1432,8 +1444,10 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
     buscador.convenio_pal = {w for w in normalizar(convenio or "").split("_") if w}
     buscador.manuales = set(manuales)
     buscador.huellas = huellas
-    lector = LectorGrandes(config, cache_ruta, avance)
+    lector = LectorGrandes(config, cache_ruta, avance, esperar_ocr=esperar_ocr)
     marcador = _Marcador(informe_final, convenio, config, avance) if informe_final else None
+    if marcador is not None and not esperar_ocr:
+        marcador.sin_ocr = True   # sin esperar OCR: solo se marcan hojas que ya tienen texto
     # cuantas filas del indice citan cada archivo (si varias citan el mismo, es un expediente)
     citas: dict[str, int] = {}
     for e in entradas:
@@ -1734,6 +1748,13 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
     buscador.vetados = set()
     if memoria is not None:
         _aplicarMemoria(resultados, convenio, memoria, elegidos, buscador, lector, archivos, avance)
+    if lector.sin_leer:   # lo que falta puede estar en un escaneado que aún no se leyó
+        n = len(lector.sin_leer)
+        for r in resultados:
+            if r.estado in FALTANTES:
+                r.observacion = " ".join(x for x in (
+                    r.observacion, f"Ojo: {n} PDF escaneado(s) aún no se leyeron (OCR pendiente); "
+                    "puede estar en uno de ellos.") if x)
 
     avance("Armando el índice en PDF con enlaces…")
     indice_pdf = escribirIndicePdf(destino, resultados, convenio, indice)
@@ -1792,6 +1813,9 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
         "No hallados dentro del PDF": sum(r.estado == NO_ADENTRO for r in resultados),
         "No eran el documento (no se entregaron)": sum(r.estado == NO_COINCIDE for r in resultados),
         "Físicos (falta escanear)": sum(r.estado == FISICO for r in resultados),
+        **({"PDF escaneados sin leer todavía (OCR pendiente)":
+            "; ".join(f"{p.name} ({n} hojas)" for p, n in lector.sin_leer.items())}
+           if lector.sin_leer else {}),
         **({"Informe final": str(informe_final),
             "Citados en el informe (marcados en el PDF)": sum(bool(r.citado) for r in resultados)}
            if informe_final else {}),
@@ -1818,7 +1842,7 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
         informe = informe.with_name(f"{informe.stem} (nuevo){informe.suffix}")
         escribirInforme(informe, resultados, resumen, progreso["firmas"])
     return {"carpeta": destino, "informe": informe, "resultados": resultados, "indice_pdf": indice_pdf, "progreso": progreso,
-            "resumen": resumen, "convenio": convenio}
+            "resumen": resumen, "convenio": convenio, "sin_leer": dict(lector.sin_leer)}
 
 
 class _Marcador:

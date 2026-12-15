@@ -233,8 +233,11 @@ class CacheOcr:
 
 def textoPaginas(ruta: Path, config: dict, cache: CacheOcr, avance=None, cancelado=None,
                  solo: list[int] | None = None, etiqueta: str = "",
-                 progreso=None, escribir_original: bool = True) -> list[tuple[str, float]]:
+                 progreso=None, escribir_original: bool = True, sin_ocr: bool = False,
+                 faltan: list | None = None) -> list[tuple[str, float]]:
     """Texto de cada pagina de un PDF: el texto digital si lo tiene, si no OCR (con cache).
+    `sin_ocr`: no se pasa OCR ahora; las hojas que lo necesitan quedan vacías y sus índices se
+    anotan en `faltan` (para leerlas después, de fondo).
     El OCR corre en varios hilos a la vez (Tesseract es un programa aparte).
     `solo`: indices de pagina a leer con OCR si no tienen texto (las demas quedan vacias).
     `progreso(hechas, total)`: paginas del archivo ya listas (para la barra de cada archivo)."""
@@ -273,6 +276,12 @@ def textoPaginas(ruta: Path, config: dict, cache: CacheOcr, avance=None, cancela
                     nuevas[i] = salida[i]
                 else:
                     pendientes.append((i, clave))
+        if sin_ocr and pendientes:
+            for i, _ in pendientes:
+                salida[i] = ("", 0.0)
+            if faltan is not None:
+                faltan.extend(i for i, _ in pendientes)
+            pendientes = []
         listas = total - len(pendientes)
         progreso(listas, total)
         if pendientes:
