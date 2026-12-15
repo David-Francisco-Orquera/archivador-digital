@@ -151,3 +151,35 @@ def test_ventana_muestra_y_termina(tmp_path, monkeypatch):
     assert v.estado.text() == "Listo."
     assert v.tabla.rowCount() == 1
     v.close()
+
+
+def test_busqueda_completa_en_segundo_plano(tmp_path, monkeypatch):
+    """Recorre el camino real del botón (progreso + fin), sin internet, como en la PC de David."""
+    monkeypatch.setenv("BUSCADOR_DE_ARBITRAJE_DATOS", str(tmp_path / "trabajo"))
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QCoreApplication, QElapsedTimer
+    from PySide6.QtWidgets import QApplication
+    from app import ventana
+    _app = QApplication.instance() or QApplication([])  # noqa: F841
+    errores = []
+    monkeypatch.setattr(ventana.Ventana, "aviso", lambda self, *a, **k: None)
+    monkeypatch.setattr(ventana.Ventana, "error", lambda self, texto, *a, **k: errores.append(texto))
+    a = ev("A", "Uno", "Dos", {"1X2": {"1": 2.6, "X": 3.1, "2": 2.7}})
+    b = ev("B", "Uno", "Dos", {"1X2": {"1": 2.2, "X": 3.8, "2": 3.3}})
+
+    def leer(t, casas):
+        t.avisar(1, 2, "Casa A")      # lo que hacía caer la 1.0 en _progreso
+        t.avisar(2, 2, "Casa B")
+        return [a, b], [{"casa": "A", "estado": "Leída", "eventos": 1}, {"casa": "B", "estado": "Leída", "eventos": 1}]
+    monkeypatch.setattr(ventana.lectores, "leer_todas", leer)
+    v = ventana.Ventana()
+    v.buscar()
+    reloj = QElapsedTimer()
+    reloj.start()
+    while (v.ocupado() or v.trabajadores) and reloj.elapsed() < 5000:
+        QCoreApplication.processEvents()
+    QCoreApplication.processEvents()
+    assert errores == []
+    assert v.estado.text() == "Listo."
+    assert v.tabla.rowCount() == 1
+    v.close()
