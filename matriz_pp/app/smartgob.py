@@ -4,8 +4,9 @@ POR COMPROMISOS» en Excel, un archivo por año (período), con las partidas de 
 Cómo trabaja (todo a la vista de David, en Brave/Chrome/Edge con un perfil propio de MatrizPP):
   1. Abre SmartGob. Si pide usuario y clave, pone los que David guardó en el programa (cifrados con Windows,
      solo en su PC). Si no hay guardados o no puede, David entra a mano en esa ventana y el programa sigue solo.
-  2. Va a Reportes (por el menú; la dirección que encuentra la recuerda para la próxima vez). Si no la encuentra,
-     le pide a David que la abra a mano y sigue.
+  2. Va a Reportes financieros (por el menú; la dirección que encuentra la recuerda para la próxima vez). Solo la
+     da por buena si su lista «Tipo de Reporte» trae el reporte de auxiliares de egresos (la página de solo
+     «Reportes» no sirve). Si no la encuentra, le pide a David que la abra a mano y sigue.
   3. Llena: tipo de reporte, período, Egresos, función, programa y TODAS las partidas cuyo nombre dice
      «PRESUPUESTO PARTICIPATIVO». Pulsa «Generar Informe» y luego «Generar Reporte(EXCEL)».
   4. Guarda el Excel en Documentos\\MatrizPP\\SmartGob como «Auxiliares egresos PP <año>.xlsx».
@@ -31,6 +32,10 @@ AJUSTES = {"funcion": "F211", "programa": "312", "partidas": "PRESUPUESTO PARTIC
 ESPERA_ENTRADA = 600          # segundos que se espera a que David entre a mano
 ESPERA_DESCARGA = 240
 POR_VEZ = 5                    # SmartGob deja elegir hasta 5 partidas por reporte
+# Opciones del menú que se prueban, en este orden («FINANCIER» = cualquier opción que diga financiero/a).
+# David (16/12): la buena es la de Reportes financieros, no la de solo «Reportes».
+DESTINOS = ["FINANCIER", "REPORTES PRESUPUESTO", "REPORTES"]
+URL_GUARDADA = "url_reportes_financieros"   # la «url_reportes» de antes apuntaba a la página equivocada
 
 # Ayudas en la página: buscar campos por su título, elegir opciones de listas (PrimeNG, select, ng-select).
 JS = r"""
@@ -99,6 +104,14 @@ JS = r"""
    var f = pw.closest('form'), b = [].slice.call((f || document).querySelectorAll('button,input[type=submit],.p-button')).filter(function(e){
      return M.vis(e) && /INGRES|INICIAR|ENTRAR|ACCEDER|LOGIN/.test(M.texto(e)); })[0];
    if (b) M.clic(b); else if (f) f.requestSubmit ? f.requestSubmit() : f.submit(); return true; };
+ M.menu = function(destinos, probados){
+   var c = [].slice.call(document.querySelectorAll('a,li,span,div')).filter(function(x){
+     return M.vis(x) && !x.querySelector('a,li') && x.getBoundingClientRect().left > 60 && M.texto(x).length < 40; });
+   for (var k = 0; k < destinos.length; k++) { var d = destinos[k];
+     var e = c.filter(function(x){ var t = M.texto(x);
+       return probados.indexOf(t) < 0 && (d === 'FINANCIER' ? t.indexOf('FINANCIER') >= 0 : t === d); });
+     if (e.length) { var el = e[e.length-1]; M.clic(el); return M.texto(el); } }
+   return ''; };
  M.cartel = function(texto){ var d = document.getElementById('__mpp_cartel');
    if (!texto) { if (d) d.remove(); return; }
    if (!d) { d = document.createElement('div'); d.id = '__mpp_cartel';
@@ -216,8 +229,9 @@ class Recorrido:
 
     def entrar(self) -> None:
         """Deja la sesión abierta: con la clave guardada o esperando a que David entre a mano."""
-        self.ir(self.aj.get("url_reportes") or INICIO)
+        self.ir(self.aj.get(URL_GUARDADA) or INICIO)
         if self.en_reportes():
+            self.ya_entre = True
             return
         fin = time.monotonic() + ESPERA_ENTRADA
         intento = False
@@ -251,48 +265,87 @@ class Recorrido:
         if not self.ya_entre:
             raise RuntimeError("No se pudo entrar a SmartGob (se esperó 10 minutos).")
 
+    def es_la_pantalla(self) -> bool:
+        """True si es la pantalla de Reportes financieros: su «Tipo de Reporte» trae el de auxiliares de egresos."""
+        if not self.en_reportes():
+            return False
+        t = _n(REPORTE)
+        if t in (self.js("window.__mpp.valor('Tipo de Reporte:')") or ""):
+            return True
+        ops = self.js("(function(){var c=window.__mpp.campo('Tipo de Reporte:'); if(!c||c.tagName!=='SELECT') return null;"
+                      "return [].slice.call(c.options).map(function(o){return window.__mpp.n(o.text);});})()")
+        if ops is None:
+            if self.js("window.__mpp.abrir('Tipo de Reporte:')") != "ok":
+                return False
+            self.dormir(1.2)
+            self.js("window.__mpp.filtrar('AUXILIARES DE EGRESOS')")
+            self.dormir(1.2)
+            ops = [o["texto"] for o in (self.js("window.__mpp.opciones()") or [])]
+            self.js("window.__mpp.filtrar('')")
+            self._cerrar_lista()
+        return any(t in o for o in ops)
+
     def abrir_reportes(self) -> None:
-        if self.en_reportes():
+        if self.es_la_pantalla():
             return
-        guardada = self.aj.get("url_reportes")
+        guardada = self.aj.get(URL_GUARDADA)
         if guardada:
             self.ir(guardada)
-            if self.esperar("window.__mpp.campo('Tipo de Reporte:') !== null", 15):
+            if self.esperar("window.__mpp.campo('Tipo de Reporte:') !== null", 15) and self.es_la_pantalla():
                 return
-        self.decir("Buscando la pantalla de Reportes en el menú...")
-        # El menú está detrás de los íconos de la izquierda: se prueban uno por uno (solo abren menús).
-        iconos = self.js("""(function(){var r=[];[].slice.call(document.querySelectorAll('a,button,li,div,span,i'))
-          .filter(function(e){var b=e.getBoundingClientRect(); return window.__mpp.vis(e) && b.left<80 && b.top>60
-          && b.width<70 && b.height<70 && b.width>10;}).forEach(function(e,i){e.setAttribute('data-mppi',i); r.push(i);});
-          return r;})()""") or []
-        for i in [None] + list(iconos)[:12]:
-            if i is not None:
-                self.js(f"(function(){{var e=document.querySelector('[data-mppi=\"{i}\"]'); "
-                        "return e ? window.__mpp.clic(e) : false;})()")
-                self.dormir(1.2)
-            # «Reportes» (grupo) y luego su «Reportes» de adentro
-            for _ in range(3):
-                n = self.js("""(function(){var e=[].slice.call(document.querySelectorAll('a,li,span,div'))
-                  .filter(function(x){return window.__mpp.vis(x) && window.__mpp.texto(x)==='REPORTES'
-                  && !x.querySelector('a,li') && x.getBoundingClientRect().left>60;});
-                  if(!e.length) return 0; window.__mpp.clic(e[e.length-1]); return e.length;})()""")
-                if not n:
-                    break
-                self.dormir(2)
-                if self.en_reportes():
-                    self._recordar_reportes()
-                    return
-        self.nav.al_frente()
-        self.decir("No encontré Reportes en el menú. Ábralo usted: menú ⋮ > Reportes > Reportes. "
-                   "El programa sigue solo cuando aparezca la pantalla.")
-        if not self.esperar("window.__mpp.campo('Tipo de Reporte:') !== null", ESPERA_ENTRADA, 2):
-            raise RuntimeError("No apareció la pantalla de Reportes de SmartGob.")
+        self.decir("Buscando Reportes financieros en el menú...")
+        probados: list[str] = []
+        for _ronda in range(3):
+            # El menú está detrás de los íconos de la izquierda: se prueban uno por uno (solo abren menús).
+            iconos = self.js("""(function(){var r=[];[].slice.call(document.querySelectorAll('a,button,li,div,span,i'))
+              .filter(function(e){var b=e.getBoundingClientRect(); return window.__mpp.vis(e) && b.left<80 && b.top>60
+              && b.width<70 && b.height<70 && b.width>10;}).forEach(function(e,i){e.setAttribute('data-mppi',i); r.push(i);});
+              return r;})()""") or []
+            for i in [None] + list(iconos)[:12]:
+                if i is not None:
+                    self.js(f"(function(){{var e=document.querySelector('[data-mppi=\"{i}\"]'); "
+                            "return e ? window.__mpp.clic(e) : false;})()")
+                    self.dormir(1.2)
+                for _ in range(4):
+                    antes = self.js("location.href") or ""
+                    txt = self.js(f"window.__mpp.menu({json.dumps(DESTINOS)}, {json.dumps(probados)})")
+                    if not txt:
+                        break
+                    self.dormir(2.5)
+                    if self.esperar("window.__mpp.campo('Tipo de Reporte:') !== null", 4) and self.es_la_pantalla():
+                        self._recordar_reportes()
+                        return
+                    if (self.js("location.href") or "") != antes or self.en_reportes():
+                        probados.append(txt)          # abrió una página que no es la buena: no se vuelve a probar
+                        break                         # el menú se cerró; se vuelve a abrir con el ícono
+        self.esperar_a_mano()
         self._recordar_reportes()
+
+    def esperar_a_mano(self) -> None:
+        """David abre Reportes financieros en la ventana; el programa sigue solo cuando aparece."""
+        self.nav.al_frente()
+        self.decir("No encontré Reportes financieros en el menú. Ábrala usted en esta ventana "
+                   "(no la de solo «Reportes»). El programa sigue solo cuando aparezca la pantalla.")
+        fin = time.monotonic() + ESPERA_ENTRADA
+        mala = ""
+        while time.monotonic() < fin and not self.parado():
+            url = self.js("location.href") or ""
+            if url != mala and self.en_reportes():
+                self.dormir(1.5)
+                if self.es_la_pantalla():
+                    return
+                mala = url
+                self.nav.al_frente()
+                self.decir("Esta pantalla no tiene el reporte de auxiliares de egresos. "
+                           "Abra Reportes financieros, por favor; el programa sigue solo.")
+            self.dormir(2)
+        raise RuntimeError("No apareció la pantalla de Reportes financieros de SmartGob.")
 
     def _recordar_reportes(self) -> None:
         url = self.js("location.href") or ""
-        if "/planificacion" in url and "bienvenida" not in url:
-            self.aj["url_reportes"] = url
+        if "bienvenida" not in url and SITIO in url:
+            self.aj[URL_GUARDADA] = url
+            self.aj.pop("url_reportes", None)
             guardar_ajustes(self.aj)
 
     def elegir(self, titulo: str, texto: str, varios: bool = False) -> list[str]:
@@ -514,7 +567,7 @@ class Recorrido:
                 if self.parado():
                     break
                 if i > 1:
-                    self.abrir_reportes() if not self.en_reportes() else self.js("window.__mpp.boton('Limpiar')")
+                    self.abrir_reportes() if not self.es_la_pantalla() else self.js("window.__mpp.boton('Limpiar')")
                     self.dormir(2)
                 try:
                     archivos, problemas = self.bajar(anio, i, len(lista))

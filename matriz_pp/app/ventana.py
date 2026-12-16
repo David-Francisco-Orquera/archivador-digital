@@ -868,7 +868,7 @@ class Ventana(vq.VentanaBase):
         if self.ocupado():
             return
         if not self.pregunta("Se abrirá SmartGob en su navegador (una ventana aparte de MatrizPP).\n\n"
-                             "El programa entra, abre Reportes y baja el reporte de auxiliares de egresos de las "
+                             "El programa entra, abre Reportes financieros y baja el reporte de auxiliares de egresos de las "
                              "partidas de Presupuesto Participativo, un Excel por año. Solo lee: no cambia nada en "
                              "SmartGob.\n\nSi le pide usuario y clave, escríbalos usted en esa ventana (o guárdelos "
                              "antes con «Mi usuario...»).\n\n¿Empezar?"):
