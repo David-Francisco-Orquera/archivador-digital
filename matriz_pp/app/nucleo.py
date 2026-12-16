@@ -13,6 +13,7 @@ from pathlib import Path
 import openpyxl
 from openpyxl.comments import Comment
 
+from . import clasificar as K
 from . import cruce as C
 from . import formato_tablero as F
 from . import fuentes as FU
@@ -38,6 +39,7 @@ class Proyecto:
     numeracion: list = field(default_factory=list)
     hallazgos: list = field(default_factory=list)
     fi: list = field(default_factory=list)              # comparación FI vs matriz
+    fi_clasificado: list = field(default_factory=list)  # obras de cada FI por área y responsable
     avisos: list = field(default_factory=list)
     n_sercop: int = 0
     n_municipio: int = 0
@@ -97,7 +99,20 @@ def cargar(t, ruta_parroquias, ruta_contratos=None, ruta_sercop=None, rutas_fi=(
             p.fi += comparar_fi(f, p.obras)
         except Exception as e:  # noqa: BLE001
             p.avisos.append(f"No se pudo leer el FI {f.name}: {e}")
+    reclasificar(p)
     return p
+
+
+def reclasificar(p: Proyecto) -> None:
+    """Vuelve a clasificar las obras de cada FI (después de una corrección del usuario, usa lo aprendido)."""
+    p.fi_clasificado = []
+    for f in p.rutas_fi:
+        try:
+            r = K.clasificar_fi(f, p)
+            if r["filas"]:
+                p.fi_clasificado.append(r)
+        except Exception as e:  # noqa: BLE001
+            p.avisos.append(f"No se pudo clasificar el FI {f.name}: {e}")
 
 
 def procesos_no_en_matriz(sercop: dict, referenciados: set) -> list[dict]:
@@ -263,6 +278,8 @@ def exportar(p: Proyecto, salida) -> Path:
         F.hoja_errores(wb, p.hallazgos)
     if p.fi:
         F.hoja_fi(wb, p.fi)
+    if p.fi_clasificado:
+        F.hoja_fi_clasificado(wb, p.fi_clasificado)
     for t in d.get("otras_hojas", []):            # RESUMEN, PUEBLOS… con el formato del tablero
         F.hoja_tabla(wb, t)
     wb.save(salida)
@@ -432,4 +449,5 @@ def datos_web(p: Proyecto) -> dict:
             "anios": p.anios(), "no_en_matriz": p.no_en_matriz, "hallazgos": p.hallazgos, "fi": p.fi,
             "avisos": p.avisos, "n_sercop": p.n_sercop, "n_municipio": p.n_municipio,
             "con_sercop": bool(p.ruta_sercop and p.ruta_sercop.exists()),
-            "con_contratos": bool(p.ruta_contratos), "fuentes": FU.lista(p), "otras_hojas": otras}
+            "con_contratos": bool(p.ruta_contratos), "fuentes": FU.lista(p), "otras_hojas": otras,
+            "fi_clasificado": p.fi_clasificado, "areas": K.areas(p.fi_clasificado)}

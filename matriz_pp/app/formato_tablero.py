@@ -258,6 +258,63 @@ def hoja_fi(wb, fi: list[dict]) -> None:
     _fin_tabla(ws, cab, len(cols), len(fi), col_fija=5)
 
 
+def hoja_fi_clasificado(wb, resultados: list[dict]) -> None:
+    """FI CLASIFICADO: cada obra del formato de inversión con su área y responsable, por qué, y lo que decía el FI.
+    A la derecha, el total por responsable y área. Ámbar = revisar (poca seguridad); azul = el FI decía otra cosa."""
+    ws = _hoja(wb, "FI CLASIFICADO")
+    cols = [("", "franja", 2.5), ("FI", "fi", 14), ("Fila FI", "fila", 7), ("Sección", "seccion", 16),
+            ("Barrio", "barrio", 20), ("Obra o proyecto", "obra", 44), ("Valor", "valor", 13),
+            ("Área", "categoria", 20), ("Responsable", "responsable", 20), ("Seguridad", "confianza", 10),
+            ("Por qué", "motivo", 30), ("El FI decía", "fi_dice", 18)]
+    filas = [{**x, "fi": r["fi"]} for r in resultados for x in r["filas"]]
+    distintas = sum(1 for x in filas if x["distinto"])
+    dudosas = sum(1 for x in filas if x["confianza"] == "baja")
+    f = _titulo(ws, "Formato de inversión clasificado por área y responsable",
+                f"{len(filas)} obras · {distintas} en otra área de la que decía el FI (azul) · {dudosas} para "
+                f"revisar (ámbar). {generado()}", len(cols))
+    _cabecera(ws, f, cols)
+    cab = f
+    for x in sorted(filas, key=lambda x: (x["responsable"], x["categoria"], x["fi"], x["fila"])):
+        f += 1
+        duda, otro = x["confianza"] == "baja", x["distinto"]
+        for j, (_t, k, _a) in enumerate(cols, 1):
+            if k == "franja":
+                _celda(ws, f, j, None, fondo=REVISAR[0] if duda else GRUPOS["en_marcha"][1] if otro
+                       else GRUPOS["ejecutado"][1])
+            elif k == "confianza":
+                _celda(ws, f, j, x[k].capitalize(), fondo=REVISAR[1] if duda else None,
+                       letra=REVISAR[2] if duda else TEXTO, centro=True)
+            elif k == "fi_dice":
+                _celda(ws, f, j, x[k], fondo=GRUPOS["en_marcha"][2] if otro else None,
+                       letra=GRUPOS["en_marcha"][3] if otro else TEXTO2)
+            else:
+                _celda(ws, f, j, x.get(k), formato=DINERO if k == "valor" else None, centro=k == "fila",
+                       negrita=k in ("categoria", "responsable"))
+    _fin_tabla(ws, cab, len(cols), len(filas), col_fija=7)
+    # total por responsable y área, a la derecha
+    c0 = len(cols) + 2
+    tot = [("Responsable", "", 22), ("Área", "", 22), ("Obras", "", 8), ("Valor", "", 14)]
+    for j, (t, _k, ancho) in enumerate(tot):
+        x = ws.cell(cab, c0 + j, t)
+        x.fill, x.font = _relleno(FONDO_CAB), Font(name=LETRA, size=10, bold=True, color="FFFFFF")
+        x.border = _BORDE
+        ws.column_dimensions[get_column_letter(c0 + j)].width = ancho
+    grupos = {}
+    for x in filas:
+        g = grupos.setdefault((x["responsable"], x["categoria"]), [0, 0.0])
+        g[0] += 1
+        g[1] += x["valor"] or 0
+    fr = cab
+    for (resp, cat), (n, v) in sorted(grupos.items()):
+        fr += 1
+        for j, val in enumerate([resp, cat, n, round(v, 2)]):
+            _celda(ws, fr, c0 + j, val, formato=DINERO if j == 3 else None, centro=j == 2, negrita=j == 0)
+    fr += 1
+    for j, val in enumerate(["TOTAL", "", len(filas), round(sum(x["valor"] or 0 for x in filas), 2)]):
+        _celda(ws, fr, c0 + j, val, fondo=GRUPOS["pendiente"][2], formato=DINERO if j == 3 else None,
+               centro=j == 2, negrita=True)
+
+
 def nombre_hoja_tablero(hoja: str) -> str:
     return ("TABLERO " + hoja)[:31]
 

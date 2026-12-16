@@ -1,5 +1,6 @@
 """Lectura de las matrices del PP (sin ventana). Nunca modifica los Excel de origen."""
 from __future__ import annotations
+import collections
 import re, unicodedata
 from dataclasses import dataclass, field
 import openpyxl
@@ -194,29 +195,73 @@ def leer_contratos(ruta):
 
 # ---------- Formato de Inversión (FI) ----------
 def leer_fi(ruta):
-    """Devuelve (parroquia, anio, monto_total, filas). Cabeceras corridas: col E = obra, col F = sector."""
+    """Devuelve (parroquia, anio, monto_total, filas) del primer libro del Formato de Inversión.
+    Las columnas se reconocen por los datos y no por la cabecera (suele venir corrida): el valor es la columna
+    numérica que más se repite, el barrio la que sigue al #, la obra la de textos más largos y el «sector» la que
+    viene después de la obra. Sirve para el FI viejo (E obra, F sector, G valor) y el nuevo (D obra, E proyecto,
+    F valor). También toma las filas de las secciones sin # (seguridad, gastos administrativos, prioritarios)."""
     wb = openpyxl.load_workbook(ruta, data_only=True)
     ws = wb.worksheets[0]
-    parroquia, anio, total = "", None, None
-    for r in ws.iter_rows(max_row=6, values_only=True):
-        for v in r:
-            t = str(v or "")
-            if "PARROQUIA" in t.upper():
-                parroquia = t.split(":", 1)[-1].strip()
-            m = re.search(r"PARTICIPATIVO\s+(\d{4})", t.upper())
-            if m:
+    parroquia, anio, total, cab = "", None, None, None
+    for fila in ws.iter_rows(max_row=min(ws.max_row, 15)):
+        for c in fila:
+            t = str(c.value or "")
+            T = t.upper()
+            if "PARROQUIA" in T and ":" in t and not parroquia:
+                parroquia = re.split(r"\s{2,}|\t|VALOR", t.split(":", 1)[-1].strip(), flags=re.I)[0].strip()
+            m = re.search(r"PARTICIPATIVO\s+(\d{4})", T)
+            if m and anio is None:
                 anio = int(m.group(1))
-            if "VALOR" in t.upper():
-                total = num(re.sub(r"[^\d,]", "", t).replace(",", "."))
-    filas, seccion = [], ""
-    for fila in ws.iter_rows(min_row=8):
+            resto = t[T.index("VALOR") + 5:] if "VALOR" in T else ""
+            if re.search(r"\d", resto) and total is None:
+                total = num(re.sub(r"[^\d,]", "", resto).replace(",", "."))
+            if cab is None and "BARRIO" in norm(t) and len(t) < 40:
+                cab = c.row
+    filas_crudas = []
+    for fila in ws.iter_rows(min_row=(cab or 7) + 1):
         v = [c.value for c in fila]
+        txt = " ".join(norm(x) for x in v[:3] if isinstance(x, str))
+        if "ELABORADO" in txt or "VALIDADO" in txt:
+            break
+        filas_crudas.append((fila[0].row, v))
+    # columna del valor: la primera numérica (desde la D) que más se repite
+    conteo = collections.Counter()
+    for _f, v in filas_crudas:
+        i = next((i for i in range(3, len(v)) if isinstance(v[i], (int, float)) and not isinstance(v[i], bool)
+                  and v[i]), None)
+        if i is not None:
+            conteo[i] += 1
+    if not conteo:
+        return parroquia, anio, total, []
+    cv = conteo.most_common(1)[0][0]
+    largos = {}
+    for _f, v in filas_crudas:
+        for i in range(3, cv):
+            if i < len(v) and isinstance(v[i], str) and v[i].strip():
+                largos.setdefault(i, []).append(len(v[i].strip()))
+    co = max(largos, key=lambda i: sum(largos[i]) / len(largos[i])) if largos else cv - 1
+    cs = co + 1 if co + 1 < cv else None
+    ct = 3 if co > 3 else None
+
+    def txt(v, i):
+        return str(v[i]).strip() if i is not None and i < len(v) and v[i] is not None else ""
+
+    filas, seccion, barrio_sec = [], "", ""
+    for nf, v in filas_crudas:
         if isinstance(v[0], str) and v[0].strip():
-            seccion = v[0].strip()
-        if v[4] and num(v[6]) not in (None, 0.0) and not str(v[5] or "").upper().startswith("TOTAL"):
-            filas.append({"fila": fila[0].row, "seccion": seccion, "numero": v[1], "barrio": str(v[2] or "").strip(),
-                          "tipo": v[3], "obra": str(v[4]).strip(), "sector": str(v[5] or "").strip(),
-                          "valor": num(v[6]), "obs": str(v[8] or "").strip()})
+            seccion, barrio_sec = v[0].strip(), ""
+        if any(norm(x).startswith("TOTAL") for x in v[:cv] if isinstance(x, str)):
+            continue
+        valor = num(v[cv]) if cv < len(v) else None
+        obra = txt(v, co)
+        barrio = txt(v, 2)
+        if barrio:
+            barrio_sec = barrio
+        if not obra or valor in (None, 0.0):
+            continue
+        filas.append({"fila": nf, "seccion": seccion, "numero": v[1] if len(v) > 1 else None,
+                      "barrio": barrio or barrio_sec, "tipo": txt(v, ct), "obra": obra, "sector": txt(v, cs),
+                      "valor": valor, "obs": txt(v, cv + 2)})
     return parroquia, anio, total, filas
 
 

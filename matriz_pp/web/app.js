@@ -94,6 +94,7 @@ const AYUDAS = {
   comparar: "A la <b>izquierda</b> están sus obras; a la <b>derecha</b>, la hoja de Excel tal como está en su archivo. <b>Haga clic en una obra</b> y se marca su fila en el Excel; también al revés. Puede arrastrar la raya del medio.",
   alertas: "Aquí está lo que el programa encontró para revisar: <b>errores en las fórmulas</b>, diferencias entre el <b>FI y la matriz</b>, y procesos del <b>portal</b> que no están en ninguna matriz. Nada de esto cambia sus archivos.",
   hoja: "Esta es una hoja de su Excel que <b>no es de una parroquia</b> (por ejemplo la de pueblos y nacionalidades). Se muestra con los <b>mismos datos</b>, pero con el formato del tablero: dinero y porcentajes legibles, secciones marcadas y el <b>estado</b> de cada observación en color.",
+  fi: "Aquí están las obras de cada <b>formato de inversión (FI)</b> repartidas por <b>área y responsable</b> (vialidad, infraestructura, EMAPA…). Se decide por lo que <b>dice la obra</b>, su sección y su contrato en la matriz, no por la columna que trae el FI. En <b>azul</b> las que el FI tenía en otra área; en <b>ámbar</b> las que conviene revisar. Si alguna está mal, <b>cámbiela en la lista</b>: el programa lo aprende para la próxima.",
   reparar: "El programa revisa las fórmulas y los totales de sus Excel. Lo seguro lo arregla solo; lo demás le pregunta. Al final crea una <b>copia reparada</b> y la usa. <b>Sus archivos originales nunca se tocan.</b>"
 };
 function ayuda(clave) {
@@ -552,6 +553,50 @@ function vistaAlertas() {
       </tbody></table></div>` : `<p class="sub">${d.con_sercop ? "Todos los procesos de obra aparecen en las matrices." : "No se cargó la lista del SERCOP."}</p>`}</div>`;
 }
 
+/* ------------------------------------------------------------------ obras del FI por área y responsable */
+function vistaFI() {
+  const d = S.datos, v = $("#vista"), lista = d.fi_clasificado || [];
+  if (!lista.length) {
+    v.innerHTML = `${ayuda("fi")}<div class="encabezado"><div><h1>Obras del FI por área</h1></div></div>
+      <div class="vacio"><h2>No hay ningún formato de inversión</h2><p>En la ventana de Matriz PP, en el recuadro de los <b>formatos de inversión (FI)</b>, elija uno o varios y pulse «Ver mi tablero».</p></div>`;
+    return;
+  }
+  const opciones = (actual) => d.areas.map(([c, r]) => `<option value="${esc(c)}"${c === actual ? " selected" : ""}>${esc(c)} · ${esc(r)}</option>`).join("");
+  const bloques = lista.map((r) => {
+    const resp = Object.entries(r.por_responsable).sort((a, b) => b[1] - a[1]);
+    const grupos = {};
+    for (const f of r.filas) (grupos[f.responsable + "|" + f.categoria] ||= []).push(f);
+    const otros = r.filas.filter((f) => f.distinto).length, dudas = r.filas.filter((f) => f.confianza === "baja").length;
+    const filas = Object.keys(grupos).sort().map((k) => {
+      const [rs, cat] = k.split("|"), fs = grupos[k], suma = fs.reduce((s, f) => s + (f.valor || 0), 0);
+      return `<tr class="fila-seccion"><td colspan="4"><b>${esc(cat)}</b> · ${esc(rs)} <span class="sub">(${fs.length} ${fs.length === 1 ? "obra" : "obras"})</span></td><td class="num"><b>${dinero(suma)}</b></td></tr>` +
+        fs.map((f) => `<tr class="${f.confianza === "baja" ? "fi-revisar" : f.distinto ? "fi-otro" : ""}">
+          <td style="width:18%"><b>${esc(f.barrio) || "—"}</b><div class="sub" style="font-size:11.5px">fila ${f.fila}${f.seccion ? " · " + esc(f.seccion.slice(0, 30)) : ""}</div></td>
+          <td>${esc(f.obra)}<div class="sub" style="font-size:12px">${esc(f.motivo)}${f.distinto ? ` · <span class="fi-decia">el FI decía ${esc(f.fi_dice)}</span>` : ""}</div></td>
+          <td style="width:24%"><select class="sel-area" data-obra="${esc(f.obra)}" aria-label="Área de la obra">${opciones(f.categoria)}</select></td>
+          <td style="width:8%"><span class="etiqueta ${f.confianza === "baja" ? "e-alerta" : f.confianza === "media" ? "e-pendiente" : "e-ejecutado"}">${esc(f.confianza)}</span></td>
+          <td class="num" style="width:12%">${dinero(f.valor)}</td></tr>`).join("");
+    }).join("");
+    return `<div class="tarjeta" style="margin-bottom:16px">
+      <h2>${esc(r.parroquia || r.fi)} ${r.anio ? "· " + r.anio : ""} <span class="sub" style="font-weight:400">· ${esc(r.fi)}</span></h2>
+      <p class="sub" style="margin:-6px 0 10px">${r.filas.length} obras por ${dinero(r.filas.reduce((s, f) => s + (f.valor || 0), 0))}${r.total ? ` (el FI dice ${dinero(r.total)})` : ""} · ${otros} en otra área de la que decía el FI · ${dudas} para revisar${r.catalogo_del_fi ? " · responsables tomados de la tabla del mismo FI" : ""}.</p>
+      <div class="chips-resp">${resp.map(([n, x]) => `<span class="chip-resp"><b>${esc(n)}</b> ${dinero(x)}</span>`).join("")}</div>
+      <div class="tabla-alta"><table class="tabla tabla-fi"><thead><tr><th>Barrio</th><th>Obra o proyecto</th><th>Área · responsable</th><th>Seguridad</th><th class="num">Valor</th></tr></thead>
+      <tbody>${filas}</tbody></table></div></div>`;
+  }).join("");
+  v.innerHTML = `${ayuda("fi")}
+    <div class="encabezado"><div><h1>Obras del FI por área</h1><p class="sub">Cada obra en el área que le toca y con su responsable. «Exportar Excel» agrega la hoja «FI CLASIFICADO».</p></div></div>
+    ${bloques}`;
+  v.querySelectorAll(".sel-area").forEach((s) => (s.onchange = async () => {
+    s.disabled = true;
+    try {
+      await api("/api/clasificacion", { method: "POST", body: JSON.stringify({ obra: s.dataset.obra, categoria: s.value }) });
+      aviso("Listo: la obra quedó en " + s.value + " y el programa lo recordará.", 4000);
+      await cargar();
+    } catch (e) { aviso("No se pudo cambiar: " + e.message, 6000); s.disabled = false; }
+  }));
+}
+
 /* ------------------------------------------------------------------ reparar Excel */
 const OPCION = { dejar: "Dejar como está", sugerencia: "Usar la sugerencia", cero: "Poner 0" };
 async function vistaReparar(resultado) {
@@ -619,6 +664,7 @@ function rutaActual() {
   if (partes[0] === "p") return { vista: "parroquia", par: partes[1], ficha: q.get("ficha") };
   if (partes[0] === "comparar") return { vista: "comparar", par: partes[1], fila: Number(q.get("fila")) || null };
   if (partes[0] === "alertas") return { vista: "alertas" };
+  if (partes[0] === "fi") return { vista: "fi" };
   if (partes[0] === "reparar") return { vista: "reparar" };
   if (partes[0] === "hoja") return { vista: "hoja", hoja: partes[1] };
   return { vista: "tablero" };
@@ -632,6 +678,7 @@ function mostrar() {
   if (r.vista === "parroquia") vistaParroquia(r.par);
   else if (r.vista === "comparar") vistaComparar(r.par, r.fila);
   else if (r.vista === "alertas") vistaAlertas();
+  else if (r.vista === "fi") vistaFI();
   else if (r.vista === "reparar") vistaReparar();
   else if (r.vista === "hoja") vistaHoja(r.hoja);
   else vistaTablero();
@@ -657,6 +704,7 @@ function nombreRuta(h) {
   if (p[0] === "p") return (q && q.includes("ficha=") ? "la ficha de la obra (" : "la parroquia ") + (p[1] || "") + (q && q.includes("ficha=") ? ")" : "");
   if (p[0] === "comparar") return "Programa y Excel" + (p[1] ? " · " + p[1] : "");
   if (p[0] === "alertas") return "Alertas";
+  if (p[0] === "fi") return "Obras del FI";
   if (p[0] === "reparar") return "Reparar Excel";
   if (p[0] === "hoja") return "la hoja " + (p[1] || "");
   return "el tablero";

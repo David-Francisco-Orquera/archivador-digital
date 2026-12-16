@@ -333,3 +333,10 @@ body, .barra, .tarjeta, .kpi, .parroquia, .obra, .panel { transition: background
 .tabla-hoja .fila-total td { font-weight: 700; background: var(--tarjeta-2, var(--fondo)); border-top: 2px solid var(--borde-2); }
 .barra-pct { display: inline-block; width: 46px; height: 7px; border-radius: 4px; background: var(--borde); vertical-align: middle; overflow: hidden; }
 .barra-pct i { display: block; height: 100%; background: var(--ejecutado); }
+
+/* obras del FI por área */
+.tabla-fi tr.fi-otro td:first-child { box-shadow: inset 3px 0 0 var(--marcha); }
+.fi-decia { color: var(--marcha-texto); font-weight: 600; }
+.chips-resp { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
+.chip-resp { background: var(--marcha-suave); color: var(--marcha-texto); border-radius: 20px; padding: 3px 10px; font-size: 12.5px; }
+.sel-area { width: 100%; font-size: 12.5px; padding: 4px 6px; border-radius: 8px; }

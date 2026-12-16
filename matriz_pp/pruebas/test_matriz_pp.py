@@ -540,3 +540,69 @@ def test_pagos_plantilla_fusion_y_resumen(tmp_path, datos):
     pagos.escribir(otra, ruta)
     assert len(pagos.leer(ruta)) == 2                                            # se vuelve a leer igual
     assert pagos.plantilla(p, ruta) and len(pagos.leer(ruta)) == 2               # rehacer no duplica ni borra
+
+
+# ------------------------------------------------------------------ obras del FI por área y responsable
+def test_fi_nuevo_y_viejo_se_leen_por_sus_datos(tmp_path):
+    from app import ficticio, lectura
+    par, anio, total, filas = lectura.leer_fi(ficticio.libro_fi(tmp_path / "fi.xlsx"))
+    assert (par, anio, total) == ("PRUEBA NORTE", 2026, 20000.0)       # el año del título, no el del objetivo
+    assert len(filas) == 12                                             # 8 obras + seguridad, 2 gastos, prioritarios
+    assert filas[1]["obra"] == "Adoquinado de la calle A" and filas[1]["sector"] == "INFRAESTRUCTURA"
+    assert filas[1]["valor"] == 3000 and filas[1]["barrio"] == "BARRIO DOS"
+    gastos = [f for f in filas if f["seccion"].startswith("6%")]
+    assert [f["barrio"] for f in gastos] == ["CONSEJOS URBANOS"] * 2   # el barrio sigue en las filas de abajo
+    assert not any("TOTAL" in f["obra"].upper() or "TOTAL" in f["sector"].upper() for f in filas)
+    _p, _a, _t, viejas = lectura.leer_fi(ficticio.libro_fi(tmp_path / "viejo.xlsx", viejo=True))
+    assert len(viejas) == 8 and viejas[0]["obra"] == "Construcción de casa comunal" and viejas[0]["valor"] == 1000
+
+
+def test_clasificar_obras_del_fi_por_area_y_responsable(tmp_path):
+    from app import clasificar, ficticio
+    r = clasificar.clasificar_fi(ficticio.libro_fi(tmp_path / "fi.xlsx"))
+    area = {f["obra"]: (f["categoria"], f["responsable"], f["distinto"]) for f in r["filas"]}
+    assert area["Adoquinado de la calle A"] == ("VIALIDAD", "OOPP", True)          # el FI decía infraestructura
+    assert area["Alcantarillado para el barrio"][:2] == ("ALCANTARILLADO", "EMAPA")
+    assert area["Colocación de tubo en callejón, acequia seca"][:2] == ("ALCANTARILLADO", "EMAPA")
+    assert area["Adquisición de laptop"][:2] == ("EQUIPOS TECNOLOGICOS", "TICS")
+    assert area["Agua potable para el barrio"] == ("AGUA POTABLE", "EMAPA", False)
+    assert area["Construcción de casa comunal"] == ("INFRAESTRUCTURA", "OOPP", False)
+    assert area["Adquisición de carpas y sillas"][0] == "MUEBLES, EQUIPOS DE AMPLIFICACIÓN"
+    assert area["Proyecto de reforestación con guardabosques"][:2] == ("PROYECTO AMBIENTAL", "D. AMBIENTE")
+    assert area["Aporte al plan de seguridad de la parroquia"][0] == "SEGURIDAD"
+    assert area["Pago de asistente administrativo"][0] == "MATERIALES ASEO, OFICINA"
+    assert area['"PROYECTO DE PRUEBA PARA ADULTOS MAYORES"'][0] == "GAP"
+    assert r["catalogo_del_fi"] and r["por_responsable"]["EMAPA"] == 3600       # 2000 + 700 + 900
+    assert clasificar.clasificar("Adquisición de terreno para construcción de casa comunal",
+                                 aprendidas={})["categoria"] == "ADQUISICION DE TERRENOS"
+    assert clasificar.clasificar("Cosa rara sin pistas", aprendidas={})["confianza"] == "baja"
+
+
+def test_clasificar_aprende_las_correcciones(tmp_path, datos):
+    from app import clasificar, ficticio, nucleo, servidor
+    fi = ficticio.libro_fi(tmp_path / "fi.xlsx")
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"], [fi])
+    assert p.fi_clasificado and any(f["barrio_fi"] == "BARRIO UNO" and f["fila_matriz"] == 5 for f in p.fi)
+    e = servidor.Estado()
+    e.poner(p)
+    v = e.version
+    e.corregir_area("Adquisición de carpas y sillas", "PROYECTO CULTURAL")
+    assert e.version == v + 1
+    f = next(x for x in e.datos["fi_clasificado"][0]["filas"] if x["obra"] == "Adquisición de carpas y sillas")
+    assert (f["categoria"], f["responsable"], f["confianza"]) == ("PROYECTO CULTURAL", "D. CULTURA", "alta")
+    assert clasificar.ruta_aprendido().exists()                         # en Documentos, no en el repo
+    assert clasificar.clasificar("ADQUISICION DE CARPAS Y SILLAS")["categoria"] == "PROYECTO CULTURAL"
+    assert ["PROYECTO CULTURAL", "D. CULTURA"] in e.datos["areas"]
+
+
+def test_exportar_hoja_fi_clasificado(tmp_path, datos):
+    from app import clasificar, ficticio, nucleo
+    fi = ficticio.libro_fi(tmp_path / "fi.xlsx")
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"], [fi])
+    wb = openpyxl.load_workbook(nucleo.exportar(p, tmp_path / "salida" / "copia.xlsx"))
+    assert "FI CLASIFICADO" in wb.sheetnames and "FI VS MATRIZ" in wb.sheetnames
+    ws = wb["FI CLASIFICADO"]
+    textos = {c.value for fila in ws.iter_rows() for c in fila if isinstance(c.value, str)}
+    assert {"VIALIDAD", "EMAPA", "TICS", "TOTAL"} <= textos
+    suelto = openpyxl.load_workbook(clasificar.exportar(fi, tmp_path / "salida" / "fi_clasificado.xlsx"))
+    assert suelto.sheetnames == ["Sheet", "FI CLASIFICADO"]             # el FI tal cual + la hoja nueva

@@ -104,3 +104,58 @@ def agregar_hoja_pueblos(ruta: Path) -> Path:
         ws[f"E{f}"].number_format = "0%"
     wb.save(ruta)
     return ruta
+
+
+def libro_fi(ruta: Path, viejo: bool = False) -> Path:
+    """FI inventado con la forma del FI nuevo (D obra, E «proyecto» que a veces está mal, F valor, tabla de
+    ejemplo categoría → responsable en J y M) o, con viejo=True, la del FI anterior (E obra, F sector, G valor)."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws["A1"] = "GOBIERNO AUTÓNOMO DESCENTRALIZADO MUNICIPAL DE PRUEBA"
+    ws["A3"] = "FORMATO DE INVERSIÓN PRESUPUESTO PARTICIPATIVO 2026"
+    ws["A5"] = "PARROQUIA:   PRUEBA NORTE"
+    ws["F5"] = "VALOR $ 20.000,00"
+    ws["A6"] = "OBJETIVO: Consolidar las priorizaciones de los barrios, con respecto al Presupuesto Participativo 2025."
+    obras = [  # (#, barrio, obra, lo que dice el FI, valor)
+        (1, "BARRIO UNO", "Construcción de casa comunal", "INFRAESTRUCTURA", 1000),
+        (2, "BARRIO DOS", "Adoquinado de la calle A", "INFRAESTRUCTURA", 3000),
+        (3, "BARRIO CUATRO", "Alcantarillado para el barrio", "INFRAESTRUCTURA", 2000),
+        (4, "BARRIO CINCO", "Adquisición de laptop", "INFRAESTRUCTURA", 800),
+        (5, "BARRIO SEIS", "Colocación de tubo en callejón, acequia seca", "INFRAESTRUCTURA", 700),
+        (6, "BARRIO SIETE", "Adquisición de carpas y sillas", "INFRAESTRUCTURA", 600),
+        (7, "BARRIO OCHO", "Agua potable para el barrio", "AGUA POTABLE", 900),
+        (8, "BARRIO NUEVE", "Proyecto de reforestación con guardabosques", "INFRAESTRUCTURA", 500),
+    ]
+    catalogo = [("INFRAESTRUCTURA", "OOPP"), ("VIALIDAD", "OOPP"), ("ALCANTARILLADO", "EMAPA"),
+                ("AGUA POTABLE", "EMAPA"), ("EQUIPOS TECNOLOGICOS", "TICS"), ("PROYECTO AMBIENTAL", "D. AMBIENTE")]
+    if viejo:
+        ws.append([])
+        ws["A7"], ws["C7"], ws["E7"], ws["F7"], ws["G7"] = "%", "BARRIO", "OBRA", "SECTOR", "VALOR"
+        for i, (n, b, o, s, v) in enumerate(obras):
+            ws.append(["66 % DE INVERSION" if i == 0 else None, n, b, "OBRA", o, s, v])
+        ws.append([None, None, None, None, None, "TOTAL", sum(x[4] for x in obras)])
+        wb.save(ruta)
+        return ruta
+    for c, t in zip("ABCDEFGH", ["%", "#", "BARRIO / COMUNIDAD", "PRIORIDAD", "PROYECTO",
+                                 "VALOR PRESUPUESTADO PRIORIZADO", "TOTALES", "OBSERVACIONES"]):
+        ws[f"{c}7"] = t
+    for i, (n, b, o, s, v) in enumerate(obras):
+        f = 8 + i
+        for c, x in zip("ABCDEF", ["66 % DE INVERSION" if i == 0 else None, n, b, o, s, v]):
+            ws[f"{c}{f}"] = x
+        if i < len(catalogo):
+            ws[f"J{f}"], ws[f"M{f}"] = catalogo[i]
+    f = 8 + len(obras)
+    ws[f"E{f}"], ws[f"F{f}"], ws[f"G{f}"] = "TOTAL", sum(x[4] for x in obras), sum(x[4] for x in obras)
+    ws[f"A{f + 1}"], ws[f"C{f + 1}"] = "18% PLAN DE SEGURIDAD CIUDADANA", "BARRIOS Y COMUNIDADES"
+    ws[f"D{f + 1}"], ws[f"F{f + 1}"] = "Aporte al plan de seguridad de la parroquia", 3600
+    ws[f"A{f + 2}"], ws[f"C{f + 2}"] = "6% DE GASTOS ADMINISTRATIVOS", "CONSEJOS URBANOS"
+    ws[f"D{f + 2}"], ws[f"F{f + 2}"] = "Pago de asistente administrativo", 700
+    ws[f"D{f + 3}"], ws[f"F{f + 3}"] = "Suministros de oficina", 500
+    ws[f"E{f + 4}"], ws[f"F{f + 4}"] = "TOTAL", 1200
+    ws[f"A{f + 5}"], ws[f"C{f + 5}"] = "10% SECTORES PRIORITARIOS", "GRUPOS DE ATENCIÓN PRIORITARIA"
+    ws[f"D{f + 5}"], ws[f"F{f + 5}"] = '"PROYECTO DE PRUEBA PARA ADULTOS MAYORES"', 2000
+    ws[f"E{f + 6}"], ws[f"G{f + 6}"] = "TOTAL GENERAL", 20000
+    ws[f"A{f + 8}"] = "ELABORADO POR:  PERSONA FICTICIA"
+    wb.save(ruta)
+    return ruta

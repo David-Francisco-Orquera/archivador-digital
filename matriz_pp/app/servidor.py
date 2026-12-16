@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlparse
 
 from piezas import rutas
 
-from . import nucleo, vista_excel
+from . import clasificar, nucleo, vista_excel
 
 TIPOS = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
          ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
@@ -60,6 +60,17 @@ class Estado:
         with self.lock:
             self.proyecto, self.datos, self.hojas = p, d, {}
             self.version += 1
+
+    def corregir_area(self, obra: str, categoria: str) -> dict:
+        """El usuario cambió el área de una obra de un FI: se aprende (en Documentos) y se vuelve a clasificar."""
+        if not obra.strip():
+            raise ValueError("Falta la obra.")
+        clasificar.aprender(obra, categoria)
+        p = self.proyecto
+        if p is not None:
+            nucleo.reclasificar(p)
+            self.poner(p)
+        return {"ok": True, "version": self.version}
 
     def hoja(self, nombre: str) -> dict:
         with self.lock:
@@ -141,6 +152,14 @@ def _manejador(estado: Estado, clave: str):
                     largo = int(self.headers.get("Content-Length") or 0)
                     cuerpo = json.loads(self.rfile.read(largo).decode("utf-8") or "{}") if largo else {}
                     return self._json(estado.cambiar_preferencias(cuerpo if isinstance(cuerpo, dict) else {}))
+                except Exception as e:  # noqa: BLE001
+                    return self._json({"error": str(e)}, 500)
+            if ruta_api == "/api/clasificacion":
+                try:
+                    largo = int(self.headers.get("Content-Length") or 0)
+                    cuerpo = json.loads(self.rfile.read(largo).decode("utf-8") or "{}") if largo else {}
+                    return self._json(estado.corregir_area(str(cuerpo.get("obra") or ""),
+                                                           str(cuerpo.get("categoria") or "")))
                 except Exception as e:  # noqa: BLE001
                     return self._json({"error": str(e)}, 500)
             if ruta_api in ("/api/exportar", "/api/reparar") and estado.proyecto is None:

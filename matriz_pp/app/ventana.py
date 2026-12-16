@@ -160,8 +160,8 @@ class Ventana(vq.VentanaBase):
                 2, "Contratos y convenios", "El Excel con los contratos de obra y qué obras de cada parroquia "
                 "incluye.", "Elegir Excel...", opcional=True),
             "fi": pantalla.TarjetaArchivo(
-                3, "Formatos de inversión (FI)", "Los FI de cada parroquia, para comparar lo priorizado con la "
-                "matriz. Puede elegir varios.", "Elegir Excel...", opcional=True),
+                3, "Formatos de inversión (FI)", "Los FI de cada parroquia: se comparan con la matriz y sus obras "
+                "se reparten por área y responsable (vialidad, EMAPA…). Puede elegir varios.", "Elegir Excel...", opcional=True),
             "sercop": pantalla.TarjetaArchivo(
                 4, "Procesos del portal de Compras Públicas", "La lista de procesos del Municipio en el SERCOP. "
                 "El programa la baja sola de internet (la primera vez tarda).", "Bajar del portal...",
