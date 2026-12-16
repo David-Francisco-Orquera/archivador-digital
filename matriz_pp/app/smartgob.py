@@ -49,8 +49,11 @@ ESPERA_DESCARGA = 240
 POR_VEZ = 5                    # SmartGob deja elegir hasta 5 partidas por reporte
 # Opciones del menú que se prueban, en este orden («FINANCIER» = cualquier opción que diga financiero/a).
 # David (16/12): la buena es la de Reportes financieros, no la de solo «Reportes».
-DESTINOS = ["FINANCIER", "REPORTES PRESUPUESTO", "REPORTES"]
-URL_GUARDADA = "url_reportes_financieros"   # la «url_reportes» de antes apuntaba a la página equivocada
+DESTINOS = ["REPORTES PRESUPUESTO", "FINANCIER"]
+URL_GUARDADA = "url_reportes_financieros"
+# La página buena (captura de David 16/12): menú ⋮ > Reportes > Reportes Presupuesto.
+URL_REPORTES = "https://smartgob.ibarra.gob.ec/planificacion/procesos/presupuesto/reportePresupuesto"
+TITULOS_TIPO = ["Tipo de Reporte:", "Tipo Reporte", "Reporte:", "#0", "#1", "#2"]   # la «url_reportes» de antes apuntaba a la página equivocada
 
 # Ayudas en la página: buscar campos por su título, elegir opciones de listas (PrimeNG, select, ng-select).
 JS = r"""
@@ -66,8 +69,13 @@ JS = r"""
      e.dispatchEvent(new MouseEvent(t, {bubbles:true, cancelable:true, view:window})); }); return true; };
  var CTRL = 'p-dropdown,.p-dropdown,p-multiselect,.p-multiselect,p-select,.p-select,select,ng-select,.ng-select,[role=combobox],input:not([type=hidden]):not([type=checkbox])';
  M.campo = function(titulo){
-   var t = M.n(titulo), cands = [].slice.call(document.querySelectorAll('label,span,div,p,b,strong,h5,h6,td'))
-     .filter(function(e){ if (!M.vis(e)) return false; var x = M.texto(e); return x.length < 60 && x.replace(/:$/,'') === t.replace(/:$/,''); });
+   if (String(titulo).charAt(0) === '#') {           // el n-ésimo campo de lista de la pantalla
+     var ls = [].slice.call(document.querySelectorAll('p-dropdown,.p-dropdown,p-multiselect,.p-multiselect,p-select,.p-select,select,ng-select,.ng-select'))
+       .filter(M.vis).filter(function(e, i, a){ return !a.some(function(o){ return o !== e && o.contains(e); }); });
+     return ls[parseInt(String(titulo).slice(1), 10)] || null; }
+   var t = M.n(titulo).replace(/:$/,''), cands = [].slice.call(document.querySelectorAll('label,span,div,p,b,strong,h5,h6,td'))
+     .filter(function(e){ if (!M.vis(e)) return false; var x = M.texto(e).replace(/[\s:*]+$/,'');
+       return x.length < 60 && (x === t || (x.indexOf(t) === 0 && x.length <= t.length + 4)); });
    if (!cands.length) return null;
    var lab = cands[cands.length-1];
    var todos = [].slice.call(document.querySelectorAll(CTRL)).filter(M.vis);
@@ -178,6 +186,7 @@ class Recorrido:
         self.bitacora: list[dict] = []
         self.respuestas: dict[str, dict] = {}
         self.ya_entre = False
+        self.t_tipo = "Tipo de Reporte:"
 
     # ------------------------------------------------------------ utilidades
     def parado(self) -> bool:
@@ -240,7 +249,10 @@ class Recorrido:
 
     # ------------------------------------------------------------ pasos
     def en_reportes(self) -> bool:
-        return bool(self.js("window.__mpp.campo('Tipo de Reporte:') !== null"))
+        if "REPORTEPRESUPUESTO" in (self.js("location.href") or "").upper():
+            return True
+        return bool(self.js("window.__mpp.campo('Tipo de Reporte:') !== null || "
+                            "window.__mpp.hay('Generar Reporte(EXCEL)')"))
 
     def entrar(self) -> None:
         """Deja la sesión abierta: con la clave guardada o esperando a que David entre a mano."""
@@ -313,9 +325,16 @@ class Recorrido:
         """True si es la pantalla de Reportes financieros: su «Tipo de Reporte» trae el de auxiliares de egresos."""
         if not self.en_reportes():
             return False
-        if es_el_reporte(self.js("window.__mpp.valor('Tipo de Reporte:')") or ""):
-            return True
-        return any(es_el_reporte(o) for o in self.opciones_de("Tipo de Reporte:", "AUXILIAR"))
+        self._cerrar_lista()                  # por si quedó abierto el menú o una lista
+        self.esperar("window.__mpp.campo('#0') !== null", 10)
+        for t in [self.t_tipo] + [x for x in TITULOS_TIPO if x != self.t_tipo]:
+            if self.js(f"window.__mpp.campo({json.dumps(t)}) === null"):
+                continue
+            if es_el_reporte(self.js(f"window.__mpp.valor({json.dumps(t)})") or "") or \
+                    any(es_el_reporte(o) for o in self.opciones_de(t, "AUXILIAR")):
+                self.t_tipo = t
+                return True
+        return False
 
     def elegir_alguno(self, titulo: str, textos: list[str]) -> str:
         """Elige la primera opción que contiene alguno de los textos (en ese orden)."""
@@ -335,10 +354,11 @@ class Recorrido:
     def abrir_reportes(self) -> None:
         if self.es_la_pantalla():
             return
-        guardada = self.aj.get(URL_GUARDADA)
-        if guardada:
-            self.ir(guardada)
-            if self.esperar("window.__mpp.campo('Tipo de Reporte:') !== null", 15) and self.es_la_pantalla():
+        for url in dict.fromkeys([self.aj.get(URL_GUARDADA) or URL_REPORTES, URL_REPORTES]):
+            self.decir("Abriendo Reportes Presupuesto...")
+            self.ir(url)
+            if self.esperar("window.__mpp.campo('#0') !== null", 20) and self.es_la_pantalla():
+                self._recordar_reportes()
                 return
         self.decir("Buscando Reportes financieros en el menú...")
         probados: list[str] = []
@@ -359,7 +379,7 @@ class Recorrido:
                     if not txt:
                         break
                     self.dormir(2.5)
-                    if self.esperar("window.__mpp.campo('Tipo de Reporte:') !== null", 4) and self.es_la_pantalla():
+                    if self.esperar("window.__mpp.campo('#0') !== null", 4) and self.es_la_pantalla():
                         self._recordar_reportes()
                         return
                     if (self.js("location.href") or "") != antes or self.en_reportes():
@@ -371,8 +391,8 @@ class Recorrido:
     def esperar_a_mano(self) -> None:
         """David abre Reportes financieros en la ventana; el programa sigue solo cuando aparece."""
         self.nav.al_frente()
-        self.decir("No encontré Reportes financieros en el menú. Ábrala usted en esta ventana "
-                   "(no la de solo «Reportes»). El programa sigue solo cuando aparezca la pantalla.")
+        self.decir("No reconocí la pantalla del reporte. Abra usted menú ⋮ > Reportes > Reportes Presupuesto "
+                   "en esta ventana. El programa sigue solo cuando aparezca.")
         fin = time.monotonic() + ESPERA_ENTRADA
         mala = ""
         while time.monotonic() < fin and not self.parado():
@@ -384,7 +404,7 @@ class Recorrido:
                 mala = url
                 self.nav.al_frente()
                 self.decir("Esta pantalla no tiene el reporte de auxiliares de egresos. "
-                           "Abra Reportes financieros, por favor; el programa sigue solo.")
+                           "Abra Reportes Presupuesto, por favor; el programa sigue solo.")
             self.dormir(2)
         raise RuntimeError("No apareció la pantalla de Reportes financieros de SmartGob.")
 
@@ -521,10 +541,11 @@ class Recorrido:
     def llenar(self, anio: str) -> None:
         aj = self.aj
         self.decir(f"Año {anio}: eligiendo el tipo de reporte...")
-        tipo = next((o for o in self.opciones_de("Tipo de Reporte:", "AUXILIAR") if es_el_reporte(o)), None)
-        if not tipo:
-            raise RuntimeError("En «Tipo de Reporte» no encontré el reporte de auxiliares de egresos.")
-        self.elegir("Tipo de Reporte:", tipo)
+        if not es_el_reporte(self.js(f"window.__mpp.valor({json.dumps(self.t_tipo)})") or ""):
+            tipo = next((o for o in self.opciones_de(self.t_tipo, "AUXILIAR") if es_el_reporte(o)), None)
+            if not tipo:
+                raise RuntimeError("En «Tipo de Reporte» no encontré el reporte de auxiliares de egresos.")
+            self.elegir(self.t_tipo, tipo)
         self.decir(f"Año {anio}: período, presupuesto de egresos, función y programa...")
         self.elegir(self.titulo("periodo"), anio)
         self.elegir(self.titulo("presupuesto"), aj["presupuesto"])
@@ -630,11 +651,29 @@ class Recorrido:
                 faltan += problemas
             self.decir("Listo. Ya puede cerrar esta ventana o dejarla: el programa la cierra solo.")
             self.dormir(2)
+        except Exception as e:
+            self._guardar_pantalla()
+            self.decir(f"Se detuvo: {e} Esta ventana se cierra en 20 segundos.")
+            self.dormir(20)
+            raise
         finally:
             self._guardar_bitacora()
             self.nav.cerrar()
             shutil.rmtree(self.bajadas, ignore_errors=True)
         return {"archivos": hechos, "faltan": faltan, "carpeta": self.dir}
+
+    def _guardar_pantalla(self) -> None:
+        """Anota qué títulos y listas se ven en la pantalla (para corregir el recorrido). Sin claves."""
+        datos = self.js("""(function(){var M=window.__mpp, r={url:location.href, titulos:[], listas:[]};
+          [].slice.call(document.querySelectorAll('label,span,b,strong,h5,h6,td,p')).filter(M.vis).forEach(function(e){
+            var t=M.texto(e); if(t && t.length<60 && !e.querySelector('label,span') && r.titulos.indexOf(t)<0) r.titulos.push(t);});
+          for(var i=0;i<12;i++){var c=M.campo('#'+i); if(!c) break; r.listas.push(M.texto(c).slice(0,80));}
+          r.titulos=r.titulos.slice(0,150); return r;})()""")
+        if datos:
+            try:
+                (self.dir / "pantalla.json").write_text(json.dumps(datos, ensure_ascii=False, indent=1), encoding="utf-8")
+            except OSError:
+                pass
 
     def _guardar_bitacora(self) -> None:
         try:
