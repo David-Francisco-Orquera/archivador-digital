@@ -20,7 +20,7 @@ from piezas import ventana_qt as vq
 from piezas.caducidad import Caducidad
 from piezas.diagnostico import Diagnostico
 
-from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, ficticio, fuentes, nucleo, pagos_smartgob, pantalla, sercop, servidor, smartgob, vista_excel  # noqa: F401
+from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, ficticio, fuentes, novedades, nucleo, pagos_smartgob, pantalla, sercop, servidor, smartgob, vista_excel  # noqa: F401
 
 rutas.NOMBRE = NOMBRE
 FILTRO_XLSX = "Excel (*.xlsx *.xlsm)"
@@ -234,12 +234,14 @@ class Ventana(vq.VentanaBase):
             "tablero": pantalla.acceso("▦", "Tablero", "El avance de cada parroquia, en tarjetas"),
             "comparar": pantalla.acceso("⇆", "Obras junto al Excel", "Cada obra al lado de su fila en la hoja"),
             "reparar": pantalla.acceso("✚", "Reparar Excel", "Arregla fórmulas y totales en una copia"),
+            "novedades": pantalla.acceso("✦", "Novedades", "Lo nuevo de las fuentes: usted elige qué se agrega"),
             "exportar": pantalla.acceso("⭳", "Exportar Excel", "Guarda copias actualizadas de sus matrices"),
         }
         self.accesos["tablero"].clicked.connect(lambda: self.abrir_tablero())
         self.accesos["comparar"].clicked.connect(lambda: self.abrir_tablero("/comparar"))
         self.accesos["reparar"].clicked.connect(lambda: self.abrir_tablero("/reparar"))
         self.accesos["exportar"].clicked.connect(self.exportar)
+        self.accesos["novedades"].clicked.connect(self.ver_novedades)
         self.caja_accesos = QWidget()
         self.caja_accesos.setLayout(accesos)
         accesos.setContentsMargins(0, 0, 0, 0)
@@ -522,7 +524,9 @@ class Ventana(vq.VentanaBase):
 
     def _exportar_desde_tablero(self):
         """La llama el tablero (desde el hilo del servidor): exporta todas las matrices y abre la carpeta."""
-        hechos = nucleo.exportar_todo(self.servidor.estado.proyecto, rutas.carpeta_trabajo() / "Exportados")
+        p = self.servidor.estado.proyecto
+        hechos = nucleo.exportar_todo(p, rutas.carpeta_trabajo() / "Exportados",
+                                      novedades.calcular(p, self._ruta("smartgob")))
         if hechos:
             self._abrir_archivo(hechos[0].parent)
         return hechos
@@ -617,6 +621,13 @@ class Ventana(vq.VentanaBase):
         if pistas:
             lineas.append(f"<span style='color:#7c3aed'>●</span> {pistas} procesos del portal parecen del Presupuesto "
                           "Participativo pero no están en la matriz (ver «Alertas» en el tablero).")
+        try:
+            n_nuevas = len(novedades.nuevas(novedades.calcular(p, self._ruta("smartgob"))))
+        except Exception:  # noqa: BLE001
+            n_nuevas = 0
+        if n_nuevas:
+            lineas.append(f"<span style='color:#2563eb'>●</span> <b>{n_nuevas} novedades</b> de las fuentes (SERCOP, "
+                          "SmartGob, FI) todavía no están en su matriz. Use «Novedades» para elegir cuáles se agregan.")
         if p.avisos:
             lineas.append(pantalla.span(" ".join(p.avisos), "texto2"))
         self.resumen_txt.setText("<br>".join(lineas))
@@ -903,7 +914,87 @@ class Ventana(vq.VentanaBase):
         def listo(hechos):
             self.estado.setText(f"Exportado: {', '.join(Path(h).name for h in hechos)}")
             self.abrir(carpeta)
-        self.en_segundo_plano(lambda t: nucleo.exportar_todo(proy, carpeta), al_terminar=listo)
+        sg = self._ruta("smartgob")
+        self.en_segundo_plano(lambda t: nucleo.exportar_todo(proy, carpeta, novedades.calcular(proy, sg)),
+                              al_terminar=listo)
+
+    # ------------------------------------------------------------ novedades
+    def ver_novedades(self):
+        if not self.proy:
+            return self.aviso("Primero elija la matriz de parroquias (recuadro 1) y pulse «Ver mi tablero».")
+        proy, sg = self.proy, self._ruta("smartgob")
+        self.en_segundo_plano(lambda t: novedades.calcular(proy, sg), al_terminar=self._mostrar_novedades)
+
+    def _mostrar_novedades(self, novs: list):
+        from PySide6.QtWidgets import QCheckBox, QDialog, QDialogButtonBox
+        if not novs:
+            return self.aviso("No hay novedades: todo lo que dicen sus fuentes (SERCOP, SmartGob, FI) ya está escrito en "
+                              "su matriz.\n\nPara tener más, actualice el SERCOP (recuadro 4) o traiga SmartGob (recuadro 5).")
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Novedades de las fuentes")
+        dlg.resize(1150, 640)
+        lo = QVBoxLayout(dlg)
+        info = QLabel("Marque lo que quiere <b>agregar a su matriz</b>. Al pulsar «Exportar Excel» la copia sale con esas "
+                      "líneas en la observación del año (en celeste) y una hoja NOVEDADES AGREGADAS. Lo que deje sin "
+                      "marcar queda como «no agregar» y no se vuelve a mostrar como nuevo. Su Excel original no se toca.")
+        info.setWordWrap(True)
+        lo.addWidget(info)
+        ver_todo = QCheckBox("Ver también las que ya decidí antes")
+        lo.addWidget(ver_todo)
+        cab = ["Agregar", "Fuente", "Parroquia", "Fila", "Obra", "Año", "Se agregaría", "Hoy dice la observación"]
+        t = QTableWidget(0, len(cab))
+        t.setHorizontalHeaderLabels(cab)
+        t.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        t.setWordWrap(True)
+        for j, w in enumerate((60, 75, 110, 45, 260, 50, 380, 220)):
+            t.setColumnWidth(j, w)
+        t.horizontalHeader().setStretchLastSection(True)
+        lo.addWidget(t, 1)
+        cuenta = QLabel()
+        lo.addWidget(cuenta)
+
+        def llenar():
+            lista = novs if ver_todo.isChecked() else [n for n in novs if not n.decision]
+            t.setRowCount(0)
+            for n in lista:
+                i = t.rowCount()
+                t.insertRow(i)
+                chk = QTableWidgetItem()
+                chk.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
+                chk.setCheckState(Qt.Checked if n.decision in ("", "si") else Qt.Unchecked)
+                chk.setData(Qt.UserRole, n.clave)
+                t.setItem(i, 0, chk)
+                for j, v in enumerate((n.fuente, n.parroquia, str(n.fila), n.obra, str(n.anio), n.texto,
+                                       n.actual), 1):
+                    t.setItem(i, j, QTableWidgetItem(v))
+            t.resizeRowsToContents()
+            nuevas = sum(1 for n in novs if not n.decision)
+            cuenta.setText(f"{nuevas} nuevas · {len(novs) - nuevas} ya decididas · {len(novs)} en total")
+        ver_todo.toggled.connect(lambda _x: llenar())
+        llenar()
+        fila_b = QHBoxLayout()
+        for texto, estado in (("Marcar todas", Qt.Checked), ("Quitar todas", Qt.Unchecked)):
+            b = QPushButton(texto)
+            b.clicked.connect(lambda _c=False, e=estado: [t.item(i, 0).setCheckState(e) for i in range(t.rowCount())])
+            fila_b.addWidget(b)
+        fila_b.addStretch(1)
+        botones = QDialogButtonBox()
+        guardar = botones.addButton("Guardar mi elección", QDialogButtonBox.AcceptRole)
+        botones.addButton("Cancelar", QDialogButtonBox.RejectRole)
+        guardar.setDefault(True)
+        botones.accepted.connect(dlg.accept)
+        botones.rejected.connect(dlg.reject)
+        fila_b.addWidget(botones)
+        lo.addLayout(fila_b)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        cambios = {t.item(i, 0).data(Qt.UserRole): ("si" if t.item(i, 0).checkState() == Qt.Checked else "no")
+                   for i in range(t.rowCount())}
+        novedades.guardar_decisiones(cambios)
+        si = sum(1 for v in cambios.values() if v == "si")
+        self.estado.setText(f"Novedades: {si} para agregar, {len(cambios) - si} no.")
+        if self.pregunta(f"Listo: {si} novedades quedan para agregar.\n\n¿Exporto ahora su matriz con ellas?"):
+            self.exportar()
 
 
 def diagnostico(silencioso: bool) -> int:

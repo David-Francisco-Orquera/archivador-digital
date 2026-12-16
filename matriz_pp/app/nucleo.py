@@ -245,7 +245,7 @@ def recortar_filas_vacias(ws, margen: int = 10) -> int:
     return 0
 
 
-def exportar(p: Proyecto, salida) -> Path:
+def exportar(p: Proyecto, salida, novedades=None) -> Path:
     """COPIA del Excel de parroquias con el mismo formato y fórmulas + notas del SERCOP + hojas nuevas al final
     (RESUMEN TABLERO, CRUCE SERCOP, SERCOP NO EN MATRIZ, POSIBLES ERRORES, FI VS MATRIZ y TABLERO <hoja> para las
     hojas que no son de una parroquia, como PUEBLOS Y NACIONALIDADES) con el formato del tablero."""
@@ -266,6 +266,9 @@ def exportar(p: Proyecto, salida) -> Path:
                  f"Fecha: {r['sercop_fecha']}  Tipo: {r['sercop_tipo']}")
         if celda.comment is None:
             celda.comment = Comment(texto, "Matriz PP", width=320, height=130)
+    if novedades:                                  # lo que usted marcó «agregar» en Novedades
+        from . import novedades as N
+        N.aplicar(wb, novedades, p)
     for ws in wb.worksheets:
         recortar_filas_vacias(ws)
     # hojas nuevas al final, con el formato del tablero (mismos estados, colores y palabras)
@@ -315,12 +318,12 @@ def exportar_contratos(p: Proyecto, salida) -> Path | None:
     return salida
 
 
-def exportar_todo(p: Proyecto, carpeta) -> list[Path]:
+def exportar_todo(p: Proyecto, carpeta, novedades=None) -> list[Path]:
     """Todas las matrices cargadas salen corregidas y con sus fuentes (hoy 2; a futuro las 5 de la Dirección).
     Los FI son solo datos de entrada: no se exportan."""
     hora = dt.datetime.now().strftime("%Y-%m-%d %H%M")
     carpeta = Path(carpeta)
-    hechos = [exportar(p, carpeta / f"{nombre_base(p.ruta_parroquias)} actualizado {hora}.xlsx")]
+    hechos = [exportar(p, carpeta / f"{nombre_base(p.ruta_parroquias)} actualizado {hora}.xlsx", novedades)]
     c = exportar_contratos(p, carpeta / f"{nombre_base(p.ruta_contratos)} actualizado {hora}.xlsx") \
         if p.ruta_contratos else None
     return hechos + ([c] if c else [])

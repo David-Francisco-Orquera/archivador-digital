@@ -42,6 +42,12 @@ lo encuentra, se lo pide en un cartel azul y sigue. También puede usar Excel ba
 «Usar archivos...». «Excel de pagos» arma una pestaña por parroquia (estado real de pago de cada
 obra) y al final ARRASTRES: parroquias contra años 2020 a 2026.
 
+NOVEDADES
+«Novedades» muestra lo que el SERCOP, SmartGob y los FI dicen de cada obra y todavía no está escrito en
+su matriz. Marque lo que quiere agregar y pulse «Guardar mi elección». Al «Exportar Excel» la copia sale
+con esas líneas en la observación del año (celda celeste) y la hoja NOVEDADES AGREGADAS. No cambia
+valores ni fórmulas. La próxima vez solo le muestra lo nuevo. Su Excel original no se toca.
+
 ACTUALIZAR
 Doble clic en actualizar.bat (o menú Ayuda > Buscar actualización). Baja la versión nueva, cierra
 el programa, cambia los archivos y lo vuelve a abrir. Sus datos (Documentos\\{NOMBRE}) no se tocan.

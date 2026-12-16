@@ -687,3 +687,52 @@ def test_pagos_smartgob_excel_por_parroquia_y_arrastres(tmp_path):
         otro = tmp_path / "otro.xlsx"
         openpyxl.Workbook().save(otro)
         P.armar_excel([str(otro)], tmp_path / "Exportados")
+
+
+# ------------------------------------------------------------------ novedades de las fuentes
+def test_novedades_se_eligen_y_se_agregan_al_exportar(tmp_path, datos):
+    from app import novedades as N
+    from app import nucleo
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
+    rep = _reporte_smartgob(tmp_path / "aux 2026.xlsx")
+    wb = openpyxl.load_workbook(rep)                       # el reporte ficticio habla del contrato de la matriz
+    for fila in wb.active.iter_rows():
+        for c in fila:
+            if isinstance(c.value, str):
+                c.value = c.value.replace("DA-UEC-2025-901", "DA-UEC-2099-001")
+    wb.save(rep)
+    novs = N.calcular(p, [str(rep)])
+    sg = [n for n in novs if n.fuente == "SmartGob"]
+    assert sg and "DA-UEC-2099-001" in sg[0].texto and "pagado $ 4,000.00 de $ 10,000.00" in sg[0].texto
+    assert all(not n.decision for n in novs) and N.nuevas(novs) == novs
+    N.guardar_decisiones({sg[0].clave: "si"} | {n.clave: "no" for n in novs if n is not sg[0]})
+    novs = N.calcular(p, [str(rep)])
+    assert N.nuevas(novs) == []                            # ya decididas: no salen como nuevas
+    [hecho] = nucleo.exportar_todo(p, tmp_path / "Exportados", novs)[:1]
+    out = openpyxl.load_workbook(hecho)
+    o = next(o for o in p.obras if o.id == sg[0].obra_id)
+    celda = out[o.hoja].cell(o.fila, o.col_obs[sg[0].anio])
+    assert sg[0].texto in celda.value and celda.fill.fgColor.rgb.endswith(N.AGREGADO)
+    assert "NOVEDADES AGREGADAS" in out.sheetnames
+    original = openpyxl.load_workbook(datos["parroquias"])                    # el original no se toca
+    assert sg[0].texto not in str(original[o.hoja].cell(o.fila, o.col_obs[sg[0].anio]).value)
+
+
+def test_ventana_novedades_guarda_la_eleccion(datos, monkeypatch):
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication, QDialog
+    app = QApplication.instance() or QApplication([])  # noqa: F841
+    from app import novedades as N
+    from app import nucleo, ventana
+    w = ventana.Ventana()
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
+    monkeypatch.setattr(ventana.Ventana, "aviso", lambda *a, **k: None)
+    monkeypatch.setattr(ventana.Ventana, "pregunta", lambda *a, **k: False)
+    w.mostrar(p)
+    nov = N.Novedad("clave-prueba", p.obras[0].id, p.obras[0].parroquia, p.obras[0].hoja, p.obras[0].fila, 2025,
+                    p.obras[0].obra, "SERCOP", "SERCOP ficticio: adjudicado")
+    monkeypatch.setattr(QDialog, "exec", lambda self: QDialog.Accepted)
+    w._mostrar_novedades([nov])
+    assert N.leer_decisiones()["clave-prueba"]["decision"] == "si"
+    w.close()
