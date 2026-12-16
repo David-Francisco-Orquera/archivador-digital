@@ -974,3 +974,28 @@ def test_reporte_bce_sin_fecha_por_monto_del_convenio(tmp_path):
     _docx(idx, [["30", "Estudios definitivos (USD 499.440,98)", "", "No ubicado", ""]])
     r = crearEntrega(idx, [tmp_path / "o"], tmp_path / "E2")["resultados"]
     assert "dato del convenio" not in r[0].observacion, r[0].observacion
+
+
+def test_monto_del_bce_con_ocr_malo():
+    """Texto real de la última hoja de «movientos BCE pg36.pdf» (David 2026-12-16): el monto sale
+    «51,562.0_Q,» y no trae «Ref.: 2023/1755» ni el convenio. La hoja 1 es el comprobante."""
+    from salida import extraer_documento as ed
+    banco = ("Direcc1·0\n·\nd S\nB\nn e ervicios ancanos: otes por\n"
+             "BANCO CENTRAL DEL ECUADOR Fecha: 17-8-2023\nHora: 16:48:19\n"
+             "Movimientos MUN. IBARRA usuario: X 41220004\n!comprobante Referencia V r\n"
+             "Transferencias 1i--- 1 Ref.: 2023/1740 n 2023-08-16 N/DEBITO 875241\n"
+             "I PROVINCIAL DE SEUNDA ETAPA 14:51:23.0 N/DEBITO _ 875242 875242 SPL "
+             "51,562.0_Q, ---\" 6,685,548.75 IMBABURA SALINAS")
+    otra = banco.replace("51,562.0_Q,", "1,743.66")
+    comprobante = ("0000001\nGOBIERNO AUTONOMO SAN MIGUEL DE IBARRA\nC EGRES0/2023/1755\n"
+                   "Compro ante: CE\nBCE MUN. IBARRA Cta 47220004\nFecha: 14/08/2023\n"
+                   "CONVENIO NO. 19-GPI-PS-2023 Monto 51,562.00")
+    datos = ed.datosDelConvenio(["Certificación Nro. 000301 (USD 51.562,00)"], "19-GPI-PS-2023")
+    pal = ed.palabrasCita("Reporte BCE", ["19-GPI-PS-2023"])
+    assert [i for i, _ in ed.hojasPorDatos(pal, datos, [comprobante, otra, banco])] == [2]
+    # la hoja del banco empieza su propio documento (no se «amplía» hacia un acta anterior) y su
+    # columna «Comprobante» no la vuelve comprobante
+    assert ed.pareceInicio(banco) and not ed._esComprobante(banco) and ed._esComprobante(comprobante)
+    assert ed.tieneMontoOcr("_51_562_00_", ed.textoNorm("SPL 51,562.0_Q, ---"))
+    assert not ed.tieneMontoOcr("_51_562_00_", ed.textoNorm("SPL 151,562.00"))
+    assert not ed.tieneMontoOcr("_51_562_00_", ed.textoNorm("SPL 51,562.08"))

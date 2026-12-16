@@ -921,7 +921,8 @@ def _porEncabezadoYDatos(ent: EntradaIndice, palabras, buscador: "Buscador",
     for p in pdfs:
         todo = lector.claveTodo(p)
         if not any(ed.tieneDato(ed.claveCodigo(k), todo) or ed.tieneDato(k, todo)
-                   for k, _ in buscador.datos_convenio):
+                   or (v.startswith("USD") and ed.tieneMontoOcr(k, todo))
+                   for k, v in buscador.datos_convenio):
             continue
         leido = lector.documentos(p)
         if isinstance(leido, Exception):
