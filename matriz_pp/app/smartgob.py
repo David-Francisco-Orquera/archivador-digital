@@ -67,10 +67,16 @@ JS = r"""
  M.clic = function(e){ try { e.scrollIntoView({block:'center'}); } catch(x){}
    ['pointerdown','mousedown','pointerup','mouseup','click'].forEach(function(t){
      e.dispatchEvent(new MouseEvent(t, {bubbles:true, cancelable:true, view:window})); }); return true; };
- var CTRL = 'p-dropdown,.p-dropdown,p-multiselect,.p-multiselect,p-select,.p-select,select,ng-select,.ng-select,[role=combobox],input:not([type=hidden]):not([type=checkbox])';
+ var LISTAS = 'p-dropdown,.p-dropdown,p-multiselect,.p-multiselect,p-select,.p-select,select,ng-select,.ng-select,p-autocomplete,.p-autocomplete';
+ var CTRL = 'p-autocomplete,.p-autocomplete,p-dropdown,.p-dropdown,p-multiselect,.p-multiselect,p-select,.p-select,select,ng-select,.ng-select,[role=combobox],input:not([type=hidden]):not([type=checkbox])';
  M.campo = function(titulo){
+   if (titulo === '@tipo') {                         // el campo que ya dice «auxiliares de egresos»
+     var xs = [].slice.call(document.querySelectorAll(LISTAS + ',input:not([type=hidden]):not([type=checkbox])')).filter(M.vis);
+     for (var j = 0; j < xs.length; j++) { var v = M.n((xs[j].value || '') + ' ' + (xs[j].innerText || xs[j].textContent || ''));
+       if (v.indexOf('AUXILIAR') >= 0 && v.indexOf('EGRESO') >= 0) return xs[j].closest(LISTAS) || xs[j]; }
+     return null; }
    if (String(titulo).charAt(0) === '#') {           // el n-ésimo campo de lista de la pantalla
-     var ls = [].slice.call(document.querySelectorAll('p-dropdown,.p-dropdown,p-multiselect,.p-multiselect,p-select,.p-select,select,ng-select,.ng-select'))
+     var ls = [].slice.call(document.querySelectorAll(LISTAS))
        .filter(M.vis).filter(function(e, i, a){ return !a.some(function(o){ return o !== e && o.contains(e); }); });
      return ls[parseInt(String(titulo).slice(1), 10)] || null; }
    var t = M.n(titulo).replace(/:$/,''), cands = [].slice.call(document.querySelectorAll('label,span,div,p,b,strong,h5,h6,td'))
@@ -82,7 +88,7 @@ JS = r"""
    for (var i = 0; i < todos.length; i++) {
      var c = todos[i];
      if (lab.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING && !lab.contains(c)) {
-       var dentro = c.closest('p-dropdown,.p-dropdown,p-multiselect,.p-multiselect,p-select,.p-select,ng-select,.ng-select');
+       var dentro = c.closest(LISTAS.replace(',select,', ','));
        return dentro || c; } }
    return null; };
  M.valor = function(titulo){ var c = M.campo(titulo); if (!c) return null;
@@ -91,6 +97,7 @@ JS = r"""
    var l = c.querySelector('.p-dropdown-label,.p-multiselect-label,.p-select-label,.ng-value-label,input'); return M.texto(l || c); };
  M.abrir = function(titulo){ var c = M.campo(titulo); if (!c) return 'sin campo';
    if (c.tagName === 'SELECT') return 'select';
+   var inp = c.tagName === 'INPUT' ? c : c.querySelector('input:not([type=hidden])'); if (inp) { try { inp.focus(); } catch(x){} }
    var t = c.querySelector('.p-dropdown-trigger,.p-multiselect-trigger,.p-select-dropdown,.ng-arrow-wrapper') || c; M.clic(t); return 'ok'; };
  M.panel = function(){ var p = [].slice.call(document.querySelectorAll(
    '.p-dropdown-panel,.p-multiselect-panel,.p-select-overlay,.p-overlay,.ng-dropdown-panel,.cdk-overlay-pane,[role=listbox]')).filter(M.vis);
@@ -322,9 +329,14 @@ class Recorrido:
             self.dormir(0.7)
 
     def es_la_pantalla(self) -> bool:
-        """True si es la pantalla de Reportes financieros: su «Tipo de Reporte» trae el de auxiliares de egresos."""
+        """True si es la pantalla de Reportes (la de adentro, con «Generar Reporte(EXCEL)» y «Partidas»)."""
         if not self.en_reportes():
             return False
+        self._cerrar_menu()
+        if self.js("window.__mpp.hay('Generar Reporte(EXCEL)') && window.__mpp.hay('Partidas')"):
+            if self.js("window.__mpp.campo('@tipo') !== null"):
+                self.t_tipo = "@tipo"
+            return True
         self._cerrar_lista()                  # por si quedó abierto el menú o una lista
         self.esperar("window.__mpp.campo('#0') !== null", 10)
         for t in [self.t_tipo] + [x for x in TITULOS_TIPO if x != self.t_tipo]:
@@ -459,6 +471,13 @@ class Recorrido:
             raise RuntimeError(f"En «{titulo}» no encontré «{texto}».")
         return elegidas
 
+    def _cerrar_menu(self) -> None:
+        """Cierra el menú de la izquierda si quedó abierto (clic en un espacio vacío de la pantalla)."""
+        self.js("""(function(){var M=window.__mpp; var m=[].slice.call(document.querySelectorAll('a,li,span,div'))
+          .filter(function(x){return M.vis(x) && /^(INICIAR SOLICITUD|MANTENIMIENTOS|BANDEJA DE TAREAS)$/.test(M.texto(x));});
+          if(!m.length) return false; var e=document.elementFromPoint(Math.max(window.innerWidth-40,400),
+          Math.min(window.innerHeight-20,700)) || document.body; M.clic(e); return true;})()""")
+
     def _cerrar_lista(self) -> None:
         for tipo in ("keyDown", "keyUp"):
             try:
@@ -545,12 +564,20 @@ class Recorrido:
 
     def llenar(self, anio: str) -> None:
         aj = self.aj
+        self._cerrar_menu()
         self.decir(f"Año {anio}: eligiendo el tipo de reporte...")
-        if not es_el_reporte(self.js(f"window.__mpp.valor({json.dumps(self.t_tipo)})") or ""):
-            tipo = next((o for o in self.opciones_de(self.t_tipo, "AUXILIAR") if es_el_reporte(o)), None)
-            if not tipo:
+        if self.js("window.__mpp.campo('@tipo') === null"):       # todavía no dice «auxiliares de egresos»
+            hecho = False
+            for t in [self.t_tipo] + [x for x in TITULOS_TIPO if x != self.t_tipo]:
+                if t == "@tipo" or self.js(f"window.__mpp.campo({json.dumps(t)}) === null"):
+                    continue
+                tipo = next((o for o in self.opciones_de(t, "AUXILIAR") if es_el_reporte(o)), None)
+                if tipo:
+                    self.elegir(t, tipo)
+                    hecho = True
+                    break
+            if not hecho:
                 raise RuntimeError("En «Tipo de Reporte» no encontré el reporte de auxiliares de egresos.")
-            self.elegir(self.t_tipo, tipo)
         self.decir(f"Año {anio}: período, presupuesto de egresos, función y programa...")
         self.elegir(self.titulo("periodo"), anio)
         self.elegir(self.titulo("presupuesto"), aj["presupuesto"])
