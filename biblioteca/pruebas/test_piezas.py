@@ -296,6 +296,36 @@ def test_argumentos_sin_consola(tmp_path):
     assert "pytesseract" in a  # sin Tesseract se excluye
 
 
+def test_sin_consola_navegador_visible(monkeypatch):
+    """Sin consola siempre; la ventana de un navegador se muestra (antes SW_HIDE la escondía)."""
+    import subprocess
+    from piezas import sin_consola
+
+    class SI:
+        dwFlags = 0
+        wShowWindow = None
+    monkeypatch.setattr(sin_consola.os, "name", "nt")
+    monkeypatch.setattr(subprocess, "STARTUPINFO", SI, raising=False)
+    monkeypatch.setattr(subprocess, "STARTF_USESHOWWINDOW", 1, raising=False)
+    oculto, visible = sin_consola._opciones({}), sin_consola._opciones({}, visible=True)
+    assert oculto["creationflags"] & sin_consola.CREATE_NO_WINDOW and oculto["startupinfo"].wShowWindow == 0
+    assert visible["creationflags"] & sin_consola.CREATE_NO_WINDOW and visible["startupinfo"].wShowWindow == 1
+
+
+def test_navegador_cdp_se_abre_visible(monkeypatch, tmp_path):
+    from piezas import cdp, sin_consola
+    visto = {}
+
+    def falso(args, **kw):
+        visto.update(kw)
+        raise RuntimeError("alto")
+    monkeypatch.setattr(sin_consola, "abrir", falso)
+    monkeypatch.setenv("EXPLORADOR_NAVEGADOR_EXE", str(tmp_path / "brave.exe"))
+    with pytest.raises(RuntimeError):
+        cdp.Navegador(tmp_path / "perfil", tmp_path / "bajadas").abrir()
+    assert visto.get("visible") is True
+
+
 def test_actualizar_ps1_con_bom():
     from piezas.empaquetar import BIBLIOTECA
     assert (BIBLIOTECA / "actualizador" / "actualizar.ps1").read_bytes()[:3] == b"\xef\xbb\xbf"

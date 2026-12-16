@@ -231,6 +231,7 @@ class Recorrido:
                         self.js(f"window.__mpp.entrar({json.dumps(u)}, {json.dumps(c)})")
                         self.dormir(6)
                         continue
+                self.nav.al_frente()
                 self.decir("Entre con su usuario y clave en esta ventana. Después el programa sigue solo.")
             elif self.js("window.__mpp.hay('Reportes') || window.__mpp.hay('Bandeja de tareas') || "
                          "window.__mpp.hay('Buenas')") and "/planificacion" in (self.js("location.href") or ""):
@@ -281,6 +282,7 @@ class Recorrido:
                 if self.en_reportes():
                     self._recordar_reportes()
                     return
+        self.nav.al_frente()
         self.decir("No encontré Reportes en el menú. Ábralo usted: menú ⋮ > Reportes > Reportes. "
                    "El programa sigue solo cuando aparezca la pantalla.")
         if not self.esperar("window.__mpp.campo('Tipo de Reporte:') !== null", ESPERA_ENTRADA, 2):

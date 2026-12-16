@@ -18,7 +18,7 @@ código hasta que se decida pasarlos a la biblioteca.
 | Pieza | Qué hace | Salió de | Lo usan hoy |
 |---|---|---|---|
 | `rutas.py` | Carpeta del programa (con o sin .exe), archivos empaquetados, carpeta Documentos real (aunque esté en OneDrive), carpeta de trabajo `Documentos\<Programa>` que no se pierde al actualizar, nombre de archivo seguro, log | Generador de convenios, Base de convenios | todos (cada uno con su copia) |
-| `sin_consola.py` | Ejecuta otros programas (Tesseract, LibreOffice, PowerShell) **sin ventana negra**, y los deja anotados para cerrarlos | Base de convenios | Base de convenios, Generador |
+| `sin_consola.py` | Ejecuta otros programas (Tesseract, LibreOffice, PowerShell) **sin ventana negra**, y los deja anotados para cerrarlos; `abrir(..., visible=True)` para un navegador que la persona tiene que ver | Base de convenios | Base de convenios, Generador |
 | `cierre.py` | Cierre **de verdad**: para hilos, termina procesos hijos, cierra Word/Excel abiertos por el programa, suelta archivos; `salida_final()` garantiza que el .exe no queda en segundo plano | regla de David 2026-11-20 (nuevo) | — (programas nuevos) |
 | `ocr.py` | OCR en español con Tesseract portable: imagen, página de PDF, o palabras con posición (para tablas) | Base de convenios | Base de convenios, Archivador, Generador (memorando) |
 | `office.py` | Word/Excel por COM sin mostrarlos y sin dejarlos abiertos; Word→PDF, .doc→.docx (Word o LibreOffice), contar páginas, recalcular un .xlsx editado con openpyxl (Excel o LibreOffice) | Generador de convenios, Base de convenios | Generador, Base de convenios, Matriz PP |

@@ -241,7 +241,7 @@ class Navegador:
         args = [self.exe, f"--remote-debugging-port={puerto}", f"--user-data-dir={self.perfil}", "--no-first-run",
                 "--no-default-browser-check", "--disable-popup-blocking", f"--window-size={self.ancho},{self.alto}",
                 "about:blank"]
-        self.proc = sin_consola.abrir(args)
+        self.proc = sin_consola.abrir(args, visible=True)      # sin visible la ventana del navegador quedaba oculta
         info = None
         fin = time.monotonic() + espera
         while time.monotonic() < fin and info is None:
@@ -272,7 +272,22 @@ class Navegador:
                                                          "downloadPath": str(self.descargas.resolve())})
         except CDPError:
             pass
+        self.al_frente()
         return self.tab
+
+    def al_frente(self) -> None:
+        """Pone la ventana del navegador adelante y sin minimizar, para que la persona vea el recorrido."""
+        if self.tab is None:
+            return
+        try:
+            if self.raiz is not None:
+                info = self.tab.llamar("Browser.getWindowForTarget", {}, 5)
+                if info.get("windowId"):
+                    self.tab.llamar("Browser.setWindowBounds", {"windowId": info["windowId"],
+                                                                "bounds": {"windowState": "normal"}}, 5)
+            self.tab.llamar("Page.bringToFront", {}, 5)
+        except (CDPError, OSError):
+            pass
 
     def cerrar(self) -> None:
         for p in (self.tab, self.raiz):
