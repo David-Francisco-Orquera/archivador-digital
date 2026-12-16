@@ -812,6 +812,50 @@ def detectarDocumentos(parrafos: list[Parrafo], datos: dict, reglas: dict | None
     return [d for d in lista if d.menciones]
 
 
+# «Visitas técnicas: No requeridas», «no se realizaron visitas», «sin visita técnica»...
+_RE_SIN_VISITA = re.compile(
+    r"visitas?\s+tecnicas?\W{0,8}(?:no\b|ningun|sin\b)|"
+    r"\bno\s+(?:se\s+)?(?:realiz|efectu|hub|hiz|requiri|fue\s+necesari)\w*\s+(?:\w+\s+){0,2}visitas?|"
+    r"\bsin\s+(?:realizar\s+)?(?:\w+\s+)?visitas?|\bninguna\s+visita")
+# otros documentos: si uno de estos queda más cerca de la fecha que «visita», la fecha es de ese
+_RE_OTRO_DOC = re.compile(r"\b(?:actas?\s+de\s+(?!(?:la\s+)?visita)|recepcion|oficio|memorando|contrato|"
+                          r"convenio|comprobante|factura|resolucion|certificacion|planilla)")
+
+
+def fechasDeVisita(texto: str) -> list[_dt.date]:
+    """Fechas que son de una visita técnica, no solo fechas que aparecen junto a esas palabras.
+
+    Caso David 2026-12-16: la fila «Visitas técnicas: | No requeridas: análisis documental. La
+    existencia de la obra consta en el acta de recepción provisional (firmada el 15/04/2026)…»
+    armaba un «Acta de la visita técnica del 15/04/2026» que no existe. Ahora: si el texto dice
+    que no hubo visitas no sale ninguna; y cada fecha tiene que estar en la misma frase que
+    «visita» y más cerca de esa palabra que de otro documento (acta de recepción, oficio…)."""
+    tn = _sinTildes(texto or "").lower()
+    if _RE_SIN_VISITA.search(tn):
+        return []
+    fines = _finesFrase(tn) + [len(tn)]
+    visitas = [m.start() for m in re.finditer(r"visita", tn)]
+    otros = [m.start() for m in _RE_OTRO_DOC.finditer(tn)]
+    salida: list[_dt.date] = []
+    for f in fechasDe(texto):
+        posiciones = [m.start() for m in _RE_FECHA.finditer(tn) if _fechaDeMatch(m) == f]
+        if not posiciones:     # «08 y 15/10/2026»: el primer día no tiene su propio match
+            posiciones = [m.start() for m in re.finditer(r"\b\d{1,2}\s+y\s+\d{1,2}", tn)]
+        for pos in posiciones:
+            ini = max([x + 1 for x in fines if x < pos], default=0)
+            fin = min(x for x in fines if x >= pos)
+            dv = [abs(v - pos) for v in visitas if ini <= v < fin]
+            if not dv:
+                continue
+            do = [abs(o - pos) for o in otros if ini <= o < fin]
+            if do and min(do) < min(dv):
+                continue
+            if f not in salida:
+                salida.append(f)
+            break
+    return salida
+
+
 def _documentosPropios(parrafos: list[Parrafo], lista: list[DocCitado]) -> None:
     """Visitas técnicas (una por fecha) e inspección en territorio / memoria fotográfica."""
     visitas: dict[_dt.date, DocCitado] = {}
@@ -820,7 +864,7 @@ def _documentosPropios(parrafos: list[Parrafo], lista: list[DocCitado]) -> None:
         t = p.texto
         tn = _sinTildes(t).lower()
         if "visita" in tn and "tecnica" in tn:
-            for f in fechasDe(t):
+            for f in fechasDeVisita(t):
                 if f.year < 2023 and p.seccion != 0:
                     continue
                 if f not in visitas:

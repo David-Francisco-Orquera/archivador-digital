@@ -280,3 +280,18 @@ def test_ubicador_cita_indirecta_automatica(tmp_path):
     Ubicador([c]).ubicar(d)
     assert not d.ubicaciones and "mail_gpi.pdf" in d.cita_en, (d.ubicaciones, d.cita_en)
     assert origenDe(d) == "indirecta" and celdaArchivo(d).startswith("Cita indirecta: se cita en")
+
+
+def test_visita_no_requerida_no_arma_acta():
+    """Caso David 2026-12-16: «Visitas técnicas: No requeridas … acta de recepción provisional
+    (firmada el 15/04/2026)» armaba un «Acta de la visita técnica del 15/04/2026» que no existe."""
+    import datetime as dt
+    from salida.indice_informe import fechasDeVisita
+    fila = ("Visitas técnicas: | No requeridas: análisis documental. La existencia de la obra consta en "
+            "el acta de recepción provisional (firmada el 15/04/2026) y en el acta de cierre.")
+    assert fechasDeVisita(fila) == []
+    # la fecha de otro documento en la misma frase tampoco es de una visita
+    assert fechasDeVisita("En la visita técnica se revisó el acta de recepción provisional del 15/04/2026.") == []
+    # las visitas reales siguen saliendo
+    assert fechasDeVisita("Visitas técnicas: | 08/10/2026; 15/10/2026") == [dt.date(2026, 10, 8), dt.date(2026, 10, 15)]
+    assert fechasDeVisita("El 8 de octubre de 2026 se realizó la primera visita técnica.") == [dt.date(2026, 10, 8)]
