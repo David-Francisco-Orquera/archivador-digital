@@ -37,7 +37,8 @@ PAGOS REALES (SMARTGOB)
 En el recuadro 5 «Pagos en SmartGob»: «Mi usuario...» guarda su usuario y clave SOLO en esta PC
 (cifrados con su cuenta de Windows). «Traer de SmartGob...» abre su navegador, entra, va a Reportes,
 elige el reporte de auxiliares de egresos (F211, programa 312, partidas de Presupuesto Participativo)
-y baja el Excel de cada año. Solo lee: nunca guarda, envía ni aprueba nada en SmartGob. Si algo no
+y baja el Excel de cada año en partes de 5 partidas (SmartGob deja elegir 5 a la vez): todas las
+parroquias salen solas, una parte tras otra. El Excel que viene vacío se borra solo. Solo lee: nunca guarda, envía ni aprueba nada en SmartGob. Si algo no
 lo encuentra, se lo pide en un cartel azul y sigue. También puede usar Excel bajados a mano con
 «Usar archivos...». «Excel de pagos» arma una pestaña por parroquia (estado real de pago de cada
 obra) y al final ARRASTRES: parroquias contra años 2020 a 2026.

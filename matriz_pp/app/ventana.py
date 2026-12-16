@@ -885,7 +885,8 @@ class Ventana(vq.VentanaBase):
     def _smartgob_listo(self, res: dict):
         self.tarjetas["smartgob"].boton.setEnabled(True)
         if res["archivos"]:
-            self.aj["smartgob"] = sorted({str(x) for x in res["archivos"]} | set(self._ruta("smartgob")))
+            self.aj["smartgob"] = sorted(x for x in {str(x) for x in res["archivos"]} | set(self._ruta("smartgob"))
+                                         if Path(x).exists())
             guardar_ajustes(self.aj)
             self.campos["smartgob"].setText(self._texto_ruta("smartgob"))
         self.refrescar_tarjetas()

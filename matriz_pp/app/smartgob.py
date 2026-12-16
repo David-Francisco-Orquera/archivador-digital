@@ -30,6 +30,7 @@ REPORTE = "REPORTE DE AUXILIARES DE EGRESOS POR CERTIFICACIONES Y POR COMPROMISO
 AJUSTES = {"funcion": "F211", "programa": "312", "partidas": "PRESUPUESTO PARTICIPATIVO", "presupuesto": "EGRESOS"}
 ESPERA_ENTRADA = 600          # segundos que se espera a que David entre a mano
 ESPERA_DESCARGA = 240
+POR_VEZ = 5                    # SmartGob deja elegir hasta 5 partidas por reporte
 
 # Ayudas en la página: buscar campos por su título, elegir opciones de listas (PrimeNG, select, ng-select).
 JS = r"""
@@ -347,9 +348,76 @@ class Recorrido:
         self._cerrar_lista()
         return sorted(set(ops))
 
-    def bajar(self, anio: str, i: int, n: int) -> Path | None:
+    def lista_partidas(self) -> list[str]:
+        """Todas las partidas de la lista que tienen el texto de los ajustes (p. ej. PRESUPUESTO PARTICIPATIVO)."""
+        t = _n(self.aj["partidas"])
+        if self.js("window.__mpp.abrir('Partidas')") != "ok":
+            raise RuntimeError("No encontré la lista «Partidas» en Reportes de SmartGob.")
+        self.dormir(1.2)
+        self.js(f"window.__mpp.filtrar({json.dumps(self.aj['partidas'])})")
+        self.dormir(1.5)
+        vistas: list[str] = []
+        for _ in range(40):                       # listas largas: se baja con la rueda hasta que no salgan nuevas
+            nuevas = [o["texto"] for o in (self.js("window.__mpp.opciones()") or [])
+                      if t in o["texto"] and o["texto"] not in vistas]
+            if not nuevas:
+                break
+            vistas += nuevas
+            self.js("(function(){var p=window.__mpp.panel(); if(!p) return; var w=p.querySelector("
+                    "'.p-multiselect-items-wrapper,.p-virtualscroller,.ng-dropdown-panel-items,[role=listbox]')||p;"
+                    "w.scrollTop=w.scrollTop+w.clientHeight;})()")
+            self.dormir(0.8)
+        self._cerrar_lista()
+        if not vistas:
+            raise RuntimeError(f"En «Partidas» no encontré «{self.aj['partidas']}».")
+        return vistas
+
+    def marcar_partidas(self, grupo: list[str]) -> list[str]:
+        """Deja marcadas SOLO las partidas del grupo (SmartGob deja elegir hasta 5 a la vez)."""
+        if self.js("window.__mpp.abrir('Partidas')") != "ok":
+            raise RuntimeError("No encontré la lista «Partidas» en Reportes de SmartGob.")
+        self.dormir(1.2)
+        self.js("window.__mpp.filtrar('')")          # sin filtro para poder quitar las del grupo anterior
+        self.dormir(1.0)
+        quiero = set(grupo)
+        marcadas: list[str] = []
+        for _ in range(3):
+            vistos = set()
+            for _vuelta in range(40):
+                ops = self.js("window.__mpp.opciones()") or []
+                nuevos = [o for o in ops if o["texto"] not in vistos]
+                if not nuevos:
+                    break
+                for o in nuevos:
+                    vistos.add(o["texto"])
+                    if o["marcado"] != (o["texto"] in quiero):
+                        self.js(f"window.__mpp.clicOpcion({o['i']})")
+                        self.dormir(0.3)
+                self.js("(function(){var p=window.__mpp.panel(); if(!p) return; var w=p.querySelector("
+                        "'.p-multiselect-items-wrapper,.p-virtualscroller,.ng-dropdown-panel-items,[role=listbox]')||p;"
+                        "w.scrollTop=w.scrollTop+w.clientHeight;})()")
+                self.dormir(0.6)
+            # comprobar con el filtro de cada partida (por si la lista es virtual)
+            marcadas = []
+            for nombre in grupo:
+                self.js(f"window.__mpp.filtrar({json.dumps(nombre)})")
+                self.dormir(0.8)
+                o = next((o for o in (self.js("window.__mpp.opciones()") or []) if o["texto"] == nombre), None)
+                if o and not o["marcado"]:
+                    self.js(f"window.__mpp.clicOpcion({o['i']})")
+                    self.dormir(0.5)
+                    o = next((x for x in (self.js("window.__mpp.opciones()") or []) if x["texto"] == nombre), o)
+                if o and o["marcado"]:
+                    marcadas.append(nombre)
+            if len(marcadas) == len(grupo):
+                break
+            self.js("window.__mpp.filtrar('')")
+            self.dormir(1)
+        self._cerrar_lista()
+        return marcadas
+
+    def llenar(self, anio: str) -> None:
         aj = self.aj
-        self.decir(f"Año {anio}: llenando el reporte...", i, n)
         self.elegir("Tipo de Reporte:", REPORTE)
         self.elegir("Período:", anio)
         self.esperar("window.__mpp.campo('Presupuesto de:') !== null", 15)
@@ -359,25 +427,53 @@ class Recorrido:
         self.esperar("window.__mpp.campo('Programas') !== null", 15)
         self.elegir("Programas", aj["programa"])
         self.dormir(2)
-        partidas = self.elegir("Partidas", aj["partidas"], varios=True)
-        self.decir(f"Año {anio}: {len(partidas)} partidas de Presupuesto Participativo. Generando...", i, n)
-        antes = {p.name for p in self.bajadas.glob("*")}
-        if not self.js("window.__mpp.boton('Generar Informe')"):
-            raise RuntimeError("No encontré el botón «Generar Informe».")
-        self.esperar("window.__mpp.hay('DATOS A GENERAR') || window.__mpp.hay('formatos disponibles')", 120, 1)
-        self.dormir(2)
-        if not self.js("window.__mpp.boton('Generar Reporte(EXCEL)') || window.__mpp.boton('EXCEL')"):
-            raise RuntimeError("No encontré el botón «Generar Reporte(EXCEL)».")
-        self.decir(f"Año {anio}: esperando el Excel de SmartGob...", i, n)
-        archivo = self._esperar_archivo(antes)
-        if archivo is None:
-            return None
-        destino = self.dir / f"Auxiliares egresos PP {anio}{archivo.suffix.lower()}"
-        if destino.exists():
-            destino.unlink()
-        shutil.move(str(archivo), destino)
-        (self.dir / f"Auxiliares egresos PP {anio} partidas.txt").write_text("\n".join(partidas), encoding="utf-8")
-        return destino
+
+    def bajar(self, anio: str, i: int, n: int) -> tuple[list[Path], list[str]]:
+        """Baja el reporte del año en partes de 5 partidas. Devuelve (archivos que sirven, problemas)."""
+        self.decir(f"Año {anio}: llenando el reporte...", i, n)
+        self.llenar(anio)
+        partidas = self.lista_partidas()
+        grupos = [partidas[k:k + POR_VEZ] for k in range(0, len(partidas), POR_VEZ)]
+        for viejo in self.dir.glob(f"Auxiliares egresos PP {anio}*"):     # lo de una bajada anterior del mismo año
+            viejo.unlink(missing_ok=True)
+        hechos, problemas = [], []
+        for k, grupo in enumerate(grupos, 1):
+            if self.parado():
+                break
+            etiqueta = f"Año {anio}, parte {k} de {len(grupos)}"
+            try:
+                if k > 1 and not self.js(f"window.__mpp.campo('Partidas') !== null"):
+                    self.llenar(anio)                 # el formulario se borró al generar: se vuelve a llenar
+                elegidas = self.marcar_partidas(grupo)
+                if not elegidas:
+                    problemas.append(f"{etiqueta}: no se pudieron marcar las partidas")
+                    continue
+                self.decir(f"{etiqueta}: {len(elegidas)} partidas. Generando...", i, n)
+                antes = {p.name for p in self.bajadas.glob("*")}
+                if not self.js("window.__mpp.boton('Generar Informe')"):
+                    raise RuntimeError("No encontré el botón «Generar Informe».")
+                self.esperar("window.__mpp.hay('DATOS A GENERAR') || window.__mpp.hay('formatos disponibles')", 120, 1)
+                self.dormir(2)
+                if not self.js("window.__mpp.boton('Generar Reporte(EXCEL)') || window.__mpp.boton('EXCEL')"):
+                    raise RuntimeError("No encontré el botón «Generar Reporte(EXCEL)».")
+                self.decir(f"{etiqueta}: esperando el Excel de SmartGob...", i, n)
+                archivo = self._esperar_archivo(antes)
+                if archivo is None:
+                    problemas.append(f"{etiqueta}: SmartGob no entregó el Excel a tiempo")
+                    continue
+                destino = self.dir / f"Auxiliares egresos PP {anio} parte {k:02d}{archivo.suffix.lower()}"
+                destino.unlink(missing_ok=True)
+                shutil.move(str(archivo), destino)
+                if sirve(destino):
+                    hechos.append(destino)
+                    destino.with_suffix(".txt").write_text("\n".join(elegidas), encoding="utf-8")
+                else:                                   # vacío o no es el reporte: se borra y se sigue
+                    destino.unlink(missing_ok=True)
+                    problemas.append(f"{etiqueta}: el Excel vino vacío y se borró")
+            except RuntimeError as e:
+                problemas.append(f"{etiqueta}: {e}")
+            self.dormir(1)
+        return hechos, problemas
 
     def _esperar_archivo(self, antes: set) -> Path | None:
         fin = time.monotonic() + ESPERA_DESCARGA
@@ -419,11 +515,12 @@ class Recorrido:
                     self.abrir_reportes() if not self.en_reportes() else self.js("window.__mpp.boton('Limpiar')")
                     self.dormir(2)
                 try:
-                    p = self.bajar(anio, i, len(lista))
+                    archivos, problemas = self.bajar(anio, i, len(lista))
                 except RuntimeError as e:
                     faltan.append(f"{anio}: {e}")
                     continue
-                (hechos if p else faltan).append(p if p else f"{anio}: SmartGob no entregó el Excel a tiempo")
+                hechos += archivos
+                faltan += problemas
             self.decir("Listo. Ya puede cerrar esta ventana o dejarla: el programa la cierra solo.")
             self.dormir(2)
         finally:
@@ -439,6 +536,16 @@ class Recorrido:
                 ensure_ascii=False, indent=1), encoding="utf-8")
         except OSError:
             pass
+
+
+def sirve(ruta: Path) -> bool:
+    """True si el Excel es el reporte de auxiliares y trae al menos una certificación o un movimiento."""
+    try:
+        from . import pagos_smartgob as PS
+        rep = PS.leer_reporte(ruta)
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(rep.compromisos or rep.totales)
 
 
 def _n(s) -> str:

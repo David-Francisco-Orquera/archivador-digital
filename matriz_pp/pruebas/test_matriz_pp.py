@@ -736,3 +736,17 @@ def test_ventana_novedades_guarda_la_eleccion(datos, monkeypatch):
     w._mostrar_novedades([nov])
     assert N.leer_decisiones()["clave-prueba"]["decision"] == "si"
     w.close()
+
+
+def test_smartgob_borra_el_excel_que_no_sirve_y_junta_las_partes(tmp_path):
+    from app import pagos_smartgob as P
+    from app import smartgob
+    bueno = _reporte_smartgob(tmp_path / "Auxiliares egresos PP 2026 parte 01.xlsx")
+    vacio = tmp_path / "Auxiliares egresos PP 2026 parte 02.xlsx"
+    openpyxl.Workbook().save(vacio)
+    roto = tmp_path / "Auxiliares egresos PP 2026 parte 03.xlsx"
+    roto.write_bytes(b"no es un excel")
+    assert smartgob.sirve(bueno) and not smartgob.sirve(vacio) and not smartgob.sirve(roto)
+    assert smartgob.POR_VEZ == 5
+    reps = P.leer_varios([str(bueno), str(roto), str(tmp_path / "ya borrado.xlsx")])
+    assert sum(len(r.compromisos) for r in reps) == 2 and any("no se pudo leer" in a for r in reps for a in r.avisos)

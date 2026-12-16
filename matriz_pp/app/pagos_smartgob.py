@@ -345,7 +345,14 @@ def leer_varios(archivos) -> list[Reporte]:
     """Lee varios reportes. Si dos traen el mismo año y la misma partida, vale el más nuevo."""
     reps = []
     for a in archivos:
-        reps.append(leer_reporte(a))
+        if not Path(a).exists():
+            continue                                   # se borró (vacío o reemplazado): no es un error
+        try:
+            reps.append(leer_reporte(a))
+        except Exception as e:  # noqa: BLE001  (un Excel dañado no tumba a los demás)
+            r = Reporte(Path(a))
+            r.avisos.append(f"«{Path(a).name}» no se pudo leer ({e}); no se usó.")
+            reps.append(r)
     reps.sort(key=lambda r: (r.anio, r.hasta, r.ruta.stat().st_mtime if r.ruta.exists() else 0))
     duenio: dict[tuple, Reporte] = {}
     for r in reps:
