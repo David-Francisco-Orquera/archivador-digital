@@ -878,6 +878,10 @@ def _porEncabezado(ent: EntradaIndice, buscador: "Buscador", lector: "LectorGran
     if not ed.necesarias(palabras)[0]:
         return None
     if ent.fecha is None:
+        # solo un reporte del banco; «Estudios definitivos (USD …)» sin fecha sigue por la cita
+        # indirecta (caso David 2026-12-16)
+        if not ed.esReporteBanco(palabras):
+            return None
         return _porEncabezadoYDatos(ent, palabras, buscador, lector, excluir)
     fechas = [ed.claveCodigo(f) for f in ed._fechasCita(ent.fecha)]
     pdfs = [p for _, p in buscador.por_ext.get("pdf", []) if p not in buscador.vetados and p != excluir
