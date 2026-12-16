@@ -390,6 +390,8 @@ class Buscador:
         # (salida/memoria_entrega.py); se cambia en cada fila
         self.vetados: set[Path] = set()
         self.convenio_pal: set[str] = set()   # palabras del código del convenio (029, gpi, ps…)
+        # número del convenio y montos del índice: reconocen sus hojas en un reporte del banco
+        self.datos_convenio: list[tuple[str, str]] = []
 
     def candidatos(self, pedido: Pedido) -> tuple[list[Path], str]:
         """(rutas distintas en contenido, tipo de coincidencia: exacta|tolerante|parecida|'')"""
@@ -869,11 +871,14 @@ def _porEncabezado(ent: EntradaIndice, buscador: "Buscador", lector: "LectorGran
     """Documento sin número: la hoja cuyo encabezado lleva sus palabras («Banco Central»,
     «reporte») y su fecha. Siempre «para revisar». (pdf, hojas|None, False, obs) o None."""
     from salida import extraer_documento as ed
-    if ent.fecha is None:
+    datos = buscador.datos_convenio
+    if ent.fecha is None and not datos:
         return None
     palabras = ed.palabrasCita(ent.documento, [convenio])
     if not ed.necesarias(palabras)[0]:
         return None
+    if ent.fecha is None:
+        return _porEncabezadoYDatos(ent, palabras, buscador, lector, excluir)
     fechas = [ed.claveCodigo(f) for f in ed._fechasCita(ent.fecha)]
     pdfs = [p for _, p in buscador.por_ext.get("pdf", []) if p not in buscador.vetados and p != excluir
             and (p in buscador.manuales or not any(_CARPETAS_SALIDA.match(x) for x in p.parent.parts))]
@@ -899,6 +904,46 @@ def _porEncabezado(ent: EntradaIndice, buscador: "Buscador", lector: "LectorGran
                                  f"{ed.rangoTexto(hojas)} de {len(textos)} de «{p.name}». Revise "
                                  "que sea el documento.")
     return None
+
+
+def _porEncabezadoYDatos(ent: EntradaIndice, palabras, buscador: "Buscador",
+                         lector: "LectorGrandes", excluir: Path | None = None):
+    """Sin número ni fecha en el índice («Reporte BCE»): la hoja cuyo encabezado dice lo que es y
+    que trae el número del convenio o un monto del índice. Siempre «para revisar»."""
+    from salida import extraer_documento as ed
+    pdfs = [p for _, p in buscador.por_ext.get("pdf", []) if p not in buscador.vetados and p != excluir
+            and (p in buscador.manuales or not any(_CARPETAS_SALIDA.match(x) for x in p.parent.parts))]
+    pdfs.sort(key=lambda p: (p not in buscador.manuales, buscador.orden[p]))
+    for p in pdfs:
+        todo = lector.claveTodo(p)
+        if not any(ed.tieneDato(ed.claveCodigo(k), todo) or ed.tieneDato(k, todo)
+                   for k, _ in buscador.datos_convenio):
+            continue
+        leido = lector.documentos(p)
+        if isinstance(leido, Exception):
+            continue
+        textos = leido[0]
+        if ed.esTrabajoPropio(p.name, textos[0] if textos else ""):
+            continue
+        r = _obsPorDatos(ed.hojasPorDatos(palabras, buscador.datos_convenio, textos), textos, p)
+        if r:
+            return (p,) + r
+    return None
+
+
+def _obsPorDatos(halladas: list[tuple[int, str]], textos: list[str], p: Path):
+    """(hojas|None, False, obs) para lo hallado por encabezado + dato del convenio, o None."""
+    from salida import extraer_documento as ed
+    if not halladas:
+        return None
+    hojas = [i for i, _ in halladas][:3]
+    dato = halladas[0][1]
+    if len(hojas) >= len(textos):
+        return None, False, (f"Se halló por lo que dice su encabezado y por un dato del convenio "
+                             f"({dato}) en «{p.name}»: revise que sea el documento.")
+    return hojas, False, (f"Se halló por lo que dice su encabezado y por un dato del convenio "
+                          f"({dato}): hoja {ed.rangoTexto(hojas)} de {len(textos)} de "
+                          f"«{p.name}». Revise que sea el documento.")
 
 
 def _porContenido(ent: EntradaIndice, buscador: "Buscador", lector: LectorGrandes, convenio: str,
@@ -1030,6 +1075,14 @@ def _decidirPdf(ent: EntradaIndice, ped: Pedido, origen: Path, buscador: "Buscad
                   if not (b.codigos or b.numeros or b.fecha) else
                   "no aparece su número" + (" ni su tipo y fecha" if not (b.codigos or b.numeros)
                                             else "") + " en ninguna hoja")
+    if u is None and not isinstance(leido, Exception) and not (b.codigos or b.numeros):
+        # sin número (y sin fecha que lo ubique): la hoja del reporte del banco con el número del
+        # convenio o un monto del índice (caso David 2026-12-16, «Reporte BCE»)
+        r = _obsPorDatos(ed.hojasPorDatos(ed.palabrasCita(ent.documento, [convenio]),
+                                          buscador.datos_convenio, textos), textos, origen)
+        if r is not None:
+            hojas, _seguro, obs = r
+            return ("entero", origen, obs) if hojas is None else ("paginas?", hojas, obs)
     if u is None:
         if citas <= 1 and n <= ed.MAXIMO_COPIA_ENTERA:
             return "entero", origen, (f"No se pudo ubicar el documento dentro de «{origen.name}» "
@@ -1529,6 +1582,8 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                     archivos.append(p_e)
     buscador = Buscador(archivos)
     buscador.convenio_pal = {w for w in normalizar(convenio or "").split("_") if w}
+    from salida.extraer_documento import datosDelConvenio
+    buscador.datos_convenio = datosDelConvenio([e.documento for e in entradas], convenio)
     buscador.manuales = set(manuales)
     buscador.huellas = huellas
     lector = LectorGrandes(config, cache_ruta, avance, esperar_ocr=esperar_ocr)

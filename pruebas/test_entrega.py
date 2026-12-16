@@ -930,3 +930,30 @@ def test_nombre_del_archivo_dice_que_documento_es():
     b = ed.preparar("Memorando GPI-NA-DGVI-2022-736-M", None)
     hoja = "\n".join(_oficio("GPI-NA-DGV1I-2022-736-M", "2 de noviembre de 2022", tipo="Memorando"))
     assert ed.verificar(b, [hoja])[0] is True      # OCR «DGV1I» en su título
+
+
+def test_reporte_bce_sin_fecha_por_monto_del_convenio(tmp_path):
+    """«Reporte BCE» sin número ni fecha en el índice: la hoja del reporte del banco que trae un
+    monto del índice (caso David 2026-12-16, «movientos BCE pg36.pdf»)."""
+    from salida.entrega import EXTRAIDO_REVISAR
+
+    def mov(fila):
+        return ["Direccion de Servicios Bancarios: Lotes por Institucion",
+                "BANCO CENTRAL DEL ECUADOR Fecha: 17-8-2023", "Movimientos MUN. IBARRA",
+                "Fecha Oficina Tipo Comprobante Referencia Concepto Valor DB Saldo",
+                "2023-08-16 QUITO N/DEBITO 60487 Contratos Servicios Bancarios 3,610.02",
+                fila, "Texto de la tabla de movimientos con varias palabras."]
+    hojas = [mov(f"2023-08-1{i} QUITO N/CREDITO 87417{i} Transferencias 786.0{i}") for i in range(5)]
+    hojas.append(mov("2023-08-16 QUITO N/DEBITO 875242 Transferencias SPL 51,562.00 "
+                     "GOBIERNO PROVINCIAL DE IMBABURA Ref.: 2023/1755 CONVENIO 19-GPI-PS-2023"))
+    pdf = tmp_path / "o" / "05_FINANCIERO" / "movientos BCE pg36.pdf"
+    _expediente(pdf, hojas)
+    idx = tmp_path / "i.docx"
+    _docx(idx, [["15", "Certificación presupuestaria Nro. 000301 (USD 51.562,00)", "", "otro.pdf", ""],
+                ["29", "Reporte BCE", "", pdf.name, ""]])
+    r = crearEntrega(idx, [tmp_path / "o"], tmp_path / "E")["resultados"]
+    x = next(y for y in r if y.entrada.numero == "29")
+    assert x.estado == EXTRAIDO_REVISAR, (x.estado, x.observacion)
+    assert "51.562,00" in x.observacion and "hoja 6 de 6" in x.observacion, x.observacion
+    with fitz.open(x.destino) as d:
+        assert d.page_count == 1 and "51,562.00" in d[0].get_text()
