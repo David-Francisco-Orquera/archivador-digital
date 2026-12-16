@@ -1002,6 +1002,42 @@ def citaEnTexto(palabras: list[tuple[str, ...]], fecha: date | None, texto: str)
     return None
 
 
+def datosDelConvenio(textos: list[str], convenio: str = "") -> list[tuple[str, str]]:
+    """Lo propio del convenio para reconocer sus hojas en un reporte sin número ni fecha: su
+    número (19-GPI-PS-2023) y los montos que cita el índice (USD 51.562,00). (clave, texto)."""
+    salida: list[tuple[str, str]] = []
+    if convenio:
+        salida.append((textoNorm(convenio), convenio))
+    for t in textos:
+        for m in _RE_MONTO.finditer(t or ""):
+            k = textoNorm(m.group(1))
+            # montos chicos (comisiones, 18,05) salen en cualquier hoja del banco
+            if len(re.sub(r"_", "", k)) >= 6 and k not in [x for x, _ in salida]:
+                salida.append((k, "USD " + m.group(1)))
+    return salida
+
+
+def hojasPorDatos(palabras: list[tuple[str, ...]], datos: list[tuple[str, str]],
+                  textos: list[str]) -> list[tuple[int, str]]:
+    """Documento sin número ni fecha en el índice («Reporte BCE»): las hojas cuyo encabezado dice
+    lo que es (Banco Central) y que traen un dato propio del convenio (su número o un monto del
+    índice). Caso David 2026-12-16: el pago al GPI en la última hoja de «movientos BCE pg36.pdf».
+    Devuelve [(hoja, dato mostrado)]."""
+    propias, minimo = necesarias(palabras)
+    if not datos or not propias or (len(propias) < 2 and propias[0][0] not in _SINONIMOS_CITA):
+        return []
+    salida = []
+    for i, texto in enumerate(textos):
+        cab = textoNorm(encabezado(texto or ""))
+        if sum(_hay(p, cab) >= 0 for p in propias) < minimo:
+            continue
+        t = textoNorm(texto or "")
+        dato = next((v for k, v in datos if tieneDato(k, t)), None)
+        if dato:
+            salida.append((i, dato))
+    return salida
+
+
 def encabezadoDice(palabras: list[tuple[str, ...]], fecha: date | None, texto: str) -> bool:
     """¿La hoja ES ese documento? Sus palabras en el encabezado y su fecha en la hoja (p. ej. el
     reporte del BCE dentro del PDF de Financiero)."""
