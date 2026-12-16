@@ -112,6 +112,23 @@ def tieneDato(k: str, texto_norm: str) -> bool:
     return k in texto_norm or solo in re.sub(r"_", "", texto_norm)
 
 
+# letras que el OCR pone en lugar de dígitos en una tabla escaneada («51,562.0_Q»)
+_OCR_DIGITO = {"0": "0oqdu", "1": "1il|!t", "2": "2z", "3": "3", "4": "4a", "5": "5s", "6": "6gb",
+               "7": "7", "8": "8b", "9": "9g"}
+
+
+def tieneMontoOcr(k: str, texto_norm: str) -> bool:
+    """Monto en una hoja escaneada con OCR malo: 51.562,00 del índice contra «51,562.0_Q» del
+    reporte del BCE (caso David 2026-12-16). Sus dígitos en orden, con letras parecidas y hasta
+    dos separadores entre ellos, sin otro dígito pegado antes o después."""
+    dig = re.sub(r"\D", "", k)
+    if len(dig) < 6:
+        return False
+    partes = [f"[{re.escape(_OCR_DIGITO.get(d, d))}]" for d in dig]
+    patron = r"(?<![0-9])" + r"_{0,2}".join(partes) + r"(?![0-9])"
+    return re.search(patron, texto_norm) is not None
+
+
 def patronParecido(k: str) -> str | None:
     """«PCI-DGVI-2025-035» del informe y «PCI-DCP-REF-PAC-2025-035» del documento real: mismo
     inicio, mismo año y mismo número final, con otras siglas en medio (caso David 2026-12-14).
@@ -723,6 +740,8 @@ def pareceInicio(texto: str) -> bool:
     """True si la hoja es la PRIMERA de un documento: en sus primeras líneas hay una que empieza
     con un tipo (Oficio Nro., INFORME..., ACTA...). Una hoja que arranca a media tabla o a media
     frase es la continuación de otro documento."""
+    if esHojaBanco(texto):
+        return True          # el reporte del BCE empieza en su propia hoja (David 2026-12-16)
     lineas = [x.strip() for x in (texto or "").splitlines() if x.strip()][:LINEAS_INICIO]
     for linea in lineas:
         n = textoNorm(linea)
@@ -1030,8 +1049,17 @@ _COMPROBANTE = re.compile(r"_(?:c_)?egres[o0]_|_comprobante_")
 _RE_EGRESO = re.compile(r"egres[o0]_(\d{4})_0*(\d{2,6})_")
 
 
+def esHojaBanco(texto: str) -> bool:
+    """Hoja del reporte del banco: «BANCO CENTRAL DEL ECUADOR» con «Movimientos» o «Servicios
+    Bancarios» en sus primeras líneas (no el comprobante del Municipio, que dice «BCE MUN.»)."""
+    lineas = [x for x in (texto or "").splitlines() if x.strip()][:15]
+    cab = textoNorm(" ".join(lineas))
+    return "_banco_central" in cab and any(b in cab for b in _BANCO_CAB[1:])
+
+
 def _esComprobante(texto: str) -> bool:
-    return bool(_COMPROBANTE.search(textoNorm(encabezado(texto or ""))))
+    # la tabla del banco tiene una columna «Comprobante»: esa hoja no es un comprobante
+    return not esHojaBanco(texto) and bool(_COMPROBANTE.search(textoNorm(encabezado(texto or ""))))
 
 
 def hojasPorDatos(palabras: list[tuple[str, ...]], datos: list[tuple[str, str]],
@@ -1059,6 +1087,9 @@ def hojasPorDatos(palabras: list[tuple[str, ...]], datos: list[tuple[str, str]],
         if _esComprobante(texto):
             continue
         dato = next((v for k, v in datos if tieneDato(k, t)), None)
+        if not dato:
+            # la tabla del banco escaneada: el monto con letras en vez de dígitos
+            dato = next((v for k, v in datos if v.startswith("USD") and tieneMontoOcr(k, t)), None)
         if not dato:
             continue
         lineas = [x for x in (texto or "").splitlines() if x.strip()][:15]
