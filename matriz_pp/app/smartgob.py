@@ -333,7 +333,8 @@ class Recorrido:
         if not self.en_reportes():
             return False
         self._cerrar_menu()
-        if self.js("window.__mpp.hay('Generar Reporte(EXCEL)') && window.__mpp.hay('Partidas')"):
+        if self.js("window.__mpp.hay('Generar Reporte(EXCEL)') && (window.__mpp.campo('Tipo de Reporte:') !== null"
+                   " || window.__mpp.campo('@tipo') !== null)"):
             if self.js("window.__mpp.campo('@tipo') !== null"):
                 self.t_tipo = "@tipo"
             return True
@@ -432,13 +433,15 @@ class Recorrido:
             self.aj.pop("url_reportes", None)
             guardar_ajustes(self.aj)
 
-    def elegir(self, titulo: str, texto: str, varios: bool = False) -> list[str]:
-        """Elige en la lista que está debajo de `titulo` la(s) opción(es) que contienen `texto`."""
+    def elegir(self, titulo: str, texto: str, varios: bool = False, forzar: bool = False) -> list[str]:
+        """Elige en la lista que está debajo de `titulo` la(s) opción(es) que contienen `texto`.
+        forzar: hace clic en la opción aunque ya se vea elegida (SmartGob solo muestra los campos siguientes
+        después del clic)."""
         t = _n(texto)
         if self.js(f"window.__mpp.elegirSelect({json.dumps(titulo)}, {json.dumps(texto)})"):
             self.dormir(1.5)
             return [t]
-        if not varios and t and t in (self.js(f"window.__mpp.valor({json.dumps(titulo)})") or ""):
+        if not varios and not forzar and t and t in (self.js(f"window.__mpp.valor({json.dumps(titulo)})") or ""):
             return [t]
         r = self.js(f"window.__mpp.abrir({json.dumps(titulo)})")
         if r != "ok":
@@ -566,18 +569,22 @@ class Recorrido:
         aj = self.aj
         self._cerrar_menu()
         self.decir(f"Año {anio}: eligiendo el tipo de reporte...")
-        if self.js("window.__mpp.campo('@tipo') === null"):       # todavía no dice «auxiliares de egresos»
-            hecho = False
-            for t in [self.t_tipo] + [x for x in TITULOS_TIPO if x != self.t_tipo]:
-                if t == "@tipo" or self.js(f"window.__mpp.campo({json.dumps(t)}) === null"):
-                    continue
-                tipo = next((o for o in self.opciones_de(t, "AUXILIAR") if es_el_reporte(o)), None)
-                if tipo:
-                    self.elegir(t, tipo)
-                    hecho = True
-                    break
-            if not hecho:
-                raise RuntimeError("En «Tipo de Reporte» no encontré el reporte de auxiliares de egresos.")
+        # Siempre con clic, aunque ya se vea elegido: los demás campos aparecen recién después del clic.
+        hecho = False
+        for t in dict.fromkeys(["Tipo de Reporte:", self.t_tipo] + TITULOS_TIPO + ["@tipo"]):
+            if self.js(f"window.__mpp.campo({json.dumps(t)}) === null"):
+                continue
+            ops = self.opciones_de(t) or []
+            tipo = next((o for o in ops if es_el_reporte(o)), None) or \
+                next((o for o in self.opciones_de(t, "AUXILIAR") if es_el_reporte(o)), None)
+            if tipo:
+                self.elegir(t, tipo, forzar=True)
+                self.t_tipo = t
+                hecho = True
+                break
+        if not hecho:
+            raise RuntimeError("En «Tipo de Reporte» no encontré el reporte de auxiliares de egresos.")
+        self.titulo("periodo", 20)                                # espera a que aparezca el período
         self.decir(f"Año {anio}: período, presupuesto de egresos, función y programa...")
         self.elegir(self.titulo("periodo"), anio)
         self.elegir(self.titulo("presupuesto"), aj["presupuesto"])
