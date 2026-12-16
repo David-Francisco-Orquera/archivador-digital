@@ -750,3 +750,13 @@ def test_smartgob_borra_el_excel_que_no_sirve_y_junta_las_partes(tmp_path):
     assert smartgob.POR_VEZ == 5
     reps = P.leer_varios([str(bueno), str(roto), str(tmp_path / "ya borrado.xlsx")])
     assert sum(len(r.compromisos) for r in reps) == 2 and any("no se pudo leer" in a for r in reps for a in r.avisos)
+
+
+def test_smartgob_reconoce_el_tipo_de_reporte():
+    from app import smartgob as S
+    assert S.es_el_reporte("Reporte de Auxiliares de Egresos por Certificaciones y Compromisos")
+    assert S.es_el_reporte("REPORTE DE AUXILIARES DE EGRESOS POR CERTIFICACIONES Y POR COMPROMISOS")
+    assert S.es_el_reporte("Reporte auxiliar presupuestario de egresos por certificación y por compromiso")
+    assert not S.es_el_reporte("Reporte de auxiliares de ingresos")
+    assert not S.es_el_reporte("Cédula presupuestaria de egresos")
+    assert S.AJUSTES["funcion"] == "SERVICIOS COMUNALES" and S.AJUSTES["programa"] == "OBRAS PUBLICAS"

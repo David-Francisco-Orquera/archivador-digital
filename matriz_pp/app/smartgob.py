@@ -7,8 +7,9 @@ Cómo trabaja (todo a la vista de David, en Brave/Chrome/Edge con un perfil prop
   2. Va a Reportes financieros (por el menú; la dirección que encuentra la recuerda para la próxima vez). Solo la
      da por buena si su lista «Tipo de Reporte» trae el reporte de auxiliares de egresos (la página de solo
      «Reportes» no sirve). Si no la encuentra, le pide a David que la abra a mano y sigue.
-  3. Llena: tipo de reporte, período, Egresos, función, programa y TODAS las partidas cuyo nombre dice
-     «PRESUPUESTO PARTICIPATIVO». Pulsa «Generar Informe» y luego «Generar Reporte(EXCEL)».
+  3. Llena en este orden (como lo hace David): tipo de reporte (el de auxiliares de egresos por certificaciones y
+     compromisos), período, presupuesto de egresos, función «servicios comunales», programa «obras públicas» y las
+     partidas que dicen «PRESUPUESTO PARTICIPATIVO», de 5 en 5. Pulsa «Generar Informe» y «Generar Reporte(EXCEL)».
   4. Guarda el Excel en Documentos\\MatrizPP\\SmartGob como «Auxiliares egresos PP <año>.xlsx».
 
 SOLO LEE: nunca pulsa Guardar, Enviar, Aprobar, Firmar, Eliminar ni nada que cambie algo en SmartGob.
@@ -27,8 +28,22 @@ from piezas import cdp, credenciales, rutas
 
 SITIO = "smartgob.ibarra.gob.ec"
 INICIO = "https://smartgob.ibarra.gob.ec/planificacion/procesos/bienvenida"
-REPORTE = "REPORTE DE AUXILIARES DE EGRESOS POR CERTIFICACIONES Y POR COMPROMISOS"
-AJUSTES = {"funcion": "F211", "programa": "312", "partidas": "PRESUPUESTO PARTICIPATIVO", "presupuesto": "EGRESOS"}
+REPORTE = "REPORTE DE AUXILIARES DE EGRESOS POR CERTIFICACIONES Y COMPROMISOS"
+# El nombre exacto cambia un poco (certificación/certificaciones, «y por compromisos»...): se reconoce por palabras.
+PALABRAS_REPORTE = ("AUXILIAR", "EGRESO", "CERTIFICACION", "COMPROMISO")
+# Orden que dio David (16/12): tipo de reporte, período, presupuesto de egresos, función «servicios comunales»,
+# programa «obras públicas» y las partidas de 5 en 5.
+AJUSTES = {"funcion": "SERVICIOS COMUNALES", "programa": "OBRAS PUBLICAS", "partidas": "PRESUPUESTO PARTICIPATIVO",
+           "presupuesto": "EGRESOS"}
+OTROS = {"funcion": ["SERVICIOS COMUNALES", "F211", "211"], "programa": ["OBRAS PUBLICAS", "312"]}
+TITULOS = {"periodo": ["Período:", "Periodo"], "presupuesto": ["Presupuesto de:", "Presupuesto"],
+           "funcion": ["Función:", "Funcion"], "programa": ["Programas", "Programa:", "Programa"],
+           "partidas": ["Partidas", "Partida:", "Partida"]}
+
+
+def es_el_reporte(texto: str) -> bool:
+    t = _n(texto)
+    return all(k in t for k in PALABRAS_REPORTE)
 ESPERA_ENTRADA = 600          # segundos que se espera a que David entre a mano
 ESPERA_DESCARGA = 240
 POR_VEZ = 5                    # SmartGob deja elegir hasta 5 partidas por reporte
@@ -265,25 +280,57 @@ class Recorrido:
         if not self.ya_entre:
             raise RuntimeError("No se pudo entrar a SmartGob (se esperó 10 minutos).")
 
+    def opciones_de(self, titulo: str, filtro: str = "") -> list[str]:
+        """Textos de las opciones de una lista (sin elegir nada)."""
+        ops = self.js(f"(function(){{var c=window.__mpp.campo({json.dumps(titulo)}); if(!c||c.tagName!=='SELECT') return null;"
+                      "return [].slice.call(c.options).map(function(o){return window.__mpp.n(o.text);});})()")
+        if ops is not None:
+            return list(ops)
+        if self.js(f"window.__mpp.abrir({json.dumps(titulo)})") != "ok":
+            return []
+        self.dormir(1.2)
+        if filtro:
+            self.js(f"window.__mpp.filtrar({json.dumps(filtro)})")
+            self.dormir(1.2)
+        ops = [o["texto"] for o in (self.js("window.__mpp.opciones()") or [])]
+        if filtro:
+            self.js("window.__mpp.filtrar('')")
+        self._cerrar_lista()
+        return ops
+
+    def titulo(self, clave: str, espera: float = 15) -> str:
+        """El título con que aparece el campo en la pantalla (p. ej. «Programas» o «Programa:»)."""
+        fin = time.monotonic() + espera
+        while True:
+            for t in TITULOS[clave]:
+                if self.js(f"window.__mpp.campo({json.dumps(t)}) !== null"):
+                    return t
+            if time.monotonic() >= fin or self.parado():
+                return TITULOS[clave][0]
+            self.dormir(0.7)
+
     def es_la_pantalla(self) -> bool:
         """True si es la pantalla de Reportes financieros: su «Tipo de Reporte» trae el de auxiliares de egresos."""
         if not self.en_reportes():
             return False
-        t = _n(REPORTE)
-        if t in (self.js("window.__mpp.valor('Tipo de Reporte:')") or ""):
+        if es_el_reporte(self.js("window.__mpp.valor('Tipo de Reporte:')") or ""):
             return True
-        ops = self.js("(function(){var c=window.__mpp.campo('Tipo de Reporte:'); if(!c||c.tagName!=='SELECT') return null;"
-                      "return [].slice.call(c.options).map(function(o){return window.__mpp.n(o.text);});})()")
-        if ops is None:
-            if self.js("window.__mpp.abrir('Tipo de Reporte:')") != "ok":
-                return False
-            self.dormir(1.2)
-            self.js("window.__mpp.filtrar('AUXILIARES DE EGRESOS')")
-            self.dormir(1.2)
-            ops = [o["texto"] for o in (self.js("window.__mpp.opciones()") or [])]
-            self.js("window.__mpp.filtrar('')")
-            self._cerrar_lista()
-        return any(t in o for o in ops)
+        return any(es_el_reporte(o) for o in self.opciones_de("Tipo de Reporte:", "AUXILIAR"))
+
+    def elegir_alguno(self, titulo: str, textos: list[str]) -> str:
+        """Elige la primera opción que contiene alguno de los textos (en ese orden)."""
+        ops = self.opciones_de(titulo)
+        for t in textos:
+            o = next((o for o in ops if _n(t) in o), None)
+            if o:
+                self.elegir(titulo, o)
+                return o
+        for t in textos:                      # lista que se llena al escribir: se prueba con el filtro
+            try:
+                return self.elegir(titulo, t)[0]
+            except RuntimeError:
+                continue
+        raise RuntimeError(f"En «{titulo}» no encontré {' ni '.join('«' + t + '»' for t in textos)}.")
 
     def abrir_reportes(self) -> None:
         if self.es_la_pantalla():
@@ -397,7 +444,7 @@ class Recorrido:
         self.dormir(0.8)
 
     def periodos(self) -> list[str]:
-        self.js("window.__mpp.abrir('Período:')")
+        self.js(f"window.__mpp.abrir({json.dumps(self.titulo('periodo', 5))})")
         self.dormir(1.2)
         ops = [o["texto"] for o in (self.js("window.__mpp.opciones()") or []) if re.fullmatch(r"20\d\d", o["texto"])]
         self._cerrar_lista()
@@ -406,7 +453,7 @@ class Recorrido:
     def lista_partidas(self) -> list[str]:
         """Todas las partidas de la lista que tienen el texto de los ajustes (p. ej. PRESUPUESTO PARTICIPATIVO)."""
         t = _n(self.aj["partidas"])
-        if self.js("window.__mpp.abrir('Partidas')") != "ok":
+        if self.js(f"window.__mpp.abrir({json.dumps(self.titulo('partidas'))})") != "ok":
             raise RuntimeError("No encontré la lista «Partidas» en Reportes de SmartGob.")
         self.dormir(1.2)
         self.js(f"window.__mpp.filtrar({json.dumps(self.aj['partidas'])})")
@@ -429,7 +476,7 @@ class Recorrido:
 
     def marcar_partidas(self, grupo: list[str]) -> list[str]:
         """Deja marcadas SOLO las partidas del grupo (SmartGob deja elegir hasta 5 a la vez)."""
-        if self.js("window.__mpp.abrir('Partidas')") != "ok":
+        if self.js(f"window.__mpp.abrir({json.dumps(self.titulo('partidas'))})") != "ok":
             raise RuntimeError("No encontré la lista «Partidas» en Reportes de SmartGob.")
         self.dormir(1.2)
         self.js("window.__mpp.filtrar('')")          # sin filtro para poder quitar las del grupo anterior
@@ -473,14 +520,19 @@ class Recorrido:
 
     def llenar(self, anio: str) -> None:
         aj = self.aj
-        self.elegir("Tipo de Reporte:", REPORTE)
-        self.elegir("Período:", anio)
-        self.esperar("window.__mpp.campo('Presupuesto de:') !== null", 15)
-        self.elegir("Presupuesto de:", aj["presupuesto"])
-        self.esperar("window.__mpp.campo('Función:') !== null", 15)
-        self.elegir("Función:", aj["funcion"])
-        self.esperar("window.__mpp.campo('Programas') !== null", 15)
-        self.elegir("Programas", aj["programa"])
+        self.decir(f"Año {anio}: eligiendo el tipo de reporte...")
+        tipo = next((o for o in self.opciones_de("Tipo de Reporte:", "AUXILIAR") if es_el_reporte(o)), None)
+        if not tipo:
+            raise RuntimeError("En «Tipo de Reporte» no encontré el reporte de auxiliares de egresos.")
+        self.elegir("Tipo de Reporte:", tipo)
+        self.decir(f"Año {anio}: período, presupuesto de egresos, función y programa...")
+        self.elegir(self.titulo("periodo"), anio)
+        self.elegir(self.titulo("presupuesto"), aj["presupuesto"])
+
+        def con_otros(clave):
+            return list(dict.fromkeys([aj[clave]] + OTROS[clave]))
+        self.elegir_alguno(self.titulo("funcion"), con_otros("funcion"))
+        self.elegir_alguno(self.titulo("programa"), con_otros("programa"))
         self.dormir(2)
 
     def bajar(self, anio: str, i: int, n: int) -> tuple[list[Path], list[str]]:
