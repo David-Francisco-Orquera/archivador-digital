@@ -33,6 +33,15 @@ USO (la ventana se lee de arriba hacia abajo)
 6. «Exportar Excel» guarda en Documentos\\{NOMBRE}\\Exportados una COPIA de su matriz con el mismo
    formato, notas del SERCOP en las observaciones y hojas nuevas al final. Su Excel no se toca.
 
+PAGOS REALES (SMARTGOB)
+En el recuadro 5 «Pagos en SmartGob»: «Mi usuario...» guarda su usuario y clave SOLO en esta PC
+(cifrados con su cuenta de Windows). «Traer de SmartGob...» abre su navegador, entra, va a Reportes,
+elige el reporte de auxiliares de egresos (F211, programa 312, partidas de Presupuesto Participativo)
+y baja el Excel de cada año. Solo lee: nunca guarda, envía ni aprueba nada en SmartGob. Si algo no
+lo encuentra, se lo pide en un cartel azul y sigue. También puede usar Excel bajados a mano con
+«Usar archivos...». «Excel de pagos» arma una pestaña por parroquia (estado real de pago de cada
+obra) y al final ARRASTRES: parroquias contra años 2020 a 2026.
+
 ACTUALIZAR
 Doble clic en actualizar.bat (o menú Ayuda > Buscar actualización). Baja la versión nueva, cierra
 el programa, cambia los archivos y lo vuelve a abrir. Sus datos (Documentos\\{NOMBRE}) no se tocan.

@@ -450,3 +450,32 @@ def test_tema_qt_claro_y_oscuro():
     assert app.palette().window().color().lightness() < 80
     assert tema_qt.aplicar(app, "claro") == "claro"
     assert app.palette().window().color().lightness() > 200
+
+
+# ----------------------------------------------------------------------------- navegador (CDP) y credenciales
+def test_cdp_sin_navegador_avisa_claro(monkeypatch, tmp_path):
+    from piezas import cdp
+    datos = bytes(range(37))
+    mascara = b"\x01\x02\x03\x04"
+    assert cdp._xor_rapido(cdp._xor_rapido(datos, mascara), mascara) == datos
+    assert 0 < cdp.puerto_libre() < 65536
+    monkeypatch.delenv("EXPLORADOR_NAVEGADOR_EXE", raising=False)
+    monkeypatch.setattr(cdp, "buscar_navegador", lambda nombre: "")
+    with pytest.raises(cdp.CDPError, match="Brave, Chrome ni Edge"):
+        cdp.Navegador(tmp_path / "perfil", tmp_path / "bajadas")
+
+
+def test_credenciales_cifradas_solo_en_esta_pc():
+    from piezas import credenciales
+    assert not credenciales.tiene("sitio.prueba")
+    guardada = credenciales.guardar("sitio.prueba", "usuario.ficticio", "clave-ficticia-123")
+    texto = (rutas.carpeta_datos() / "credenciales.json").read_text(encoding="utf-8")
+    assert "clave-ficticia-123" not in texto            # nunca sin cifrar
+    if credenciales.disponible():
+        assert guardada and credenciales.tiene("sitio.prueba")
+        assert credenciales.leer("sitio.prueba") == ("usuario.ficticio", "clave-ficticia-123")
+    else:
+        assert not guardada and not credenciales.tiene("sitio.prueba")
+        assert credenciales.leer("sitio.prueba")[0] == "usuario.ficticio"
+    credenciales.olvidar("sitio.prueba")
+    assert not credenciales.tiene("sitio.prueba")

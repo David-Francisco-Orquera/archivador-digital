@@ -606,3 +606,84 @@ def test_exportar_hoja_fi_clasificado(tmp_path, datos):
     assert {"VIALIDAD", "EMAPA", "TICS", "TOTAL"} <= textos
     suelto = openpyxl.load_workbook(clasificar.exportar(fi, tmp_path / "salida" / "fi_clasificado.xlsx"))
     assert suelto.sheetnames == ["Sheet", "FI CLASIFICADO"]             # el FI tal cual + la hoja nueva
+
+
+# ------------------------------------------------------------------ pagos reales (reporte de SmartGob)
+def _reporte_smartgob(ruta, anio=2026, hasta="2026/12/15"):
+    """Reporte de auxiliares de egresos FICTICIO con la misma forma que el de SmartGob."""
+    cab = [None, "Fecha", None, "Código de Documento", "Información Planificación", None, None, "Beneficiario",
+           None, None, "RUC/CI Beneficiario", None, "Descripción", None, None, "Partida", None, None, None, None,
+           "Asignación Inicial", "Asignación Codificada", "Certificado", None, "Compromiso", "Devengado", "Pagado",
+           "Saldo Certificado", "Saldo Devengado"]
+
+    def fila(fecha, doc, plan="", benef="", ruc="", desc="", cert=0.0, cmp_=0.0, dev=0.0, pag=0.0):
+        r = [None] * len(cab)
+        r[1], r[3], r[4], r[7], r[10], r[12] = fecha, doc, plan, benef, ruc, desc
+        r[22], r[24], r[25], r[26] = cert, cmp_, dev, pag
+        return r
+
+    def marca(texto):
+        r = [None] * len(cab)
+        r[1] = texto
+        return r
+
+    filas = [[None] * 6 + ["REPORTE AUXILIAR PRESUPUESTARIO DE EGRESOS POR CERTIFICACIÓN Y POR COMPROMISO"],
+             [None] * 8 + ["Desde:", f"{anio}/01/01", None, "Hasta:", None, hasta],
+             [None, "Partida: ", None, None, "F211.312.000.730605.901 - PRESUPUESTO PARTICIPATIVO PARROQUIA LOMA "
+              "VERDE"], cab,
+             marca(f"CERTIFICACIÓN: 0000001-{anio}"),
+             fila(f"{anio}-02-01", f"0000001-{anio}", "AH/ 001 CONSTRUCCION DE CANCHA FICTICIA", desc="ACTUALIZACION "
+                  "DE CERTIFICACION NO.5 (2025) CONTRATO NO. DA-UEC-2025-901", cert=10000.0),
+             marca(f"COMPROMISO: 0000011-{anio}"),
+             fila(f"{anio}-02-02", f"0000011-{anio}", "AH/ 001 CONSTRUCCION DE CANCHA FICTICIA", "CONSTRUCTORA UNO",
+                  "0999999999001", "PAGO.- CONTRATO NO. DA-UEC-2025-901 CANCHA", cmp_=10000.0),
+             fila(f"{anio}-03-01", f"001-001-000000001\nCP:0000001-{anio}\nCMP:0000011-{anio}", benef="CONSTRUCTORA UNO",
+                  ruc="0999999999001", desc="FACTURA 1 PLANILLA 2", dev=4000.0),
+             fila(f"{anio}-03-05", f"CE00000001\nCP:0000001-{anio}\nCMP:0000011-{anio}", benef="CONSTRUCTORA UNO",
+                  ruc="0999999999001", desc="PAGO PLANILLA 2", pag=3900.0),
+             fila(f"{anio}-03-05", f"CD00000001\nCP:0000001-{anio}\nCMP:0000011-{anio}", benef="CONSTRUCTORA UNO",
+                  ruc="0999999999001", desc="1760013210001.- SERVICIO DE RENTAS INTERNAS.- RETENCIONES", pag=100.0),
+             fila(f"{anio}-05-01", f"001-001-000000002\nCP:0000001-{anio}\nCMP:0000011-{anio}", benef="CONSTRUCTORA UNO",
+                  ruc="0999999999001", desc="FACTURA 2 PLANILLA 3", dev=2500.0),
+             marca(f"CERTIFICACIÓN: 0000002-{anio}"),
+             fila(f"{anio}-06-01", f"0000002-{anio}", "AH/ 002 ALCANTARILLADO FICTICIO", cert=5000.0),
+             marca("Total por PARTIDA:")]
+    filas[-1][22], filas[-1][24], filas[-1][25], filas[-1][26] = 15000.0, 10000.0, 6500.0, 4000.0
+    wb = openpyxl.Workbook()
+    for r in filas:
+        wb.active.append(r)
+    wb.save(ruta)
+    return ruta
+
+
+def test_pagos_smartgob_lee_estado_real(tmp_path):
+    from app import pagos_smartgob as P
+    rep = P.leer_reporte(_reporte_smartgob(tmp_path / "aux 2026.xlsx"))
+    assert (rep.anio, rep.desde, rep.hasta) == (2026, "2026-01-01", "2026-12-15")
+    assert rep.avisos == []                       # cuadra con el «Total por PARTIDA»
+    obra, sin_cmp = rep.compromisos
+    assert obra.parroquia == "LOMA VERDE" and obra.contrato == "DA-UEC-2025-901" and obra.viene_de == "2025"
+    assert (obra.comprometido, obra.devengado, obra.pagado) == (10000.0, 6500.0, 4000.0)
+    assert (obra.planillas, obra.pagos) == (2, 1)     # la retención al SRI no cuenta como otro pago
+    assert obra.sin_pagar == 2500.0 and obra.por_pagar == 6000.0
+    assert obra.estado[0].startswith("En trámite de pago") and obra.estado[1] == "revisar"
+    assert sin_cmp.compromiso == "" and sin_cmp.estado[0].startswith("Solo certificado")
+
+
+def test_pagos_smartgob_excel_por_parroquia_y_arrastres(tmp_path):
+    from app import pagos_smartgob as P
+    a = _reporte_smartgob(tmp_path / "aux 2026.xlsx")
+    b = _reporte_smartgob(tmp_path / "aux 2025.xlsx", anio=2025, hasta="2025/12/31")
+    ruta = P.armar_excel([str(a), str(b)], tmp_path / "Exportados")
+    wb = openpyxl.load_workbook(ruta)
+    assert wb.sheetnames[0] == "LOMA VERDE" and wb.sheetnames[-1] == "ARRASTRES"
+    ws = wb["ARRASTRES"]
+    cab = [c.value for c in ws[5]]
+    assert cab[0] == "Parroquia" and cab[1] == "2020" and cab[7].startswith("2026")
+    fila = [c.value for c in ws[6]]
+    assert fila[0] == "LOMA VERDE" and fila[6] == 6000.0 and fila[7] == 6000.0   # 2025 y 2026
+    assert fila[1] is None and ws.cell(6, 2).fill.fgColor.rgb.endswith("FFF6E0")  # 2020 sin reporte: a mano
+    with pytest.raises(RuntimeError, match="SmartGob"):
+        otro = tmp_path / "otro.xlsx"
+        openpyxl.Workbook().save(otro)
+        P.armar_excel([str(otro)], tmp_path / "Exportados")

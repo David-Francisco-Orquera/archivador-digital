@@ -1,7 +1,19 @@
 # Tercera matriz: pagos de planillas (SmartGob)
 
-Estado: esqueleto con pruebas (`app/pagos.py`). Todavía no se muestra en la ventana ni en el tablero.
-Falta el Excel real y saber cómo exporta SmartGob. No se inventa ningún dato de SmartGob.
+Estado (3.4): ya funciona con el reporte real de SmartGob «Reporte auxiliar presupuestario de egresos por
+certificación y por compromiso» (`app/smartgob.py` lo baja, `app/pagos_smartgob.py` lo lee y arma el Excel
+PAGOS PP SmartGob: pestaña por parroquia + DETALLE SMARTGOB + ARRASTRES 2020-2026). La lectura se comprueba
+contra el «Total por PARTIDA» del propio reporte (diferencias van a la hoja REVISAR). El esqueleto de abajo
+(`app/pagos.py`, Excel PAGOS DE PLANILLAS editable) sigue igual. No se inventa ningún dato de SmartGob.
+
+### Reporte de SmartGob (cómo se lee)
+- «Partida: ... - PRESUPUESTO PARTICIPATIVO PARROQUIA X» abre cada parroquia.
+- «CERTIFICACIÓN: N» y la fila siguiente: certificado y obra (Información Planificación).
+- «COMPROMISO: N» y la fila siguiente: contratista, RUC, contrato (DA-UEC-AAAA-NNN, convenio, STE/SP-PSM) y monto.
+- Filas con «CP:» y «CMP:»: devengado (planilla o factura) y pagado (CE = comprobante de egreso; CD del SRI =
+  retención del mismo pago). Se unen al compromiso por CMP, si no por CP + RUC.
+- Arrastre del año = comprometido en el año − pagado en el año (pasa al siguiente). «Viene de» = contrato de un
+  año anterior (o certificación «(2025)» actualizada).
 
 ## Para qué sirve
 Saber cuánto dinero ya se pagó de verdad en cada obra, y no solo lo priorizado o contratado. Así el
