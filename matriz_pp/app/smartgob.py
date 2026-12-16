@@ -249,17 +249,17 @@ class Recorrido:
 
     # ------------------------------------------------------------ pasos
     def en_reportes(self) -> bool:
-        if "REPORTEPRESUPUESTO" in (self.js("location.href") or "").upper():
+        if self.js("window.__mpp.clave()"):          # pantalla de usuario y clave: todavía no se entró
+            return False
+        if "REPORTEPRESUPUESTO" in (self.js("location.href") or "").upper() and self.js("window.__mpp.campo('#0') !== null"):
             return True
         return bool(self.js("window.__mpp.campo('Tipo de Reporte:') !== null || "
                             "window.__mpp.hay('Generar Reporte(EXCEL)')"))
 
     def entrar(self) -> None:
         """Deja la sesión abierta: con la clave guardada o esperando a que David entre a mano."""
-        self.ir(self.aj.get(URL_GUARDADA) or INICIO)
-        if self.en_reportes():
-            self.ya_entre = True
-            return
+        self.ir(INICIO)                              # siempre por la portada (así entraba bien en la 3.7)
+        self.ya_entre = False
         fin = time.monotonic() + ESPERA_ENTRADA
         intento = False
         while time.monotonic() < fin and not self.parado():
@@ -357,6 +357,9 @@ class Recorrido:
         for url in dict.fromkeys([self.aj.get(URL_GUARDADA) or URL_REPORTES, URL_REPORTES]):
             self.decir("Abriendo Reportes Presupuesto...")
             self.ir(url)
+            if self.js("window.__mpp.clave()"):      # la sesión se cerró: entrar otra vez y volver
+                self.entrar()
+                self.ir(url)
             if self.esperar("window.__mpp.campo('#0') !== null", 20) and self.es_la_pantalla():
                 self._recordar_reportes()
                 return
@@ -397,7 +400,9 @@ class Recorrido:
         mala = ""
         while time.monotonic() < fin and not self.parado():
             url = self.js("location.href") or ""
-            if url != mala and self.en_reportes():
+            if self.js("window.__mpp.clave()"):
+                self.decir("Entre con su usuario y clave en esta ventana. Después el programa sigue solo.")
+            elif url != mala and self.en_reportes():
                 self.dormir(1.5)
                 if self.es_la_pantalla():
                     return
