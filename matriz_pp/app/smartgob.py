@@ -1,0 +1,452 @@
+"""Recorrido en SmartGob: entra, abre Reportes y baja el «REPORTE DE AUXILIARES DE EGRESOS POR CERTIFICACIONES Y
+POR COMPROMISOS» en Excel, un archivo por año (período), con las partidas de Presupuesto Participativo.
+
+Cómo trabaja (todo a la vista de David, en Brave/Chrome/Edge con un perfil propio de MatrizPP):
+  1. Abre SmartGob. Si pide usuario y clave, pone los que David guardó en el programa (cifrados con Windows,
+     solo en su PC). Si no hay guardados o no puede, David entra a mano en esa ventana y el programa sigue solo.
+  2. Va a Reportes (por el menú; la dirección que encuentra la recuerda para la próxima vez). Si no la encuentra,
+     le pide a David que la abra a mano y sigue.
+  3. Llena: tipo de reporte, período, Egresos, función, programa y TODAS las partidas cuyo nombre dice
+     «PRESUPUESTO PARTICIPATIVO». Pulsa «Generar Informe» y luego «Generar Reporte(EXCEL)».
+  4. Guarda el Excel en Documentos\\MatrizPP\\SmartGob como «Auxiliares egresos PP <año>.xlsx».
+
+SOLO LEE: nunca pulsa Guardar, Enviar, Aprobar, Firmar, Eliminar ni nada que cambie algo en SmartGob.
+Las peticiones que hace el sitio se anotan (sin claves ni sesiones) en SmartGob\\bitacora.json para mejorar el
+recorrido después.
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import time
+from pathlib import Path
+
+from piezas import cdp, credenciales, rutas
+
+SITIO = "smartgob.ibarra.gob.ec"
+INICIO = "https://smartgob.ibarra.gob.ec/planificacion/procesos/bienvenida"
+REPORTE = "REPORTE DE AUXILIARES DE EGRESOS POR CERTIFICACIONES Y POR COMPROMISOS"
+AJUSTES = {"funcion": "F211", "programa": "312", "partidas": "PRESUPUESTO PARTICIPATIVO", "presupuesto": "EGRESOS"}
+ESPERA_ENTRADA = 600          # segundos que se espera a que David entre a mano
+ESPERA_DESCARGA = 240
+
+# Ayudas en la página: buscar campos por su título, elegir opciones de listas (PrimeNG, select, ng-select).
+JS = r"""
+(function(){
+ if (window.__mpp) return;
+ var M = window.__mpp = {};
+ M.n = function(s){ return String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/\s+/g,' ').trim().toUpperCase(); };
+ M.vis = function(e){ if (!e || !e.getBoundingClientRect) return false; var r = e.getBoundingClientRect(), s = getComputedStyle(e);
+   return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+ M.texto = function(e){ return M.n(e.innerText || e.textContent || e.value || ''); };
+ M.clic = function(e){ try { e.scrollIntoView({block:'center'}); } catch(x){}
+   ['pointerdown','mousedown','pointerup','mouseup','click'].forEach(function(t){
+     e.dispatchEvent(new MouseEvent(t, {bubbles:true, cancelable:true, view:window})); }); return true; };
+ var CTRL = 'p-dropdown,.p-dropdown,p-multiselect,.p-multiselect,p-select,.p-select,select,ng-select,.ng-select,[role=combobox],input:not([type=hidden]):not([type=checkbox])';
+ M.campo = function(titulo){
+   var t = M.n(titulo), cands = [].slice.call(document.querySelectorAll('label,span,div,p,b,strong,h5,h6,td'))
+     .filter(function(e){ if (!M.vis(e)) return false; var x = M.texto(e); return x.length < 60 && x.replace(/:$/,'') === t.replace(/:$/,''); });
+   if (!cands.length) return null;
+   var lab = cands[cands.length-1];
+   var todos = [].slice.call(document.querySelectorAll(CTRL)).filter(M.vis);
+   for (var i = 0; i < todos.length; i++) {
+     var c = todos[i];
+     if (lab.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING && !lab.contains(c)) {
+       var dentro = c.closest('p-dropdown,.p-dropdown,p-multiselect,.p-multiselect,p-select,.p-select,ng-select,.ng-select');
+       return dentro || c; } }
+   return null; };
+ M.valor = function(titulo){ var c = M.campo(titulo); if (!c) return null;
+   if (c.tagName === 'SELECT') return M.n(c.options[c.selectedIndex] ? c.options[c.selectedIndex].text : '');
+   if (c.tagName === 'INPUT') return M.n(c.value);
+   var l = c.querySelector('.p-dropdown-label,.p-multiselect-label,.p-select-label,.ng-value-label,input'); return M.texto(l || c); };
+ M.abrir = function(titulo){ var c = M.campo(titulo); if (!c) return 'sin campo';
+   if (c.tagName === 'SELECT') return 'select';
+   var t = c.querySelector('.p-dropdown-trigger,.p-multiselect-trigger,.p-select-dropdown,.ng-arrow-wrapper') || c; M.clic(t); return 'ok'; };
+ M.panel = function(){ var p = [].slice.call(document.querySelectorAll(
+   '.p-dropdown-panel,.p-multiselect-panel,.p-select-overlay,.p-overlay,.ng-dropdown-panel,.cdk-overlay-pane,[role=listbox]')).filter(M.vis);
+   return p.length ? p[p.length-1] : null; };
+ M.filtrar = function(texto){ var p = M.panel(), i = p && p.querySelector('input[type=text],input:not([type])');
+   if (!i) { i = document.activeElement; if (!i || i.tagName !== 'INPUT') return false; }
+   var set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; set.call(i, texto);
+   ['input','keyup','change'].forEach(function(t){ i.dispatchEvent(new Event(t, {bubbles:true})); }); return true; };
+ M.opciones = function(){ var p = M.panel() || document;
+   return [].slice.call(p.querySelectorAll('li[role=option],.p-dropdown-item,.p-multiselect-item,.p-select-option,.ng-option,[role=option]'))
+     .filter(M.vis).map(function(e, i){ e.setAttribute('data-mpp', i);
+       var cb = e.querySelector('.p-checkbox-box,.p-checkbox,input[type=checkbox]');
+       var m = e.getAttribute('aria-selected') === 'true' || e.classList.contains('p-highlight') ||
+         !!(cb && (cb.classList.contains('p-highlight') || cb.classList.contains('p-checkbox-checked') || cb.checked ||
+           (cb.closest('.p-checkbox') && cb.closest('.p-checkbox').classList.contains('p-checkbox-checked'))));
+       return {i: i, texto: M.texto(e), marcado: m}; }); };
+ M.clicOpcion = function(i){ var e = document.querySelector('[data-mpp="'+i+'"]'); return e ? M.clic(e) : false; };
+ M.elegirSelect = function(titulo, texto){ var c = M.campo(titulo); if (!c || c.tagName !== 'SELECT') return false;
+   var t = M.n(texto); for (var k = 0; k < c.options.length; k++) { if (M.n(c.options[k].text).indexOf(t) >= 0) {
+     c.selectedIndex = k; c.dispatchEvent(new Event('change', {bubbles:true})); return true; } } return false; };
+ M.boton = function(texto){ var t = M.n(texto);
+   var b = [].slice.call(document.querySelectorAll('button,a,[role=button],.p-button,input[type=button]')).filter(function(e){
+     return M.vis(e) && M.texto(e).replace(/\s/g,'').indexOf(t.replace(/\s/g,'')) >= 0; });
+   return b.length ? M.clic(b[0]) : false; };
+ M.hay = function(texto){ var t = M.n(texto); return M.n(document.body ? document.body.innerText : '').indexOf(t) >= 0; };
+ M.clave = function(){ return [].slice.call(document.querySelectorAll('input[type=password]')).filter(M.vis).length > 0; };
+ M.entrar = function(u, c){
+   var pw = [].slice.call(document.querySelectorAll('input[type=password]')).filter(M.vis)[0]; if (!pw) return false;
+   var us = [].slice.call(document.querySelectorAll('input[type=text],input[type=email],input:not([type])')).filter(function(e){
+     return M.vis(e) && (e.compareDocumentPosition(pw) & Node.DOCUMENT_POSITION_FOLLOWING); });
+   var set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+   function poner(e, v){ e.focus(); set.call(e, v); ['input','change','blur'].forEach(function(t){ e.dispatchEvent(new Event(t, {bubbles:true})); }); }
+   if (us.length) poner(us[us.length-1], u); poner(pw, c);
+   var f = pw.closest('form'), b = [].slice.call((f || document).querySelectorAll('button,input[type=submit],.p-button')).filter(function(e){
+     return M.vis(e) && /INGRES|INICIAR|ENTRAR|ACCEDER|LOGIN/.test(M.texto(e)); })[0];
+   if (b) M.clic(b); else if (f) f.requestSubmit ? f.requestSubmit() : f.submit(); return true; };
+ M.cartel = function(texto){ var d = document.getElementById('__mpp_cartel');
+   if (!texto) { if (d) d.remove(); return; }
+   if (!d) { d = document.createElement('div'); d.id = '__mpp_cartel';
+     d.style.cssText = 'position:fixed;left:0;right:0;bottom:0;z-index:2147483647;background:#0b5394;color:#fff;font:16px sans-serif;padding:12px 18px;box-shadow:0 -2px 8px #0005';
+     (document.body || document.documentElement).appendChild(d); }
+   d.textContent = 'MatrizPP: ' + texto; };
+})();
+"""
+
+def carpeta() -> Path:
+    c = rutas.carpeta_trabajo() / "SmartGob"
+    c.mkdir(parents=True, exist_ok=True)
+    return c
+
+
+def _ajustes_ruta() -> Path:
+    return rutas.carpeta_datos() / "smartgob.json"
+
+
+def leer_ajustes() -> dict:
+    d = dict(AJUSTES)
+    try:
+        d.update(json.loads(_ajustes_ruta().read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        pass
+    return d
+
+
+def guardar_ajustes(d: dict) -> None:
+    _ajustes_ruta().write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _limpiar_post(texto: str) -> str:
+    """Quita claves, tokens y sesiones de lo que se anota en la bitácora."""
+    t = (texto or "")[:3000]
+    return re.sub(r'(?i)("?(?:pass\w*|clave|contrase\w*|token|auth\w*|session\w*|jwt|cookie)"?\s*[:=]\s*)("[^"]*"|[^&,}\s]*)',
+                  r"\1***", t)
+
+
+class Recorrido:
+    def __init__(self, t=None, aviso=None, nav_preferido: str = ""):
+        self.t = t
+        self.aviso = aviso or (lambda texto: None)
+        self.aj = leer_ajustes()
+        self.dir = carpeta()
+        self.bajadas = self.dir / "bajando"
+        self.nav = cdp.Navegador(rutas.carpeta_local() / "perfil_smartgob", self.bajadas, nav_preferido)
+        self.tab: cdp.Pestana | None = None
+        self.bitacora: list[dict] = []
+        self.respuestas: dict[str, dict] = {}
+        self.ya_entre = False
+
+    # ------------------------------------------------------------ utilidades
+    def parado(self) -> bool:
+        return bool(self.t is not None and getattr(self.t, "parar", False))
+
+    def decir(self, texto: str, i: int = 0, n: int = 0) -> None:
+        self.aviso(texto)
+        if self.t is not None:
+            self.t.avisar(i, n or 1, texto)
+        self.js(f"window.__mpp && window.__mpp.cartel({json.dumps(texto)})")
+
+    def dormir(self, s: float) -> None:
+        fin = time.monotonic() + s
+        while time.monotonic() < fin and not self.parado():
+            try:
+                self.tab.bombear(0.05)
+            except (cdp.CDPError, OSError):
+                time.sleep(0.05)
+            self._eventos()
+
+    def _eventos(self) -> None:
+        ev, self.tab.eventos[:] = list(self.tab.eventos), []
+        for e in ev:
+            m, p = e.get("method"), e.get("params", {})
+            if m == "Network.requestWillBeSent" and p.get("type") in ("XHR", "Fetch", "Document", "Other"):
+                r = p.get("request", {})
+                self.bitacora.append({"url": r.get("url", "")[:400], "metodo": r.get("method"),
+                                      "datos": _limpiar_post(r.get("postData", "")), "id": p.get("requestId")})
+            elif m == "Network.responseReceived":
+                r = p.get("response", {})
+                self.respuestas[p.get("requestId")] = {"url": r.get("url", ""), "tipo": r.get("mimeType", ""),
+                                                       "nombre": (r.get("headers") or {}).get("content-disposition", "")
+                                                       or (r.get("headers") or {}).get("Content-Disposition", "")}
+
+    def js(self, codigo: str, espera: float = 15):
+        if self.tab is None:
+            return None
+        try:
+            v = self.tab.evaluar(JS + ";" + codigo, espera)
+        except (cdp.CDPError, OSError):
+            return None
+        return v
+
+    def esperar(self, cond: str, segundos: float, paso: float = 0.5) -> bool:
+        fin = time.monotonic() + segundos
+        while time.monotonic() < fin and not self.parado():
+            if self.js(cond):
+                return True
+            self.dormir(paso)
+        return False
+
+    def ir(self, url: str) -> None:
+        try:
+            self.tab.llamar("Page.navigate", {"url": url}, 30)
+        except cdp.CDPError:
+            pass
+        self.dormir(3)
+        self.esperar("document.readyState === 'complete'", 40)
+        self.dormir(1.5)
+
+    # ------------------------------------------------------------ pasos
+    def en_reportes(self) -> bool:
+        return bool(self.js("window.__mpp.campo('Tipo de Reporte:') !== null"))
+
+    def entrar(self) -> None:
+        """Deja la sesión abierta: con la clave guardada o esperando a que David entre a mano."""
+        self.ir(self.aj.get("url_reportes") or INICIO)
+        if self.en_reportes():
+            return
+        fin = time.monotonic() + ESPERA_ENTRADA
+        intento = False
+        while time.monotonic() < fin and not self.parado():
+            if self.js("window.__mpp.clave()"):
+                if not intento and credenciales.tiene(SITIO):
+                    intento = True
+                    u, c = credenciales.leer(SITIO)
+                    if c:
+                        self.decir("Entrando a SmartGob con su usuario guardado...")
+                        self.js(f"window.__mpp.entrar({json.dumps(u)}, {json.dumps(c)})")
+                        self.dormir(6)
+                        continue
+                self.decir("Entre con su usuario y clave en esta ventana. Después el programa sigue solo.")
+            elif self.js("window.__mpp.hay('Reportes') || window.__mpp.hay('Bandeja de tareas') || "
+                         "window.__mpp.hay('Buenas')") and "/planificacion" in (self.js("location.href") or ""):
+                self.ya_entre = True
+                return
+            elif "/planificacion" not in (self.js("location.href") or "") and not self.js("window.__mpp.clave()"):
+                # portada con los módulos: entrar a Planificación
+                if not self.js("window.__mpp.boton('Gestión de Planificación') || "
+                               "(function(){var e=[].slice.call(document.querySelectorAll('div,a,span,p'))"
+                               ".filter(function(x){return window.__mpp.vis(x) && window.__mpp.texto(x)"
+                               ".indexOf('PLANIFICACION - PRESUPUESTO')>=0 && window.__mpp.texto(x).length<60;});"
+                               "return e.length ? window.__mpp.clic(e[e.length-1]) : false;})()"):
+                    self.js("window.__mpp.boton('Ingresar')")
+                self.dormir(4)
+                continue
+            self.dormir(2)
+        if not self.ya_entre:
+            raise RuntimeError("No se pudo entrar a SmartGob (se esperó 10 minutos).")
+
+    def abrir_reportes(self) -> None:
+        if self.en_reportes():
+            return
+        guardada = self.aj.get("url_reportes")
+        if guardada:
+            self.ir(guardada)
+            if self.esperar("window.__mpp.campo('Tipo de Reporte:') !== null", 15):
+                return
+        self.decir("Buscando la pantalla de Reportes en el menú...")
+        # El menú está detrás de los íconos de la izquierda: se prueban uno por uno (solo abren menús).
+        iconos = self.js("""(function(){var r=[];[].slice.call(document.querySelectorAll('a,button,li,div,span,i'))
+          .filter(function(e){var b=e.getBoundingClientRect(); return window.__mpp.vis(e) && b.left<80 && b.top>60
+          && b.width<70 && b.height<70 && b.width>10;}).forEach(function(e,i){e.setAttribute('data-mppi',i); r.push(i);});
+          return r;})()""") or []
+        for i in [None] + list(iconos)[:12]:
+            if i is not None:
+                self.js(f"(function(){{var e=document.querySelector('[data-mppi=\"{i}\"]'); "
+                        "return e ? window.__mpp.clic(e) : false;})()")
+                self.dormir(1.2)
+            # «Reportes» (grupo) y luego su «Reportes» de adentro
+            for _ in range(3):
+                n = self.js("""(function(){var e=[].slice.call(document.querySelectorAll('a,li,span,div'))
+                  .filter(function(x){return window.__mpp.vis(x) && window.__mpp.texto(x)==='REPORTES'
+                  && !x.querySelector('a,li') && x.getBoundingClientRect().left>60;});
+                  if(!e.length) return 0; window.__mpp.clic(e[e.length-1]); return e.length;})()""")
+                if not n:
+                    break
+                self.dormir(2)
+                if self.en_reportes():
+                    self._recordar_reportes()
+                    return
+        self.decir("No encontré Reportes en el menú. Ábralo usted: menú ⋮ > Reportes > Reportes. "
+                   "El programa sigue solo cuando aparezca la pantalla.")
+        if not self.esperar("window.__mpp.campo('Tipo de Reporte:') !== null", ESPERA_ENTRADA, 2):
+            raise RuntimeError("No apareció la pantalla de Reportes de SmartGob.")
+        self._recordar_reportes()
+
+    def _recordar_reportes(self) -> None:
+        url = self.js("location.href") or ""
+        if "/planificacion" in url and "bienvenida" not in url:
+            self.aj["url_reportes"] = url
+            guardar_ajustes(self.aj)
+
+    def elegir(self, titulo: str, texto: str, varios: bool = False) -> list[str]:
+        """Elige en la lista que está debajo de `titulo` la(s) opción(es) que contienen `texto`."""
+        t = _n(texto)
+        if self.js(f"window.__mpp.elegirSelect({json.dumps(titulo)}, {json.dumps(texto)})"):
+            self.dormir(1.5)
+            return [t]
+        if not varios and t and t in (self.js(f"window.__mpp.valor({json.dumps(titulo)})") or ""):
+            return [t]
+        r = self.js(f"window.__mpp.abrir({json.dumps(titulo)})")
+        if r != "ok":
+            raise RuntimeError(f"No encontré la lista «{titulo}» en Reportes de SmartGob.")
+        self.dormir(1.2)
+        self.js(f"window.__mpp.filtrar({json.dumps(texto)})")
+        self.dormir(1.5)
+        elegidas = []
+        for _ in range(3):
+            ops = self.js("window.__mpp.opciones()") or []
+            buenas = [o for o in ops if t in o["texto"]]
+            if not varios:
+                exacta = [o for o in buenas if o["texto"] == t] or buenas
+                if exacta:
+                    self.js(f"window.__mpp.clicOpcion({exacta[0]['i']})")
+                    self.dormir(1.5)
+                    return [exacta[0]["texto"]]
+            else:
+                for o in buenas:
+                    if not o["marcado"]:
+                        self.js(f"window.__mpp.clicOpcion({o['i']})")
+                        self.dormir(0.25)
+                ops = self.js("window.__mpp.opciones()") or []
+                elegidas = [o["texto"] for o in ops if t in o["texto"] and o["marcado"]]
+                if buenas and len(elegidas) >= len(buenas):
+                    break
+            self.dormir(1.5)
+        self._cerrar_lista()
+        if not elegidas:
+            raise RuntimeError(f"En «{titulo}» no encontré «{texto}».")
+        return elegidas
+
+    def _cerrar_lista(self) -> None:
+        for tipo in ("keyDown", "keyUp"):
+            try:
+                self.tab.llamar("Input.dispatchKeyEvent", {"type": tipo, "key": "Escape", "code": "Escape",
+                                                           "windowsVirtualKeyCode": 27})
+            except cdp.CDPError:
+                pass
+        self.dormir(0.8)
+
+    def periodos(self) -> list[str]:
+        self.js("window.__mpp.abrir('Período:')")
+        self.dormir(1.2)
+        ops = [o["texto"] for o in (self.js("window.__mpp.opciones()") or []) if re.fullmatch(r"20\d\d", o["texto"])]
+        self._cerrar_lista()
+        return sorted(set(ops))
+
+    def bajar(self, anio: str, i: int, n: int) -> Path | None:
+        aj = self.aj
+        self.decir(f"Año {anio}: llenando el reporte...", i, n)
+        self.elegir("Tipo de Reporte:", REPORTE)
+        self.elegir("Período:", anio)
+        self.esperar("window.__mpp.campo('Presupuesto de:') !== null", 15)
+        self.elegir("Presupuesto de:", aj["presupuesto"])
+        self.esperar("window.__mpp.campo('Función:') !== null", 15)
+        self.elegir("Función:", aj["funcion"])
+        self.esperar("window.__mpp.campo('Programas') !== null", 15)
+        self.elegir("Programas", aj["programa"])
+        self.dormir(2)
+        partidas = self.elegir("Partidas", aj["partidas"], varios=True)
+        self.decir(f"Año {anio}: {len(partidas)} partidas de Presupuesto Participativo. Generando...", i, n)
+        antes = {p.name for p in self.bajadas.glob("*")}
+        if not self.js("window.__mpp.boton('Generar Informe')"):
+            raise RuntimeError("No encontré el botón «Generar Informe».")
+        self.esperar("window.__mpp.hay('DATOS A GENERAR') || window.__mpp.hay('formatos disponibles')", 120, 1)
+        self.dormir(2)
+        if not self.js("window.__mpp.boton('Generar Reporte(EXCEL)') || window.__mpp.boton('EXCEL')"):
+            raise RuntimeError("No encontré el botón «Generar Reporte(EXCEL)».")
+        self.decir(f"Año {anio}: esperando el Excel de SmartGob...", i, n)
+        archivo = self._esperar_archivo(antes)
+        if archivo is None:
+            return None
+        destino = self.dir / f"Auxiliares egresos PP {anio}{archivo.suffix.lower()}"
+        if destino.exists():
+            destino.unlink()
+        shutil.move(str(archivo), destino)
+        (self.dir / f"Auxiliares egresos PP {anio} partidas.txt").write_text("\n".join(partidas), encoding="utf-8")
+        return destino
+
+    def _esperar_archivo(self, antes: set) -> Path | None:
+        fin = time.monotonic() + ESPERA_DESCARGA
+        while time.monotonic() < fin and not self.parado():
+            nuevos = [p for p in self.bajadas.glob("*") if p.name not in antes
+                      and not p.name.endswith((".crdownload", ".tmp", ".part")) and p.stat().st_size > 0]
+            if nuevos:
+                self.dormir(1.5)
+                return max(nuevos, key=lambda p: p.stat().st_mtime)
+            self.dormir(1)
+        # Plan B: el Excel llegó como respuesta del sitio pero el navegador no lo guardó.
+        for rid, r in list(self.respuestas.items())[::-1]:
+            if re.search(r"sheet|excel|octet", r.get("tipo", ""), re.I):
+                try:
+                    b = self.tab.llamar("Network.getResponseBody", {"requestId": rid}, 30)
+                except cdp.CDPError:
+                    continue
+                import base64
+                datos = base64.b64decode(b["body"]) if b.get("base64Encoded") else b.get("body", "").encode()
+                p = self.bajadas / "reporte_smartgob.xlsx"
+                p.write_bytes(datos)
+                return p
+        return None
+
+    # ------------------------------------------------------------ todo junto
+    def correr(self, anios: list[str] | None = None) -> dict:
+        hechos, faltan = [], []
+        try:
+            self.tab = self.nav.abrir()
+            self.tab.llamar("Page.addScriptToEvaluateOnNewDocument", {"source": "window.confirm=function(){return false};"})
+            self.entrar()
+            self.abrir_reportes()
+            disponibles = self.periodos()
+            lista = [a for a in (anios or disponibles) if not disponibles or a in disponibles] or disponibles
+            for i, anio in enumerate(lista, 1):
+                if self.parado():
+                    break
+                if i > 1:
+                    self.abrir_reportes() if not self.en_reportes() else self.js("window.__mpp.boton('Limpiar')")
+                    self.dormir(2)
+                try:
+                    p = self.bajar(anio, i, len(lista))
+                except RuntimeError as e:
+                    faltan.append(f"{anio}: {e}")
+                    continue
+                (hechos if p else faltan).append(p if p else f"{anio}: SmartGob no entregó el Excel a tiempo")
+            self.decir("Listo. Ya puede cerrar esta ventana o dejarla: el programa la cierra solo.")
+            self.dormir(2)
+        finally:
+            self._guardar_bitacora()
+            self.nav.cerrar()
+            shutil.rmtree(self.bajadas, ignore_errors=True)
+        return {"archivos": hechos, "faltan": faltan, "carpeta": self.dir}
+
+    def _guardar_bitacora(self) -> None:
+        try:
+            (self.dir / "bitacora.json").write_text(json.dumps(
+                {"pasos": self.bitacora[-400:], "respuestas": list(self.respuestas.values())[-200:]},
+                ensure_ascii=False, indent=1), encoding="utf-8")
+        except OSError:
+            pass
+
+
+def _n(s) -> str:
+    import unicodedata
+    t = unicodedata.normalize("NFD", str(s or ""))
+    return re.sub(r"\s+", " ", "".join(c for c in t if unicodedata.category(c) != "Mn")).strip().upper()
+
+
+def traer(t, anios: list[str] | None = None, aviso=None, nav_preferido: str = "") -> dict:
+    """Para la ventana: abre el navegador, baja un Excel por año y devuelve {'archivos', 'faltan', 'carpeta'}."""
+    return Recorrido(t, aviso, nav_preferido).correr(anios)

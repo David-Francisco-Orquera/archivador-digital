@@ -15,12 +15,12 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QFile
                                QInputDialog, QLabel, QLineEdit, QListWidget, QPushButton, QScrollArea, QSplitter,
                                QTableWidget, QTableWidgetItem, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
 
-from piezas import cierre, rutas, tema_qt
+from piezas import cierre, credenciales, rutas, tema_qt
 from piezas import ventana_qt as vq
 from piezas.caducidad import Caducidad
 from piezas.diagnostico import Diagnostico
 
-from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, ficticio, fuentes, nucleo, pantalla, sercop, servidor, vista_excel  # noqa: F401
+from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, ficticio, fuentes, nucleo, pagos_smartgob, pantalla, sercop, servidor, smartgob, vista_excel  # noqa: F401
 
 rutas.NOMBRE = NOMBRE
 FILTRO_XLSX = "Excel (*.xlsx *.xlsm)"
@@ -124,7 +124,7 @@ class Ventana(vq.VentanaBase):
         self._abrir_al_cargar = False
         self.alto_sercop = threading.Event()
         # las rutas elegidas (no se muestran: las tarjetas dicen el estado en palabras)
-        self.campos = {k: QLineEdit(self._texto_ruta(k)) for k in ("parroquias", "contratos", "fi", "sercop")}
+        self.campos = {k: QLineEdit(self._texto_ruta(k)) for k in ("parroquias", "contratos", "fi", "sercop", "smartgob")}
 
         # ============ página guiada (se lee de arriba hacia abajo) ============
         pagina = QWidget()
@@ -166,6 +166,10 @@ class Ventana(vq.VentanaBase):
                 4, "Procesos del portal de Compras Públicas", "La lista de procesos del Municipio en el SERCOP. "
                 "El programa la baja sola de internet (la primera vez tarda).", "Bajar del portal...",
                 extensiones=(".csv",), opcional=True),
+            "smartgob": pantalla.TarjetaArchivo(
+                5, "Pagos en SmartGob", "El reporte de auxiliares de egresos de las partidas de Presupuesto "
+                "Participativo. El programa entra a SmartGob y lo baja solo, un Excel por año.", "Traer de SmartGob...",
+                extensiones=(".xlsx", ".xls"), opcional=True),
         }
         for i, (k, t) in enumerate(self.tarjetas.items()):
             grilla.addWidget(t, i // 2, i % 2)
@@ -180,6 +184,16 @@ class Ventana(vq.VentanaBase):
         b_csv = self.tarjetas["sercop"].agregar_boton("Usar un archivo...")
         b_csv.setToolTip("Si ya tiene un procesos_sercop.csv bajado antes")
         b_csv.clicked.connect(lambda: self.elegir("sercop"))
+        self.tarjetas["smartgob"].boton.clicked.connect(self.traer_smartgob)
+        b_sg = self.tarjetas["smartgob"].agregar_boton("Usar archivos...")
+        b_sg.setToolTip("Si ya bajó usted el Excel del reporte desde SmartGob")
+        b_sg.clicked.connect(lambda: self.elegir("smartgob"))
+        b_us = self.tarjetas["smartgob"].agregar_boton("Mi usuario...")
+        b_us.setToolTip("Guarda su usuario y clave de SmartGob solo en esta computadora (cifrados con Windows)")
+        b_us.clicked.connect(self.usuario_smartgob)
+        self.b_pagos = self.tarjetas["smartgob"].agregar_boton("Excel de pagos")
+        self.b_pagos.setToolTip("Arma el Excel: una pestaña por parroquia y el cuadro de arrastres 2020 a 2026")
+        self.b_pagos.clicked.connect(self.excel_pagos)
         lp.addLayout(grilla)
 
         # ---- Paso 2
@@ -400,6 +414,15 @@ class Ventana(vq.VentanaBase):
             if not r:
                 return
             self.aj["fi"] = r
+        elif clave == "smartgob":
+            r, _ = QFileDialog.getOpenFileNames(self, "Elegir los Excel del reporte de SmartGob",
+                                                str(smartgob.carpeta()), "Excel (*.xlsx *.xls)")
+            if not r:
+                return
+            self.aj["smartgob"] = r
+            self.campos[clave].setText(self._texto_ruta(clave))
+            guardar_ajustes(self.aj)
+            return self.refrescar_tarjetas()
         elif clave == "sercop":
             r, _ = QFileDialog.getOpenFileName(self, "Elegir procesos_sercop.csv", str(carpeta_sercop()),
                                                "CSV (*.csv)")
@@ -419,8 +442,8 @@ class Ventana(vq.VentanaBase):
 
     def _soltados(self, clave: str, archivos: list[str]):
         """Archivos arrastrados encima de una tarjeta."""
-        if clave == "fi":
-            self.aj["fi"] = sorted(set((self.aj.get("fi") or []) + archivos))
+        if clave in ("fi", "smartgob"):
+            self.aj[clave] = sorted(set((self.aj.get(clave) or []) + archivos))
         else:
             self.aj[clave] = archivos[0]
         self.campos[clave].setText(self._texto_ruta(clave))
@@ -450,6 +473,10 @@ class Ventana(vq.VentanaBase):
         else:
             self.tarjetas["sercop"].poner(False, "Todavía no se bajó: pulse «Bajar del portal...»")
         self.tarjetas["sercop"].boton.setText("Bajar otra vez..." if csv_ else "Bajar del portal...")
+        sg = self._ruta("smartgob")
+        self.tarjetas["smartgob"].poner(bool(sg), (", ".join(Path(x).stem.replace("Auxiliares egresos PP ", "")
+                                                              for x in sg)[:90]) if sg else "")
+        self.b_pagos.setEnabled(bool(sg))
         self.b_grande.setEnabled(bool(par))
         self.lb_grande.setText("Se abre en su navegador (Edge, Chrome o el que tenga). No necesita internet."
                                if par else "Primero elija la matriz de parroquias (recuadro 1).")
@@ -471,8 +498,8 @@ class Ventana(vq.VentanaBase):
     def _ruta(self, clave: str):
         t = self.campos[clave].text().strip()
         if not t:
-            return [] if clave == "fi" else None
-        if clave == "fi":
+            return [] if clave in ("fi", "smartgob") else None
+        if clave in ("fi", "smartgob"):
             return [x.strip() for x in t.split(";") if x.strip() and Path(x.strip()).exists()]
         return t if Path(t).exists() else None
 
@@ -808,6 +835,65 @@ class Ventana(vq.VentanaBase):
             self.aviso(f"Listo: {res['procesos']} procesos del portal guardados.{extra}")
         if self.proy is not None or self._ruta("parroquias"):
             self.cargar()
+
+    # ------------------------------------------------------------------ SmartGob (pagos)
+    def usuario_smartgob(self):
+        from PySide6.QtWidgets import QLineEdit as _QL
+        u0, _c = credenciales.leer(smartgob.SITIO)
+        u, ok = QInputDialog.getText(self, "Su usuario de SmartGob", "Usuario:", _QL.Normal, u0)
+        if not ok or not u.strip():
+            return
+        c, ok = QInputDialog.getText(self, "Su usuario de SmartGob", "Clave (se guarda cifrada, solo en esta "
+                                     "computadora):", _QL.Password)
+        if not ok:
+            return
+        if credenciales.guardar(smartgob.SITIO, u.strip(), c):
+            self.aviso("Listo. El programa entrará a SmartGob con su usuario. La clave quedó cifrada con su cuenta "
+                       "de Windows: no sirve en otra computadora.")
+        else:
+            self.aviso("Se guardó solo el usuario. La clave la escribe usted en la ventana de SmartGob.")
+
+    def traer_smartgob(self):
+        if self.ocupado():
+            return
+        if not self.pregunta("Se abrirá SmartGob en su navegador (una ventana aparte de MatrizPP).\n\n"
+                             "El programa entra, abre Reportes y baja el reporte de auxiliares de egresos de las "
+                             "partidas de Presupuesto Participativo, un Excel por año. Solo lee: no cambia nada en "
+                             "SmartGob.\n\nSi le pide usuario y clave, escríbalos usted en esa ventana (o guárdelos "
+                             "antes con «Mi usuario...»).\n\n¿Empezar?"):
+            return
+        self.tarjetas["smartgob"].boton.setEnabled(False)
+        self.tarjetas["smartgob"].poner(False, "Trabajando en SmartGob... mire la ventana del navegador")
+        self.en_segundo_plano(smartgob.traer, al_terminar=self._smartgob_listo, al_fallar=self._smartgob_fallo)
+
+    def _smartgob_fallo(self, mensaje: str):
+        self.tarjetas["smartgob"].boton.setEnabled(True)
+        self.refrescar_tarjetas()
+        self.error("No se pudo terminar en SmartGob.\n\n" + mensaje.strip().splitlines()[-1])
+
+    def _smartgob_listo(self, res: dict):
+        self.tarjetas["smartgob"].boton.setEnabled(True)
+        if res["archivos"]:
+            self.aj["smartgob"] = sorted({str(x) for x in res["archivos"]} | set(self._ruta("smartgob")))
+            guardar_ajustes(self.aj)
+            self.campos["smartgob"].setText(self._texto_ruta("smartgob"))
+        self.refrescar_tarjetas()
+        txt = f"Se bajaron {len(res['archivos'])} Excel de SmartGob." if res["archivos"] else "No se bajó ningún Excel."
+        if res["faltan"]:
+            txt += "\n\nFaltó:\n- " + "\n- ".join(res["faltan"])
+        if res["archivos"]:
+            txt += "\n\nAhora pulse «Excel de pagos» para armar el cuadro por parroquia y los arrastres."
+        self.aviso(txt)
+
+    def excel_pagos(self):
+        sg = self._ruta("smartgob")
+        if not sg:
+            return self.aviso("Primero traiga de SmartGob el reporte (recuadro 5) o elija los Excel que ya bajó.")
+        destino = rutas.carpeta_trabajo() / "Exportados"
+        def listo(ruta):
+            self.estado.setText(f"Excel de pagos: {Path(ruta).name}")
+            self._abrir_archivo(ruta)
+        self.en_segundo_plano(lambda t: pagos_smartgob.armar_excel(sg, destino, self.proy), al_terminar=listo)
 
     def exportar(self):
         if not self.proy:
