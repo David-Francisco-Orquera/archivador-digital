@@ -34,6 +34,10 @@ NAVEGADOR
   confirme (el programa no lo hace por usted). "Saltar esta casa" la deja fuera.
 - Si una casa pide "no soy un robot", el programa no lo intenta y la salta.
 - Si la página no carga cuotas, abre una vez su sección de Fútbol o Deportes.
+- Bet593 y Ecuabet usan la plataforma Altenar: el programa entiende sus cuotas directamente.
+  Ecuabet sin cuenta solo muestra sus partidos destacados, así que de ella salen pocos.
+- Sportbet manda sus datos cifrados: el programa lee las cuotas que se ven en su pantalla.
+- Betano bloquea a los programas y Betcris no tiene página en Ecuador: no se leen.
 - Las casas sin lector propio se leen con un "lector general". Esos arbitrajes salen marcados
   en Revisar: confirme el partido y la cuota en la casa antes de apostar.
 - Lo que carga cada casa queda en Documentos\{NOMBRE}\respuestas\<casa> navegador.json.

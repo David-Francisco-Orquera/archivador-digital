@@ -13,6 +13,7 @@ Las casas se configuran en Documentos\\Buscador de arbitraje\\datos\\casas.json 
 from __future__ import annotations
 
 import csv
+import datetime as dt
 import json
 import time
 import urllib.error
@@ -24,23 +25,23 @@ from pathlib import Path
 from piezas import rutas
 from piezas.textos import clave
 
-from .nucleo import Evento, mercado_total, texto_a_fecha
+from .nucleo import ECUADOR, Evento, mercado_total, texto_a_fecha
 
 AGENTE = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) BuscadorArbitraje/1.0 (solo lectura)"
 ESPERA_MINIMA = 60          # segundos entre una lectura por internet y la siguiente
 PAUSA_ENTRE_CASAS = 2       # segundos entre casa y casa
 
-VERSION_CASAS = 2
+VERSION_CASAS = 3
 CASAS_INICIALES = [
-    {"casa": "Bet593", "tipo": "navegador", "activa": True, "pagina": "https://bet593.ec/altenar",
-     "nota": "Se abre en el navegador del programa (su sección de deportes es de Altenar)."},
-    {"casa": "Ecuabet", "tipo": "navegador", "activa": True, "pagina": "https://ecuabet.com",
-     "nota": "Plataforma Virtualsoft: el programa guarda lo que carga para hacer su lector."},
-    {"casa": "Sportbet", "tipo": "navegador", "activa": True, "pagina": "https://sportbet.ec",
-     "nota": "El programa guarda lo que carga para hacer su lector."},
+    {"casa": "Bet593", "tipo": "navegador", "activa": True, "pagina": "https://bet593.ec/altenar#/sport/66",
+     "nota": "Abre su lista de fútbol (plataforma Altenar)."},
+    {"casa": "Ecuabet", "tipo": "navegador", "activa": True, "pagina": "https://ecuabet.com/deportes", "ir_a_deportes": False,
+     "nota": "Plataforma Altenar. Sin cuenta solo muestra los partidos destacados."},
+    {"casa": "Sportbet", "tipo": "navegador", "activa": True, "pagina": "https://sportbet.ec/es/sport/sports/?sport=1",
+     "nota": "Sus datos vienen cifrados: el programa lee las cuotas que muestra la pantalla."},
     {"casa": "Betano", "tipo": "pendiente", "activa": False,
-     "nota": "Su página tiene protección contra programas; no se intenta saltarla."},
-    {"casa": "Betcris", "tipo": "pendiente", "activa": False, "nota": "Falta la dirección de su página en Ecuador."},
+     "nota": "Bloquea a los programas (Cloudflare); no se intenta saltarlo."},
+    {"casa": "Betcris", "tipo": "pendiente", "activa": False, "nota": "No tiene página en Ecuador (betcris.ec no abre)."},
     {"casa": "Cuotas copiadas a mano", "tipo": "archivo", "activa": True,
      "nota": "Archivos .csv en la carpeta cuotas_manuales (vea el ejemplo)."},
 ]
@@ -218,6 +219,58 @@ def leer_altenar_json(datos: dict, casa: str) -> list[Evento]:
     return eventos
 
 
+def _fecha_tarjeta(partes: list, ahora: dt.datetime | None = None) -> dt.datetime | None:
+    """['17.12', '15:00'] (hora de Ecuador, sin año) -> fecha. Si ya pasó hace días, es del año siguiente."""
+    import re
+    texto = " ".join(str(p) for p in partes or [])
+    m = re.search(r"(\d{1,2})[./](\d{1,2})(?:[./](\d{2,4}))?\D+(\d{1,2}):(\d{2})", texto)
+    if not m:
+        return None
+    dd, mm, aa, hh, mi = m.groups()
+    ahora = ahora or dt.datetime.now(ECUADOR)
+    anio = int(aa) + (2000 if len(aa) == 2 else 0) if aa else ahora.year
+    try:
+        f = dt.datetime(anio, int(mm), int(dd), int(hh), int(mi), tzinfo=ECUADOR)
+    except ValueError:
+        return None
+    if not aa and f < ahora - dt.timedelta(days=60):
+        f = f.replace(year=anio + 1)
+    return f
+
+
+def leer_tarjetas_json(datos: dict, casa: str, deporte: str = "Fútbol", ahora=None) -> list[Evento]:
+    """Cuotas leídas de la pantalla: {"tarjetas": [{"fecha": [...], "equipos": [a, b], "cuotas": [[texto, cuota]]}]}.
+    El primer grupo es el resultado (1, Empate, 2 o solo 1 y 2); los «Más de (x)» y «Menos de (x)» son totales."""
+    eventos = []
+    deporte = datos.get("deporte") or deporte
+    for t in datos.get("tarjetas") or []:
+        if not isinstance(t, dict):
+            continue
+        equipos = [str(x).strip() for x in t.get("equipos") or [] if str(x).strip()]
+        if len(equipos) != 2:
+            continue
+        local, visita = equipos
+        ev = Evento(casa=casa, deporte=deporte, local=local, visita=visita,
+                    inicio=_fecha_tarjeta(t.get("fecha"), ahora), liga=str(t.get("liga", "")))
+        cuotas = [(str(c[0] or ""), c[1]) for c in t.get("cuotas") or [] if isinstance(c, list) and len(c) == 2]
+        if len(cuotas) >= 3 and clave(cuotas[1][0]) in ("EMPATE", "X", "DRAW") \
+                and _sentido(cuotas[0][0], local, visita) == "1" and _sentido(cuotas[2][0], local, visita) == "2":
+            for (texto, cuota), r in zip(cuotas[:3], ("1", "X", "2")):
+                ev.poner("1X2", r, cuota)
+        elif len(cuotas) >= 2 and _sentido(cuotas[0][0], local, visita) == "1" \
+                and _sentido(cuotas[1][0], local, visita) == "2" and clave(cuotas[0][0]) != clave(cuotas[1][0]):
+            ev.poner("GANADOR", "1", cuotas[0][1])
+            ev.poner("GANADOR", "2", cuotas[1][1])
+        for texto, cuota in cuotas:
+            r = _mas_menos(texto)
+            linea = _linea(texto)
+            if r and linea:
+                ev.poner(mercado_total(linea), r, cuota)
+        if ev.cuotas:
+            eventos.append(ev)
+    return eventos
+
+
 def leer_altenar(casa: dict) -> list[Evento]:
     url = url_altenar(casa)
     datos = bajar_json(url, referer=casa.get("pagina", ""))
@@ -293,7 +346,12 @@ def eventos_de_capturas(capturas: list, casa: str) -> tuple[list[Evento], int]:
             continue
         for datos in lg.textos_json(c.get("body", "")):
             todos.append(datos)
-            if isinstance(datos, dict) and isinstance(datos.get("events"), list) and "odds" in datos:
+            if isinstance(datos, dict) and isinstance(datos.get("tarjetas"), list):
+                evs = leer_tarjetas_json(datos, casa)
+                if evs:
+                    entendidas += 1
+                    eventos += evs
+            elif isinstance(datos, dict) and isinstance(datos.get("events"), list) and "odds" in datos:
                 evs = leer_altenar_json(datos, casa)
                 if evs:
                     entendidas += 1

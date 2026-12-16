@@ -336,3 +336,53 @@ def test_aviso_lector_general():
     otra = ev("Otra", "Uno", "Dos", {"1X2": {"1": 2.2, "X": 3.8, "2": 3.3}}, inicio=g.inicio)
     arbs = nucleo.buscar_arbitrajes([g, otra])
     assert arbs and "lector general en Casa G" in arbs[0].revisar
+
+
+def test_leer_tarjetas_de_pantalla():
+    ahora = dt.datetime(2026, 12, 20, 12, 0, tzinfo=nucleo.ECUADOR)
+    datos = {"tarjetas": [
+        {"fecha": ["21.12", "15:00"], "equipos": ["Equipo Ficticio A", "Equipo Ficticio B"],
+         "cuotas": [["Equipo Ficticio A", "1.42"], ["Empate", "5.05"], ["Equipo Ficticio B", "6.5"],
+                    ["Más de (3)", "1.82"], ["Menos de (3)", "1.92"], ["1X", "1.09"]]},
+        {"fecha": ["03.01", "20:30"], "equipos": ["Jugador Uno", "Jugador Dos"],
+         "cuotas": [["Jugador Uno", "1.8"], ["Jugador Dos", "2.0"]]},
+        {"fecha": ["21.12", "15:00"], "equipos": ["Solo uno"], "cuotas": [["Solo uno", "2"]]},
+        {"fecha": ["21.12", "15:00"], "equipos": ["Equipo C", "Equipo D"], "cuotas": [["1X", "1.2"], ["X2", "1.3"]]},
+    ]}
+    evs = lectores.leer_tarjetas_json(datos, "Casa", ahora=ahora)
+    assert len(evs) == 2
+    a, b = evs
+    assert a.cuotas == {"1X2": {"1": 1.42, "X": 5.05, "2": 6.5}, "TOTAL 3": {"MAS": 1.82, "MENOS": 1.92}}
+    assert a.inicio == dt.datetime(2026, 12, 21, 15, 0, tzinfo=nucleo.ECUADOR)
+    assert b.cuotas == {"GANADOR": {"1": 1.8, "2": 2.0}}
+    assert b.inicio.year == 2027          # enero ya es del año siguiente
+    assert not a.general
+
+
+def test_altenar_y_pantalla_juntas_dan_arbitraje():
+    import json
+    altenar = {
+        "sports": [{"id": 66, "name": "Fútbol"}],
+        "competitors": [{"id": 10, "name": "Equipo Ficticio A"}, {"id": 11, "name": "Equipo Ficticio B"}],
+        "events": [{"id": 1, "sportId": 66, "competitorIds": [10, 11], "marketIds": [5],
+                    "startDate": "2031-01-01T01:00:00Z"}],
+        "markets": [{"id": 5, "typeId": 1, "name": "1x2", "oddIds": [1, 2, 3]}],
+        "odds": [{"id": 1, "typeId": 1, "price": 3.4}, {"id": 2, "typeId": 2, "price": 3.1},
+                 {"id": 3, "typeId": 3, "price": 2.0}],
+    }
+    pantalla = {"tarjetas": [{"fecha": ["31.12.2030", "20:00"], "equipos": ["Equipo Ficticio A", "Equipo Ficticio B"],
+                              "cuotas": [["Equipo Ficticio A", "2.0"], ["Empate", "4.2"],
+                                         ["Equipo Ficticio B", "4.0"]]}]}
+    ev1, n1 = lectores.eventos_de_capturas([{"url": "https://ejemplo.test/api/widget/GetUpcoming",
+                                             "body": json.dumps(altenar)}], "CasaA")
+    ev2, n2 = lectores.eventos_de_capturas([{"url": "pantalla:CasaB", "body": json.dumps(pantalla)}], "CasaB")
+    assert n1 == n2 == 1
+    arbs = nucleo.buscar_arbitrajes(ev1 + ev2, monto=100, minimo_pct=0)
+    assert arbs and {a.casa for a in arbs[0].apuestas} == {"CasaA", "CasaB"}
+
+
+def test_casas_v3_paginas():
+    casas = {c["casa"]: c for c in lectores.CASAS_INICIALES}
+    assert casas["Bet593"]["pagina"].endswith("#/sport/66")
+    assert casas["Ecuabet"]["ir_a_deportes"] is False
+    assert "sport=1" in casas["Sportbet"]["pagina"]

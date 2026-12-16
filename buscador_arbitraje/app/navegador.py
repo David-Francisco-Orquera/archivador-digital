@@ -114,6 +114,29 @@ CAPTURA = r"""
 """
 CAPTURA = CAPTURA.replace("__RASTREO__", RASTREADORES.pattern.replace("\\", "\\\\"))
 
+# Casas cuyos datos llegan cifrados (Sportbet): se leen las cuotas que la página muestra en pantalla.
+# Busca las tarjetas de partido en la página y dentro de sus componentes (shadow DOM). Devuelve JSON.
+PANTALLA = r"""
+(function(){
+ var raices = [document], tarjetas = [];
+ Array.prototype.forEach.call(document.querySelectorAll('*'), function(e){ if (e.shadowRoot) raices.push(e.shadowRoot); });
+ function txt(e){ return e ? (e.textContent || '').replace(/\s+/g, ' ').trim() : ''; }
+ raices.forEach(function(r){
+   Array.prototype.forEach.call(r.querySelectorAll('.lv_event_card'), function(c){
+     if (tarjetas.length >= 500) return;
+     tarjetas.push({
+       fecha: Array.prototype.map.call(c.querySelectorAll('.lv_event_card_info_point'), txt),
+       equipos: Array.prototype.map.call(c.querySelectorAll('.lv_event_card_team_name'), txt),
+       cuotas: Array.prototype.map.call(c.querySelectorAll('.lv_event_card_odd'), function(o){
+         return [txt(o.querySelector('.lv_event_card_odd_info')), txt(o.querySelector('.lv_event_card_odd_num'))];
+       }).filter(function(x){ return x[0] && x[1]; })
+     });
+   });
+ });
+ return JSON.stringify({tarjetas: tarjetas});
+})()
+"""
+
 
 # Cierra anuncios y ventanas emergentes. Devuelve JSON: {cerrados, pide_persona, motivo}.
 CERRAR = r"""
@@ -301,7 +324,7 @@ class Navegador:
                             "detalle": "La casa pide confirmar edad o términos; usted eligió saltarla."}
                 inicio = time.monotonic()
                 continue
-            if not n and not fue_a_deportes and time.monotonic() - inicio > 15:
+            if not n and not fue_a_deportes and casa.get("ir_a_deportes", True) and time.monotonic() - inicio > 15:
                 fue_a_deportes = self.js(IR_A_DEPORTES, 5) or "-"
                 continue
             self.js("window.scrollBy(0, 900)", 3)      # para que cargue lo de más abajo
@@ -313,10 +336,23 @@ class Navegador:
             capturas = json.loads(crudo) if isinstance(crudo, str) else []
         except ValueError:
             pass
+        pantalla = self.leer_pantalla()
+        if pantalla:
+            capturas.append({"url": "pantalla:" + casa.get("casa", ""), "body": json.dumps(pantalla, ensure_ascii=False)})
         detalle = f"Cerró {cerrados} anuncio(s)." if cerrados else ""
         if fue_a_deportes and fue_a_deportes != "-":
             detalle = (detalle + f" Abrió su sección «{fue_a_deportes}».").strip()
         return {"estado": "Abrió", "detalle": detalle, "capturas": capturas}
+
+    def leer_pantalla(self) -> dict | None:
+        """Tarjetas de partido que muestra la página (para casas con datos cifrados). None si no hay."""
+        for intento in range(2):
+            datos = self.js_json(PANTALLA, 10)
+            if isinstance(datos, dict) and datos.get("tarjetas"):
+                return datos
+            if intento == 0 and not self.parar():
+                self.dormir(3)
+        return None
 
     def cerrar(self) -> None:
         """Borra la página antes que su perfil (si no, Qt avisa y puede fallar al cerrar)."""
