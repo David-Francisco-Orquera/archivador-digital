@@ -1017,25 +1017,57 @@ def datosDelConvenio(textos: list[str], convenio: str = "") -> list[tuple[str, s
     return salida
 
 
+def esReporteBanco(palabras: list[tuple[str, ...]]) -> bool:
+    """La fila pide un reporte del banco («Reporte BCE», «movimientos bancarios»)."""
+    return any(p[0] in ("bce", "banco") or p[0].startswith(("bancar", "movim")) for p in palabras)
+
+
+# hoja del banco: «Dirección de Servicios Bancarios: Lotes por Institución», «BANCO CENTRAL DEL
+# ECUADOR», «Movimientos MUN. IBARRA»
+_BANCO_CAB = ("_banco_central", "_servicios_bancar", "_lotes_por_instit", "_movimient")
+# comprobante de egreso del Municipio: dice «BCE MUN. IBARRA» pero NO es el reporte del banco
+_COMPROBANTE = re.compile(r"_(?:c_)?egres[o0]_|_comprobante_")
+_RE_EGRESO = re.compile(r"egres[o0]_(\d{4})_0*(\d{2,6})_")
+
+
+def _esComprobante(texto: str) -> bool:
+    return bool(_COMPROBANTE.search(textoNorm(encabezado(texto or ""))))
+
+
 def hojasPorDatos(palabras: list[tuple[str, ...]], datos: list[tuple[str, str]],
                   textos: list[str]) -> list[tuple[int, str]]:
-    """Documento sin número ni fecha en el índice («Reporte BCE»): las hojas cuyo encabezado dice
-    lo que es (Banco Central) y que traen un dato propio del convenio (su número o un monto del
-    índice). Caso David 2026-12-16: el pago al GPI en la última hoja de «movientos BCE pg36.pdf».
+    """Reporte del banco sin número ni fecha en el índice («Reporte BCE»): las hojas del banco
+    (Banco Central, Servicios Bancarios, Movimientos) que traen un dato propio del convenio: su
+    número, un monto del índice, o el número de egreso del
+    comprobante del Municipio que está en el mismo PDF. El comprobante de egreso (dice «BCE MUN.
+    IBARRA») NO es el reporte. Caso David 2026-12-16: «movientos BCE pg36.pdf», hoja 1 el
+    comprobante CE 2023/1755 y la última hoja el movimiento del BCE (Ref.: 2023/1755).
     Devuelve [(hoja, dato mostrado)]."""
-    propias, minimo = necesarias(palabras)
-    if not datos or not propias or (len(propias) < 2 and propias[0][0] not in _SINONIMOS_CITA):
+    if not datos or not esReporteBanco(palabras):
         return []
-    salida = []
-    for i, texto in enumerate(textos):
-        cab = textoNorm(encabezado(texto or ""))
-        if sum(_hay(p, cab) >= 0 for p in propias) < minimo:
+    normas = [textoNorm(t or "") for t in textos]
+    datos = list(datos)
+    # el número de egreso del comprobante del convenio (el banco lo pone como «Ref.: 2023/1755»)
+    for t, n in zip(textos, normas):
+        if _esComprobante(t) and any(tieneDato(k, n) for k, _ in datos):
+            for m in _RE_EGRESO.finditer(n):
+                k = f"_{m.group(1)}_{m.group(2)}_"
+                if k not in [x for x, _ in datos]:
+                    datos.append((k, f"egreso {m.group(1)}/{m.group(2)}"))
+    fuertes, flojas = [], []
+    for i, (texto, t) in enumerate(zip(textos, normas)):
+        if _esComprobante(texto):
             continue
-        t = textoNorm(texto or "")
         dato = next((v for k, v in datos if tieneDato(k, t)), None)
-        if dato:
-            salida.append((i, dato))
-    return salida
+        if not dato:
+            continue
+        lineas = [x for x in (texto or "").splitlines() if x.strip()][:15]
+        cab = textoNorm(" ".join(lineas))
+        if any(b in cab for b in _BANCO_CAB):
+            fuertes.append((i, dato))
+        elif "_banco_central" in t:
+            flojas.append((i, dato))
+    return fuertes or flojas
 
 
 def encabezadoDice(palabras: list[tuple[str, ...]], fecha: date | None, texto: str) -> bool:

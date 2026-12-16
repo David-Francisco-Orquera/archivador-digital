@@ -943,9 +943,18 @@ def test_reporte_bce_sin_fecha_por_monto_del_convenio(tmp_path):
                 "Fecha Oficina Tipo Comprobante Referencia Concepto Valor DB Saldo",
                 "2023-08-16 QUITO N/DEBITO 60487 Contratos Servicios Bancarios 3,610.02",
                 fila, "Texto de la tabla de movimientos con varias palabras."]
-    hojas = [mov(f"2023-08-1{i} QUITO N/CREDITO 87417{i} Transferencias 786.0{i}") for i in range(5)]
-    hojas.append(mov("2023-08-16 QUITO N/DEBITO 875242 Transferencias SPL 51,562.00 "
-                     "GOBIERNO PROVINCIAL DE IMBABURA Ref.: 2023/1755 CONVENIO 19-GPI-PS-2023"))
+    # hoja 1: el comprobante de egreso del Municipio («BCE MUN. IBARRA», con el monto y el
+    # convenio) NO es el reporte del banco (David 2026-12-16)
+    comprobante = ["GOBIERNO AUTONOMO SAN MIGUEL DE IBARRA", "C EGRESO/2023/1755   Comprobante: CE",
+                   "BCE MUN. IBARRA Cta 47220004   Fecha: 14/08/2023",
+                   "Proveedor: GOBIERNO PROVINCIAL DE IMBABURA",
+                   "Cuenta Bancaria: BANCO CENTRAL DEL ECUADOR | CC | 47210003",
+                   "Detalle: TRANSFERENCIA SEGUN CONVENIO NO. 19-GPI-PS-2023 USD 51,562.00"]
+    hojas = [comprobante]
+    hojas += [mov(f"2023-08-1{i} QUITO N/CREDITO 87417{i} Transferencias 786.0{i}") for i in range(4)]
+    # el OCR de la tabla mezcla las columnas y el monto resaltado sale mal: queda «Ref.: 2023/1755»
+    hojas.append(mov("2023-08-16 QUITO N/DEBITO 875242 Transferencias SPL 5l,56Z.OO "
+                     "47210003 GOBIERNO Ref.: 2023/1755 CONVENIO 19-"))
     pdf = tmp_path / "o" / "05_FINANCIERO" / "movientos BCE pg36.pdf"
     _expediente(pdf, hojas)
     idx = tmp_path / "i.docx"
@@ -954,6 +963,14 @@ def test_reporte_bce_sin_fecha_por_monto_del_convenio(tmp_path):
     r = crearEntrega(idx, [tmp_path / "o"], tmp_path / "E")["resultados"]
     x = next(y for y in r if y.entrada.numero == "29")
     assert x.estado == EXTRAIDO_REVISAR, (x.estado, x.observacion)
-    assert "51.562,00" in x.observacion and "hoja 6 de 6" in x.observacion, x.observacion
+    assert "egreso 2023/1755" in x.observacion and "hoja 6 de 6" in x.observacion, x.observacion
     with fitz.open(x.destino) as d:
-        assert d.page_count == 1 and "51,562.00" in d[0].get_text()
+        assert d.page_count == 1 and "Movimientos" in d[0].get_text()
+    # una fila que no es del banco y no tiene fecha no se busca así (los estudios seguían por cita
+    # indirecta y salieron «No es el documento», David 2026-12-16)
+    est = tmp_path / "o" / "estudios.pdf"
+    _expediente(est, [["ESTUDIOS DEFINITIVOS", "Presupuesto referencial USD 499.440,98",
+                       "Texto del estudio con varias palabras."]] * 2 + [["OTRA COSA"]] * 30)
+    _docx(idx, [["30", "Estudios definitivos (USD 499.440,98)", "", "No ubicado", ""]])
+    r = crearEntrega(idx, [tmp_path / "o"], tmp_path / "E2")["resultados"]
+    assert "dato del convenio" not in r[0].observacion, r[0].observacion
