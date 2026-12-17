@@ -82,9 +82,14 @@ JS = r"""
      return ls[parseInt(String(titulo).slice(1), 10)] || null; }
    var t = M.n(titulo).replace(/:$/,''), cands = [].slice.call(document.querySelectorAll('label,span,div,p,b,strong,h5,h6,td'))
      .filter(function(e){ if (!M.vis(e)) return false; var x = M.texto(e).replace(/[\s:*]+$/,'');
-       return x.length < 60 && (x === t || (x.indexOf(t) === 0 && x.length <= t.length + 4)); });
+       return x.length < 60 && (x === t || (x.indexOf(t) === 0 && x.length <= t.length + 4)); })
+     // no vale el texto que se ve DENTRO de una lista (p. ej. la lista «Partidas» que muestra «Partidas» vacía)
+     .filter(function(e){ return !e.closest(LISTAS + ',.ui-selectonemenu-panel,.ui-selectcheckboxmenu-panel'); });
    if (!cands.length) return null;
    var lab = cands[cands.length-1];
+   var para = lab.getAttribute && lab.getAttribute('for');     // PrimeFaces: <label for="X_focus"> dice cuál es la lista
+   if (para) { var dst = document.getElementById(para.replace(/_(focus|input)$/, '')) || document.getElementById(para);
+     if (dst) { var w0 = dst.closest(LISTAS.replace(',select,', ',')); if (w0) return w0; if (M.vis(dst)) return dst; } }
    var todos = [].slice.call(document.querySelectorAll(CTRL)).filter(M.vis);
    for (var i = 0; i < todos.length; i++) {
      var c = todos[i];
@@ -147,6 +152,10 @@ JS = r"""
    return w; };
  M.pfCasillas = function(el){ return [].slice.call(el.querySelectorAll('input[type=checkbox]')).filter(function(b){
    return !b.closest('.ui-selectcheckboxmenu-panel,.ui-selectcheckboxmenu-header,.ui-selectcheckboxmenu-multiple-container'); }); };
+ M.pfCargar = function(titulo){ var el = M.pfEl(titulo), w = M.pfw(el); if (!w) return false;
+   try { if (w.cfg && w.cfg.dynamic && !w.isDynamicLoaded) {
+     if (w.dynamicPanelLoad) w.dynamicPanelLoad(); else if (w._renderPanel) w._renderPanel(); return true; } } catch(x){}
+   return false; };
  M.pfOpciones = function(titulo){ var el = M.pfEl(titulo); if (!el) return null;
    var sel = el.querySelector('select');
    if (sel) return {multi: !!sel.multiple, ops: [].slice.call(sel.options).map(function(o, i){
@@ -296,7 +305,10 @@ class Recorrido:
         self.dormir(0.6)
 
     def pf(self, titulo: str):
-        """Opciones de una lista de PrimeFaces sin abrirla: {'multi', 'ops': [{i, texto, marcado}]} o None."""
+        """Opciones de una lista de PrimeFaces sin abrirla: {'multi', 'ops': [{i, texto, marcado}]} o None.
+        Si la lista trae sus opciones recién al abrirla (carga «dinámica»), se le piden primero."""
+        if self.js(f"window.__mpp.pfCargar({json.dumps(titulo)})"):
+            self.esperar_ajax()
         return self.js(f"window.__mpp.pfOpciones({json.dumps(titulo)})")
 
     def ir(self, url: str) -> None:
