@@ -75,6 +75,10 @@ JS = r"""
      for (var j = 0; j < xs.length; j++) { var v = M.n((xs[j].value || '') + ' ' + (xs[j].innerText || xs[j].textContent || ''));
        if (v.indexOf('AUXILIAR') >= 0 && v.indexOf('EGRESO') >= 0) return xs[j].closest(LISTAS) || xs[j]; }
      return null; }
+   if (titulo === '@partidas') {                     // la única lista de marcar varias (multiselect) de la pantalla
+     var ms = [].slice.call(document.querySelectorAll('p-multiselect,.p-multiselect')).filter(M.vis)
+       .filter(function(e, i, a){ return !a.some(function(o){ return o !== e && o.contains(e); }); });
+     return ms.length ? ms[ms.length-1] : M.campo('Partidas'); }
    if (String(titulo).charAt(0) === '#') {           // el n-ésimo campo de lista de la pantalla
      var ls = [].slice.call(document.querySelectorAll(LISTAS))
        .filter(M.vis).filter(function(e, i, a){ return !a.some(function(o){ return o !== e && o.contains(e); }); });
@@ -83,17 +87,19 @@ JS = r"""
      .filter(function(e){ if (!M.vis(e)) return false; var x = M.texto(e).replace(/[\s:*]+$/,'');
        return x.length < 60 && (x === t || (x.indexOf(t) === 0 && x.length <= t.length + 4)); });
    if (!cands.length) return null;
-   // El título no puede ser el texto de adentro de una lista (p. ej. «Partidas» escrito dentro de la lista vacía).
-   var fuera = cands.filter(function(e){ return !e.closest(LISTAS) && !e.querySelector(LISTAS); });
-   if (fuera.length) cands = fuera;
-   var lab = cands[cands.length-1];
    var todos = [].slice.call(document.querySelectorAll(CTRL)).filter(M.vis);
-   for (var i = 0; i < todos.length; i++) {
-     var c = todos[i];
-     if (lab.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING && !lab.contains(c)) {
-       var dentro = c.closest(LISTAS.replace(',select,', ','));
-       return dentro || c; } }
-   return null; };
+   function despues(lab){
+     for (var i = 0; i < todos.length; i++) {
+       var c = todos[i];
+       if (lab.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING && !lab.contains(c)) {
+         var dentro = c.closest(LISTAS.replace(',select,', ','));
+         return dentro || c; } }
+     return null; }
+   var r = despues(cands[cands.length-1]);          // como siempre (así llegaba hasta el formulario)
+   if (r) return r;
+   // Solo si así no aparece: el título no es el texto de adentro de una lista (la lista vacía de «Partidas»).
+   var fuera = cands.filter(function(e){ return !e.closest(LISTAS) && !e.querySelector(LISTAS); });
+   return fuera.length ? despues(fuera[fuera.length-1]) : null; };
  M.valor = function(titulo){ var c = M.campo(titulo); if (!c) return null;
    if (c.tagName === 'SELECT') return M.n(c.options[c.selectedIndex] ? c.options[c.selectedIndex].text : '');
    if (c.tagName === 'INPUT') return M.n(c.value);
@@ -503,7 +509,7 @@ class Recorrido:
     def lista_partidas(self) -> list[str]:
         """Todas las partidas de la lista que tienen el texto de los ajustes (p. ej. PRESUPUESTO PARTICIPATIVO)."""
         t = _n(self.aj["partidas"])
-        if self.js(f"window.__mpp.abrir({json.dumps(self.titulo('partidas'))})") != "ok":
+        if self.js(f"window.__mpp.abrir({json.dumps('@partidas')})") != "ok":
             raise RuntimeError("No encontré la lista «Partidas» en Reportes de SmartGob.")
         self.dormir(1.2)
         self.js(f"window.__mpp.filtrar({json.dumps(self.aj['partidas'])})")
@@ -536,7 +542,7 @@ class Recorrido:
     def marcar_partidas(self, grupo: list[str]) -> list[str]:
         """Deja marcadas SOLO las partidas del grupo. SmartGob deja elegir hasta 5 a la vez, así que primero se
         quitan las del grupo anterior y después se marcan las nuevas, una por una con el buscador de la lista."""
-        if self.js(f"window.__mpp.abrir({json.dumps(self.titulo('partidas'))})") != "ok":
+        if self.js(f"window.__mpp.abrir({json.dumps('@partidas')})") != "ok":
             raise RuntimeError("No encontré la lista «Partidas» en Reportes de SmartGob.")
         self.dormir(1.2)
         quiero = set(grupo)
@@ -623,7 +629,7 @@ class Recorrido:
                 break
             etiqueta = f"Año {anio}, parte {k} de {len(grupos)}"
             try:
-                if k > 1 and not self.js(f"window.__mpp.campo('Partidas') !== null"):
+                if k > 1 and not self.js("window.__mpp.campo('@partidas') !== null"):
                     self.llenar(anio)                 # el formulario se borró al generar: se vuelve a llenar
                 elegidas = self.marcar_partidas(grupo)
                 if not elegidas:
