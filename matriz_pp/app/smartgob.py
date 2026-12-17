@@ -412,9 +412,19 @@ class Recorrido:
                 return True
         return False
 
+    def titulo_espera(self, titulo: str, segundos: float = 15) -> None:
+        """Espera a que el campo vuelva a estar (SmartGob lo dibuja de nuevo después de cada cambio)."""
+        self.esperar(f"window.__mpp.campo({json.dumps(titulo)}) !== null", segundos)
+
     def elegir_alguno(self, titulo: str, textos: list[str]) -> str:
-        """Elige la primera opción que contiene alguno de los textos (en ese orden)."""
-        ops = self.opciones_de(titulo)
+        """Elige la primera opción que contiene alguno de los textos (en ese orden). Si la lista todavía no trae
+        esas opciones (SmartGob la está llenando), espera hasta 20 s."""
+        fin = time.monotonic() + 20
+        while True:
+            ops = self.opciones_de(titulo)
+            if any(_n(t) in o for t in textos for o in ops) or time.monotonic() >= fin or self.parado():
+                break
+            self.dormir(1)
         for t in textos:
             o = next((o for o in ops if _n(t) in o), None)
             if o:
@@ -499,6 +509,14 @@ class Recorrido:
                 self.esperar_ajax()
                 return list(hechas)
             o = next((o for o in buenas if o["texto"] == t), buenas[0])
+            if o["marcado"] and forzar:
+                # SmartGob (JSF) solo reacciona si el valor CAMBIA: si ya estaba elegido (p. ej. 2026 o Egresos) se
+                # pasa un momento a otra opción y se vuelve, así carga la lista siguiente (Función, Programas...).
+                otra = next((x for x in info["ops"] if x["i"] != o["i"]), None)
+                if otra is not None:
+                    self.js(f"window.__mpp.pfElegir({json.dumps(titulo)}, {otra['i']}, false)")
+                    self.esperar_ajax()
+                    self.titulo_espera(titulo)
             if not o["marcado"] or forzar or varios:
                 self.js(f"window.__mpp.pfElegir({json.dumps(titulo)}, {o['i']}, {json.dumps(bool(forzar))})")
                 self.esperar_ajax()
