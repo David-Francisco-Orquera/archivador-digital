@@ -16,7 +16,7 @@ permissions:
 
 concurrency:
   group: armar-matriz-pp
-  cancel-in-progress: true
+  cancel-in-progress: false   # cortar a mitad de «Publicar» dejaba descargas sin el zip (17/12)
 
 env:
   CARPETA: matriz_pp
@@ -77,23 +77,32 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN_PROPIO: ${{ github.token }}
           DESCARGAS_TOKEN: ${{ secrets.DESCARGAS_TOKEN }}
         run: |
           $fecha = (Get-Date).ToUniversalTime().AddHours(-5).ToString("yyyy-MM-dd HH:mm")
           $v = (Get-Content version.txt).Trim()
-          # Candado (David 17/12): nunca publicar una version mas vieja ni repetir el numero de la que ya esta
-          # publicada (pasaba cuando dos ramas publicaban a la vez y el actualizador no veia el cambio).
-          $pub = (gh release view $env:ETIQUETA --json name --jq .name 2>$null)
-          if ($pub -match '(\d+(\.\d+)+)') {
-            $vp = [version]$Matches[1]; $vn = [version]$v
-            if ($vn -lt $vp) { Write-Error "La version $v es MAS VIEJA que la publicada ($vp): no se publica. Parta de la rama con la ultima version."; exit 1 }
-            if ($vn -eq $vp) { Write-Output "La version $v ya esta publicada: no se vuelve a publicar (suba el numero en app/__init__.py)."; exit 0 }
-          }
+          $vn = [version]$v
           $notas = "Version $v, armada el $fecha (hora de Ecuador). Descargue $env:EXE.zip y descomprimalo, o use actualizar.bat si ya lo tiene."
-          gh release delete $env:ETIQUETA --yes --cleanup-tag 2>$null
-          gh release create $env:ETIQUETA "$env:EXE.zip" version.txt --title "$env:EXE $v - $fecha" --notes $notas --latest=false
-          if ($env:DESCARGAS_TOKEN) {
+          function Publicada($repo, $token) {
+            $env:GH_TOKEN = $token
+            $t = (gh release view $env:ETIQUETA --repo $repo --json name --jq .name 2>$null)
+            if ($t -match '(\d+(\.\d+)+)') { return [version]$Matches[1] } else { return $null } }
+          # Candado (David 17/12): nunca publicar una version mas vieja. Se mira en los DOS lugares (este repo y
+          # descargas, que es el que lee el actualizador) y se publica solo donde falte esta version.
+          $vr = Publicada $env:GITHUB_REPOSITORY $env:GITHUB_TOKEN_PROPIO
+          $vd = if ($env:DESCARGAS_TOKEN) { Publicada $env:DESCARGAS_REPO $env:DESCARGAS_TOKEN } else { $null }
+          foreach ($x in @($vr, $vd)) { if ($x -and $vn -lt $x) {
+            Write-Error "La version $v es MAS VIEJA que la publicada ($x): no se publica. Parta de la rama con la ultima version."; exit 1 } }
+          if ($vr -ne $vn) {
+            $env:GH_TOKEN = $env:GITHUB_TOKEN_PROPIO
+            gh release delete $env:ETIQUETA --yes --cleanup-tag 2>$null
+            gh release create $env:ETIQUETA "$env:EXE.zip" version.txt --title "$env:EXE $v - $fecha" --notes $notas --latest=false
+          } else { Write-Output "La version $v ya esta en este repo." }
+          if (-not $env:DESCARGAS_TOKEN) { Write-Output "Sin DESCARGAS_TOKEN: solo se publico en este repo." }
+          elseif ($vd -ne $vn) {
             $env:GH_TOKEN = $env:DESCARGAS_TOKEN
             gh release delete $env:ETIQUETA --repo $env:DESCARGAS_REPO --yes --cleanup-tag 2>$null
             gh release create $env:ETIQUETA "$env:EXE.zip" --repo $env:DESCARGAS_REPO --title "$v" --notes $notas --latest=false   # el titulo = version (lo lee el programa)
-          } else { Write-Output "Sin DESCARGAS_TOKEN: solo se publico en este repo." }
+            if ($LASTEXITCODE -ne 0) { Write-Error "No se pudo publicar en descargas."; exit 1 }
+          } else { Write-Output "La version $v ya esta en descargas." }
