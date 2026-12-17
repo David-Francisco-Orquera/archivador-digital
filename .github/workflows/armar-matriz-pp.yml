@@ -89,6 +89,19 @@ jobs:
             # cuenta solo si el zip esta completo adentro (si se corto al subir, queda la version sin el zip: 404)
             $t = (gh release view $env:ETIQUETA --repo $repo --json name,assets --jq ('select(any(.assets[]; .name == "' + $env:EXE + '.zip" and .size > 1000000)) | .name') 2>$null)
             if ($t -match '(\d+(\.\d+)+)') { return [version]$Matches[1] } else { return $null } }
+          # Si la version ya existe se cambia el zip y el titulo en el mismo lugar (borrar y crear de nuevo fallaba
+          # el 17/12 con «a release with the same tag name already exists»). El titulo se cambia AL FINAL, cuando el
+          # zip nuevo ya esta subido: asi el actualizador nunca ve la version nueva sin su zip.
+          function Subir($repo, $token, $titulo, $archivos) {
+            $env:GH_TOKEN = $token
+            gh release view $env:ETIQUETA --repo $repo --json name 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+              gh release upload $env:ETIQUETA @archivos --repo $repo --clobber
+              if ($LASTEXITCODE -ne 0) { return }
+              gh release edit $env:ETIQUETA --repo $repo --title $titulo --notes $notas
+            } else {
+              gh release create $env:ETIQUETA @archivos --repo $repo --title $titulo --notes $notas --latest=false
+            } }
           # Candado (David 17/12): nunca publicar una version mas vieja. Se mira en los DOS lugares (este repo y
           # descargas, que es el que lee el actualizador) y se publica solo donde falte esta version.
           $vr = Publicada $env:GITHUB_REPOSITORY $env:GITHUB_TOKEN_PROPIO
@@ -96,14 +109,11 @@ jobs:
           foreach ($x in @($vr, $vd)) { if ($x -and $vn -lt $x) {
             Write-Error "La version $v es MAS VIEJA que la publicada ($x): no se publica. Parta de la rama con la ultima version."; exit 1 } }
           if ($vr -ne $vn) {
-            $env:GH_TOKEN = $env:GITHUB_TOKEN_PROPIO
-            gh release delete $env:ETIQUETA --yes --cleanup-tag 2>$null
-            gh release create $env:ETIQUETA "$env:EXE.zip" version.txt --title "$env:EXE $v - $fecha" --notes $notas --latest=false
+            Subir $env:GITHUB_REPOSITORY $env:GITHUB_TOKEN_PROPIO "$env:EXE $v - $fecha" @("$env:EXE.zip", "version.txt")
+            if ($LASTEXITCODE -ne 0) { Write-Error "No se pudo publicar en este repo."; exit 1 }
           } else { Write-Output "La version $v ya esta en este repo." }
           if (-not $env:DESCARGAS_TOKEN) { Write-Output "Sin DESCARGAS_TOKEN: solo se publico en este repo." }
           elseif ($vd -ne $vn) {
-            $env:GH_TOKEN = $env:DESCARGAS_TOKEN
-            gh release delete $env:ETIQUETA --repo $env:DESCARGAS_REPO --yes --cleanup-tag 2>$null
-            gh release create $env:ETIQUETA "$env:EXE.zip" --repo $env:DESCARGAS_REPO --title "$v" --notes $notas --latest=false   # el titulo = version (lo lee el programa)
+            Subir $env:DESCARGAS_REPO $env:DESCARGAS_TOKEN "$v" @("$env:EXE.zip")   # el titulo = version (lo lee el programa)
             if ($LASTEXITCODE -ne 0) { Write-Error "No se pudo publicar en descargas."; exit 1 }
           } else { Write-Output "La version $v ya esta en descargas." }
