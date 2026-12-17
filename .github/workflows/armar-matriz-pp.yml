@@ -86,7 +86,8 @@ jobs:
           $notas = "Version $v, armada el $fecha (hora de Ecuador). Descargue $env:EXE.zip y descomprimalo, o use actualizar.bat si ya lo tiene."
           function Publicada($repo, $token) {
             $env:GH_TOKEN = $token
-            $t = (gh release view $env:ETIQUETA --repo $repo --json name --jq .name 2>$null)
+            # cuenta solo si el zip esta completo adentro (si se corto al subir, queda la version sin el zip: 404)
+            $t = (gh release view $env:ETIQUETA --repo $repo --json name,assets --jq ('select(any(.assets[]; .name == "' + $env:EXE + '.zip" and .size > 1000000)) | .name') 2>$null)
             if ($t -match '(\d+(\.\d+)+)') { return [version]$Matches[1] } else { return $null } }
           # Candado (David 17/12): nunca publicar una version mas vieja. Se mira en los DOS lugares (este repo y
           # descargas, que es el que lee el actualizador) y se publica solo donde falte esta version.
