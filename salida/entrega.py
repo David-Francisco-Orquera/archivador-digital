@@ -1401,6 +1401,82 @@ def fechaLegible(f: date) -> str:
     return f"{f.day:02d} {_MESES[f.month - 1]} {f.year}"
 
 
+_RE_NUMERADO = re.compile(r"^(\d+)(?:-(\d+))? - (.+)$")
+_RE_FECHA_LEGIBLE = re.compile(r"^(\d{1,2}) (" + "|".join(_MESES) + r") (\d{4})\b")
+
+
+def _fechaEnNombre(nombre: str) -> date | None:
+    """La fecha que muestra el nombre de la copia ('03 - 14 ago 2024 - Acta…')."""
+    m = _RE_NUMERADO.match(nombre)
+    f = _RE_FECHA_LEGIBLE.match(m.group(3)) if m else None
+    if not f:
+        return None
+    try:
+        return date(int(f.group(3)), _MESES.index(f.group(2)) + 1, int(f.group(1)))
+    except ValueError:
+        return None
+
+
+def _renumerar(destino: Path, resultados: list, ancho: int) -> None:
+    """Numera la carpeta de entrega por la fecha FINAL de cada documento: el 01 es el más
+    reciente y el último el más antiguo; sin fecha al final (pedido de David 2026-12-17).
+    Al copiar, la fecha de varias filas solo se conoce al leer el archivo, así que el número
+    se corrige al final; los archivos de una misma fila siguen juntos (07-1, 07-2…)."""
+    grupos: dict[int, list[Path]] = {}
+    filas: dict[int, list] = {}
+    for r in resultados:
+        d = r.destino
+        if d is None or d.parent != destino or not d.exists():
+            continue
+        m = _RE_NUMERADO.match(d.name)
+        if not m or int(m.group(1)) == 0:
+            continue
+        n = int(m.group(1))
+        if d not in grupos.setdefault(n, []):
+            grupos[n].append(d)
+        filas.setdefault(n, []).append(r.entrada)
+
+    def fechaGrupo(n: int) -> date:
+        fechas = [f for f in (_fechaEnNombre(d.name) for d in grupos[n]) if f]
+        if fechas:
+            return max(fechas)
+        return max((_orden(e) for e in filas[n]), default=date.min)
+
+    def sub(d: Path) -> int:
+        m = _RE_NUMERADO.match(d.name)
+        return int(m.group(2) or 0)
+
+    orden = sorted(grupos, key=lambda n: (-fechaGrupo(n).toordinal(), n))
+    nuevos: dict[Path, str] = {}
+    for nuevo, n in enumerate(orden, start=1):
+        archivos = sorted(grupos[n], key=sub)   # dentro de la fila, el orden de sus hojas
+        ancho_sub = len(str(len(archivos)))
+        for k, d in enumerate(archivos, start=1):
+            pre = f"{nuevo:0{ancho}d}" if len(archivos) == 1 else f"{nuevo:0{ancho}d}-{k:0{ancho_sub}d}"
+            nombre = f"{pre} - {_RE_NUMERADO.match(d.name).group(3)}"
+            if nombre != d.name:
+                nuevos[d] = nombre
+    if not nuevos:
+        return
+    # en dos pasos, para que un nombre nuevo nunca pise a otro que todavía no se movió
+    temporales = {}
+    for i, d in enumerate(nuevos):
+        t = destino / f"~renumerando_{i}{d.suffix}"
+        d.rename(t)
+        temporales[d] = t
+    finales = {}
+    for d, t in temporales.items():
+        f = destino / nuevos[d]
+        t.rename(f)
+        finales[d] = f
+    for r in resultados:
+        if r.destino in finales:
+            r.destino = finales[r.destino]
+        if r.observacion:
+            for viejo, f in finales.items():
+                r.observacion = r.observacion.replace(f"«{viejo.name}»", f"«{f.name}»")
+
+
 def _fechaDelArchivo(entrada: EntradaIndice, archivo: Path) -> date | None:
     """Fecha para el nombre: la del indice si da una sola (corrige nombres con fecha
     equivocada); si da varias, la del archivo cuando coincide con una de ellas."""
@@ -1976,6 +2052,9 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                 r.observacion = " ".join(x for x in (
                     r.observacion, f"Ojo: {n} PDF escaneado(s) aún no se leyeron (OCR pendiente); "
                     "puede estar en uno de ellos.") if x)
+
+    # el 01 es el documento más reciente y el último el más antiguo, ya con la fecha final
+    _renumerar(destino, resultados, ancho)
 
     avance("Armando el índice en PDF con enlaces…")
     indice_pdf = escribirIndicePdf(destino, resultados, convenio, indice)
