@@ -80,7 +80,15 @@ jobs:
           DESCARGAS_TOKEN: ${{ secrets.DESCARGAS_TOKEN }}
         run: |
           $fecha = (Get-Date).ToUniversalTime().AddHours(-5).ToString("yyyy-MM-dd HH:mm")
-          $v = Get-Content version.txt
+          $v = (Get-Content version.txt).Trim()
+          # Candado (David 17/12): nunca publicar una version mas vieja ni repetir el numero de la que ya esta
+          # publicada (pasaba cuando dos ramas publicaban a la vez y el actualizador no veia el cambio).
+          $pub = (gh release view $env:ETIQUETA --json name --jq .name 2>$null)
+          if ($pub -match '(\d+(\.\d+)+)') {
+            $vp = [version]$Matches[1]; $vn = [version]$v
+            if ($vn -lt $vp) { Write-Error "La version $v es MAS VIEJA que la publicada ($vp): no se publica. Parta de la rama con la ultima version."; exit 1 }
+            if ($vn -eq $vp) { Write-Output "La version $v ya esta publicada: no se vuelve a publicar (suba el numero en app/__init__.py)."; exit 0 }
+          }
           $notas = "Version $v, armada el $fecha (hora de Ecuador). Descargue $env:EXE.zip y descomprimalo, o use actualizar.bat si ya lo tiene."
           gh release delete $env:ETIQUETA --yes --cleanup-tag 2>$null
           gh release create $env:ETIQUETA "$env:EXE.zip" version.txt --title "$env:EXE $v - $fecha" --notes $notas --latest=false
