@@ -83,6 +83,9 @@ JS = r"""
      .filter(function(e){ if (!M.vis(e)) return false; var x = M.texto(e).replace(/[\s:*]+$/,'');
        return x.length < 60 && (x === t || (x.indexOf(t) === 0 && x.length <= t.length + 4)); });
    if (!cands.length) return null;
+   // El título no puede ser el texto de adentro de una lista (p. ej. «Partidas» escrito dentro de la lista vacía).
+   var fuera = cands.filter(function(e){ return !e.closest(LISTAS) && !e.querySelector(LISTAS); });
+   if (fuera.length) cands = fuera;
    var lab = cands[cands.length-1];
    var todos = [].slice.call(document.querySelectorAll(CTRL)).filter(M.vis);
    for (var i = 0; i < todos.length; i++) {
@@ -512,25 +515,37 @@ class Recorrido:
             if not nuevas:
                 break
             vistas += nuevas
-            self.js("(function(){var p=window.__mpp.panel(); if(!p) return; var w=p.querySelector("
-                    "'.p-multiselect-items-wrapper,.p-virtualscroller,.ng-dropdown-panel-items,[role=listbox]')||p;"
-                    "w.scrollTop=w.scrollTop+w.clientHeight;})()")
+            self._bajar_lista()
             self.dormir(0.8)
+        self.js("window.__mpp.filtrar('')")
         self._cerrar_lista()
         if not vistas:
             raise RuntimeError(f"En «Partidas» no encontré «{self.aj['partidas']}».")
         return vistas
 
+    def _bajar_lista(self) -> None:
+        self.js("(function(){var p=window.__mpp.panel(); if(!p) return; var w=p.querySelector("
+                "'.p-multiselect-items-wrapper,.p-virtualscroller,.ng-dropdown-panel-items,[role=listbox]')||p;"
+                "w.scrollTop=w.scrollTop+w.clientHeight;})()")
+
+    def _subir_lista(self) -> None:
+        self.js("(function(){var p=window.__mpp.panel(); if(!p) return; var w=p.querySelector("
+                "'.p-multiselect-items-wrapper,.p-virtualscroller,.ng-dropdown-panel-items,[role=listbox]')||p;"
+                "w.scrollTop=0;})()")
+
     def marcar_partidas(self, grupo: list[str]) -> list[str]:
-        """Deja marcadas SOLO las partidas del grupo (SmartGob deja elegir hasta 5 a la vez)."""
+        """Deja marcadas SOLO las partidas del grupo. SmartGob deja elegir hasta 5 a la vez, así que primero se
+        quitan las del grupo anterior y después se marcan las nuevas, una por una con el buscador de la lista."""
         if self.js(f"window.__mpp.abrir({json.dumps(self.titulo('partidas'))})") != "ok":
             raise RuntimeError("No encontré la lista «Partidas» en Reportes de SmartGob.")
         self.dormir(1.2)
-        self.js("window.__mpp.filtrar('')")          # sin filtro para poder quitar las del grupo anterior
-        self.dormir(1.0)
         quiero = set(grupo)
         marcadas: list[str] = []
         for _ in range(3):
+            # 1) quitar las que sobran (sin filtro, recorriendo toda la lista)
+            self.js("window.__mpp.filtrar('')")
+            self.dormir(1.0)
+            self._subir_lista()
             vistos = set()
             for _vuelta in range(40):
                 ops = self.js("window.__mpp.opciones()") or []
@@ -539,29 +554,26 @@ class Recorrido:
                     break
                 for o in nuevos:
                     vistos.add(o["texto"])
-                    if o["marcado"] != (o["texto"] in quiero):
+                    if o["marcado"] and o["texto"] not in quiero:
                         self.js(f"window.__mpp.clicOpcion({o['i']})")
-                        self.dormir(0.3)
-                self.js("(function(){var p=window.__mpp.panel(); if(!p) return; var w=p.querySelector("
-                        "'.p-multiselect-items-wrapper,.p-virtualscroller,.ng-dropdown-panel-items,[role=listbox]')||p;"
-                        "w.scrollTop=w.scrollTop+w.clientHeight;})()")
+                        self.dormir(0.4)
+                self._bajar_lista()
                 self.dormir(0.6)
-            # comprobar con el filtro de cada partida (por si la lista es virtual)
+            # 2) marcar las del grupo, cada una buscándola por su nombre
             marcadas = []
             for nombre in grupo:
                 self.js(f"window.__mpp.filtrar({json.dumps(nombre)})")
-                self.dormir(0.8)
+                self.dormir(0.9)
                 o = next((o for o in (self.js("window.__mpp.opciones()") or []) if o["texto"] == nombre), None)
                 if o and not o["marcado"]:
                     self.js(f"window.__mpp.clicOpcion({o['i']})")
-                    self.dormir(0.5)
+                    self.dormir(0.6)
                     o = next((x for x in (self.js("window.__mpp.opciones()") or []) if x["texto"] == nombre), o)
                 if o and o["marcado"]:
                     marcadas.append(nombre)
             if len(marcadas) == len(grupo):
                 break
-            self.js("window.__mpp.filtrar('')")
-            self.dormir(1)
+        self.js("window.__mpp.filtrar('')")
         self._cerrar_lista()
         return marcadas
 
@@ -599,7 +611,9 @@ class Recorrido:
         """Baja el reporte del año en partes de 5 partidas. Devuelve (archivos que sirven, problemas)."""
         self.decir(f"Año {anio}: llenando el reporte...", i, n)
         self.llenar(anio)
+        self.decir(f"Año {anio}: buscando las partidas de presupuesto participativo...", i, n)
         partidas = self.lista_partidas()
+        self.decir(f"Año {anio}: {len(partidas)} partidas, se bajan de {POR_VEZ} en {POR_VEZ}.", i, n)
         grupos = [partidas[k:k + POR_VEZ] for k in range(0, len(partidas), POR_VEZ)]
         for viejo in self.dir.glob(f"Auxiliares egresos PP {anio}*"):     # lo de una bajada anterior del mismo año
             viejo.unlink(missing_ok=True)
@@ -685,6 +699,9 @@ class Recorrido:
                     archivos, problemas = self.bajar(anio, i, len(lista))
                 except RuntimeError as e:
                     faltan.append(f"{anio}: {e}")
+                    self._guardar_pantalla()
+                    self.decir(f"Año {anio}: {e} Sigo con el siguiente año.")
+                    self.dormir(8)
                     continue
                 hechos += archivos
                 faltan += problemas
