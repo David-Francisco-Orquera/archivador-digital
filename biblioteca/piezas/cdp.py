@@ -230,6 +230,7 @@ class Navegador:
         self.perfil, self.descargas = Path(perfil), Path(descargas)
         self.ancho, self.alto = ancho, alto
         self.proc = None
+        self.puerto = 0
         self.tab: Pestana | None = None
         self.raiz: Pestana | None = None
 
@@ -237,7 +238,7 @@ class Navegador:
         from . import sin_consola
         self.perfil.mkdir(parents=True, exist_ok=True)
         self.descargas.mkdir(parents=True, exist_ok=True)
-        puerto = puerto_libre()
+        puerto = self.puerto = puerto_libre()
         args = [self.exe, f"--remote-debugging-port={puerto}", f"--user-data-dir={self.perfil}", "--no-first-run",
                 "--no-default-browser-check", "--disable-popup-blocking", f"--window-size={self.ancho},{self.alto}",
                 "about:blank"]
@@ -274,6 +275,23 @@ class Navegador:
             pass
         self.al_frente()
         return self.tab
+
+    def pestanas(self) -> list[dict]:
+        """Las pestañas abiertas ({'id', 'url', 'title'}): sirve para ver si el sitio abrió una nueva (p. ej. un
+        reporte que se abre en otra pestaña)."""
+        if not self.puerto:
+            return []
+        try:
+            return [p for p in http_json(f"http://127.0.0.1:{self.puerto}/json/list") if p.get("type") == "page"]
+        except Exception:  # noqa: BLE001
+            return []
+
+    def cerrar_pestana(self, id_: str) -> None:
+        if self.puerto and id_:
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{self.puerto}/json/close/{id_}", timeout=5).read()
+            except Exception:  # noqa: BLE001
+                pass
 
     def al_frente(self) -> None:
         """Pone la ventana del navegador adelante y sin minimizar, para que la persona vea el recorrido."""

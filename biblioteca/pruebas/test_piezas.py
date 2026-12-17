@@ -509,3 +509,15 @@ def test_credenciales_cifradas_solo_en_esta_pc():
         assert credenciales.leer("sitio.prueba")[0] == "usuario.ficticio"
     credenciales.olvidar("sitio.prueba")
     assert not credenciales.tiene("sitio.prueba")
+
+
+def test_cdp_pestanas_sin_abrir_y_filtra_paginas(monkeypatch, tmp_path):
+    from piezas import cdp
+    monkeypatch.setattr(cdp, "buscar_navegador", lambda n: "x.exe")
+    nav = cdp.Navegador(tmp_path / "perfil", tmp_path / "bajadas")
+    assert nav.pestanas() == []          # sin abrir no falla
+    nav.cerrar_pestana("abc")             # tampoco
+    nav.puerto = 1234
+    monkeypatch.setattr(cdp, "http_json", lambda url: [{"id": "1", "type": "page", "url": "https://a"},
+                                                       {"id": "2", "type": "service_worker", "url": "https://b"}])
+    assert [p["id"] for p in nav.pestanas()] == ["1"]

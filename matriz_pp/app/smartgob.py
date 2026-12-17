@@ -735,15 +735,19 @@ class Recorrido:
                     continue
                 self.decir(f"{etiqueta}: {len(elegidas)} partidas. Generando...", i, n)
                 antes = {p.name for p in self.bajadas.glob("*")}
-                resp_antes, desde = set(self.respuestas), time.time() - 2
+                desde = time.time() - 2
                 if not self.js("window.__mpp.boton('Generar Informe')"):
                     raise RuntimeError("No encontré el botón «Generar Informe».")
-                self.esperar("window.__mpp.hay('DATOS A GENERAR') || window.__mpp.hay('formatos disponibles')", 120, 1)
-                self.dormir(2)
+                # Antes se esperaba hasta 2 minutos un aviso «DATOS A GENERAR» que en SmartGob no sale (bitácora de
+                # David 17/12): ahora se espera a que SmartGob termine de cargar y, como mucho, 8 s el aviso.
+                self.esperar_ajax(120)
+                self.esperar("window.__mpp.hay('DATOS A GENERAR') || window.__mpp.hay('formatos disponibles')", 8, 1)
+                pest_antes = {p.get("id") for p in self._pestanas()}
+                resp_antes = set(self.respuestas)
                 if not self.js("window.__mpp.boton('Generar Reporte(EXCEL)') || window.__mpp.boton('EXCEL')"):
                     raise RuntimeError("No encontré el botón «Generar Reporte(EXCEL)».")
                 self.decir(f"{etiqueta}: esperando el Excel de SmartGob...", i, n)
-                archivo = self._esperar_archivo(antes, resp_antes, desde)
+                archivo = self._esperar_archivo(antes, resp_antes, desde, pest_antes)
                 if archivo is None:
                     problemas.append(f"{etiqueta}: SmartGob no entregó el Excel a tiempo")
                     continue
@@ -773,12 +777,89 @@ class Recorrido:
             self.decir(f"Año {anio}: {sin_datos} Excel sin movimientos (quedan en «sin datos»).", i, n)
         return hechos, problemas
 
-    def _esperar_archivo(self, antes: set, resp_antes: set | None = None, desde: float = 0) -> Path | None:
-        """Espera el Excel en «bajando». Si el navegador lo guardó en la carpeta Descargas de Windows (pasa con
-        algunos navegadores), también lo toma de ahí."""
+    def _pestanas(self) -> list[dict]:
+        f = getattr(self.nav, "pestanas", None)
+        return f() if f else []
+
+    def _bajar_url(self, url: str) -> Path | None:
+        """Baja una dirección con la sesión de SmartGob (desde la misma página) y la guarda en «bajando»."""
+        r = None
+        try:
+            r = self.tab.evaluar("""fetch(%s, {credentials: 'include'}).then(function(r){ return r.arrayBuffer().then(
+              function(b){ var u = new Uint8Array(b), s = ''; for (var i = 0; i < u.length; i += 32768)
+                s += String.fromCharCode.apply(null, u.subarray(i, i + 32768));
+                return {tipo: r.headers.get('content-type') || '', nombre: r.headers.get('content-disposition') || '',
+                        datos: btoa(s), n: u.length}; }); })""" % json.dumps(url), 120, promesa=True)
+        except (cdp.CDPError, OSError):
+            return None
+        if not r or not r.get("n"):
+            return None
+        import base64
+        datos = base64.b64decode(r["datos"])
+        self.bitacora.append({"url": url[:400], "metodo": "GET (otra pestaña)", "datos": f"{r.get('tipo')} {r.get('n')} bytes",
+                              "id": ""})
+        if datos[:2] == b"PK":
+            ext = ".xlsx"
+        elif datos[:4] == b"\xd0\xcf\x11\xe0":
+            ext = ".xls"
+        else:
+            return None                                 # no es un Excel (p. ej. una página de error)
+        p = self.bajadas / f"reporte_smartgob_{int(time.time())}{ext}"
+        p.write_bytes(datos)
+        return p
+
+    def _anotar_respuesta_excel(self, leidas: set) -> list[str]:
+        """Guarda en la bitácora lo que respondió SmartGob al pulsar Excel y devuelve las direcciones que trae.
+        «leidas» = respuestas ya vistas (se le agregan las que se leen ahora)."""
+        urls = []
+        for rid, r in list(self.respuestas.items()):
+            if rid in leidas or "xml" not in r.get("tipo", ""):
+                continue
+            try:
+                b = self.tab.llamar("Network.getResponseBody", {"requestId": rid}, 15)
+            except cdp.CDPError:
+                continue                                # todavía no llegó entera: se prueba en la vuelta siguiente
+            leidas.add(rid)
+            cuerpo = b.get("body", "") if not b.get("base64Encoded") else ""
+            self.bitacora.append({"url": r.get("url", "")[:400], "metodo": "RESPUESTA EXCEL",
+                                  "datos": _limpiar_post(re.sub(r'ViewState[^<]*', 'ViewState...', cuerpo)), "id": rid})
+            urls += [u for u in re.findall(r"""['"]((?:https?://|/)[^'"<>\s]+)['"]""", cuerpo)
+                     if not re.search(r"\.(css|js|png|gif)(\.xhtml)?(\?|$)", u)]
+        return urls
+
+    def _esperar_archivo(self, antes: set, resp_antes: set | None = None, desde: float = 0,
+                         pest_antes: set | None = None) -> Path | None:
+        """Espera el Excel en «bajando». También lo busca en la carpeta Descargas de Windows, en una pestaña nueva
+        que haya abierto SmartGob (se baja con la misma sesión y se cierra la pestaña) y en lo que respondió el
+        sitio al pulsar el botón."""
         fin = time.monotonic() + ESPERA_DESCARGA
         desde = desde or time.time() - 5
+        vistas: set = set(pest_antes or ())
+        leidas: set = set(resp_antes or ())
+        probadas: set = set()
         while time.monotonic() < fin and not self.parado():
+            if pest_antes is not None:
+                for p in self._pestanas():
+                    if p.get("id") in vistas:
+                        continue
+                    url = p.get("url", "")
+                    if not url.startswith("http"):
+                        continue                         # todavía cargando (about:blank)
+                    vistas.add(p.get("id"))
+                    self.bitacora.append({"url": url[:400], "metodo": "PESTAÑA NUEVA", "datos": p.get("title", "")[:100],
+                                          "id": p.get("id")})
+                    archivo = self._bajar_url(url)
+                    self.nav.cerrar_pestana(p.get("id"))
+                    if archivo:
+                        return archivo
+                if resp_antes is not None:
+                    for url in self._anotar_respuesta_excel(leidas):
+                        if url in probadas:
+                            continue
+                        probadas.add(url)
+                        archivo = self._bajar_url(url)        # relativa: la resuelve la misma página
+                        if archivo:
+                            return archivo
             nuevos = [p for p in self.bajadas.glob("*") if p.name not in antes
                       and not p.name.endswith((".crdownload", ".tmp", ".part")) and p.stat().st_size > 0]
             for d in _carpetas_descargas():
