@@ -115,6 +115,7 @@ class Ventana(vq.VentanaBase):
         self.servidor.estado.al_reparar = self._reparar_desde_tablero
         self.servidor.estado.preferencias = {"tema": self.tema, "ayudas": list(self.aj.get("ayudas_cerradas") or [])}
         self.servidor.estado.al_cambiar_preferencias = self._preferencias_desde_tablero
+        self.servidor.estado.archivos_pagos = self._archivos_smartgob
         self.puente = _Puente()
         self.puente.recargado.connect(self._al_recargar)
         self.puente.tema.connect(lambda t: self.poner_tema(t, desde_tablero=True))
@@ -496,6 +497,11 @@ class Ventana(vq.VentanaBase):
         self._abrir_al_cargar = True
         if not self.ocupado():
             self.cargar()
+
+    def _archivos_smartgob(self) -> list:
+        """Para el tablero (otro hilo): se lee de los ajustes, sin tocar la ventana."""
+        v = self.aj.get("smartgob") or []
+        return [str(x).strip() for x in (v if isinstance(v, list) else str(v).split(";")) if str(x).strip()]
 
     def _ruta(self, clave: str):
         t = self.campos[clave].text().strip()

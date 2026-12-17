@@ -513,6 +513,46 @@ def cruzar(compromisos: list[Compromiso], m: Matrices) -> tuple[dict, list]:
     return dentro, fuera
 
 
+# ------------------------------------------------------------------ para el tablero (página «Pagos»)
+def pagos_web(proyecto, archivos) -> dict:
+    """Lo mismo que el Excel de pagos, para el tablero: solo lo que cuadra con sus matrices. Por año (no se suman años:
+    lo que no se paga se vuelve a comprometer el año siguiente y se contaría dos veces)."""
+    archivos = [a for a in (archivos or []) if _donde_esta(a).exists()]
+    if not archivos:
+        return {"hay": False, "motivo": "sin_archivos"}
+    if proyecto is None or not getattr(proyecto, "obras", None):
+        return {"hay": False, "motivo": "sin_matriz"}
+    reps = leer_varios(archivos)
+    m = matrices_de(proyecto)
+    dentro, fuera = cruzar([c for r in reps for c in r.compromisos], m)
+    ids: dict[tuple, list] = {}
+    for o in proyecto.obras:
+        if getattr(o, "id", None):
+            ids.setdefault((o.parroquia, L.norm(o.obra)), []).append(o.id)
+    items = []
+    for par, lista in dentro.items():
+        for c, obras in lista:
+            if not c.compromiso and c.certificado <= TOL:
+                continue
+            texto, grupo = c.estado
+            com = round(c.comprometido, 2) if c.compromiso else 0.0
+            pag = round(min(c.pagado, com) if com else c.pagado, 2)
+            tram = round(min(c.sin_pagar, max(0.0, com - pag)) if com else c.sin_pagar, 2)
+            items.append({"parroquia": par, "anio": c.anio, "obra": obras[0] if obras else c.obra,
+                          "obra_sg": c.obra, "obras": [i for o in obras for i in ids.get((par, L.norm(o)), [])],
+                          "contrato": c.contrato, "tipo": c.tipo, "beneficiario": c.beneficiario,
+                          "certificado": round(c.certificado, 2), "comprometido": com, "pagado": pag,
+                          "en_tramite": tram, "falta_planillar": round(max(0.0, com - pag - tram), 2),
+                          "por_pagar": c.por_pagar, "planillas": c.planillas, "ultimo_pago": c.ultimo_pago,
+                          "viene_de": c.viene_de, "estado": texto, "grupo": grupo,
+                          "solo_certificado": not c.compromiso})
+    items.sort(key=lambda x: (x["anio"], x["parroquia"], -x["por_pagar"]))
+    anios = sorted({r.anio for r in reps if r.anio})
+    return {"hay": bool(items), "motivo": "" if items else "nada_cuadra", "anios": anios,
+            "hasta": {str(r.anio): r.hasta for r in reps if r.anio and r.hasta},
+            "items": items, "no_cuadra": {"n": len(fuera), "pagado": round(sum(c.pagado for c, _p, _m in fuera), 2)}}
+
+
 # ------------------------------------------------------------------ Excel
 COLS = [("Año", "anio", 6), ("Certificación", "certificacion", 13), ("Obra / proyecto (SmartGob)", "obra", 46),
         ("Compromiso", "compromiso", 13), ("Fecha", "fecha", 11), ("Contratista / beneficiario", "beneficiario", 26),

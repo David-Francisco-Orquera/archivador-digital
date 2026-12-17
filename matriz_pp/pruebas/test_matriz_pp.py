@@ -915,3 +915,54 @@ def test_pagos_smartgob_cruza_con_la_matriz_de_verdad(tmp_path, datos):
     wb.save(rep)
     out = openpyxl.load_workbook(P.armar_excel([str(rep)], tmp_path / "salida", p))
     assert out.sheetnames[0] == "PRUEBA NORTE" and "NO CUADRA" in out.sheetnames
+
+
+def test_pagos_para_el_tablero_solo_lo_que_cuadra(tmp_path):
+    """La página «Pagos»: por año, solo lo que cuadra, partido en pagado + en trámite + falta planillar."""
+    from app import pagos_smartgob as P
+    proy = _proy_loma_verde()
+    proy.obras[0].id = "LOMAVERDE-F010"
+    a = _reporte_smartgob(tmp_path / "aux 2026.xlsx")
+    d = P.pagos_web(proy, [str(a)])
+    assert d["hay"] and d["anios"] == [2026] and d["hasta"] == {"2026": "2026-12-15"}
+    (x,) = d["items"]                                   # el alcantarillado (no cuadra) no viene
+    assert x["parroquia"] == "LOMA VERDE" and x["obras"] == ["LOMAVERDE-F010"] and x["viene_de"] == "2025"
+    assert (x["comprometido"], x["pagado"], x["en_tramite"], x["falta_planillar"]) == (10000.0, 4000.0, 2500.0, 3500.0)
+    assert x["pagado"] + x["en_tramite"] + x["falta_planillar"] == x["comprometido"]
+    assert d["no_cuadra"]["n"] == 1
+    assert P.pagos_web(proy, [])["motivo"] == "sin_archivos"
+    assert P.pagos_web(_proy_loma_verde(contrato="DA-UEC-2025-999", obra="Otra cosa"), [str(a)])["motivo"] == "nada_cuadra"
+
+
+def test_servidor_entrega_pagos_y_avisa_si_cambian(datos, tmp_path):
+    import urllib.request
+    from app import nucleo, servidor
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
+    rep = _reporte_smartgob(tmp_path / "aux 2026.xlsx")
+    wb = openpyxl.load_workbook(rep)
+    for fila in wb.active.iter_rows():
+        for c in fila:
+            if isinstance(c.value, str):
+                c.value = c.value.replace("DA-UEC-2025-901", "DA-UEC-2099-001").replace("LOMA VERDE", "PRUEBA NORTE")
+    wb.save(rep)
+    s = servidor.Servidor()
+    elegidos: list = []
+    s.estado.archivos_pagos = lambda: list(elegidos)
+    try:
+        base = f"http://127.0.0.1:{s.http.server_address[1]}"
+
+        def pedir(ruta):
+            req = urllib.request.Request(base + ruta, headers={"X-Clave": s.clave})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return json.loads(r.read())
+        s.estado.poner(p)
+        antes = pedir("/api/estado")["pagos"]
+        assert pedir("/api/pagos")["motivo"] == "sin_archivos"
+        elegidos.append(str(rep))
+        assert pedir("/api/estado")["pagos"] != antes          # la página sabe que debe volver a pedirlos
+        d = pedir("/api/pagos")
+        assert d["hay"] and {x["parroquia"] for x in d["items"]} == {"PRUEBA NORTE"}
+        assert all(x["obras"] for x in d["items"])               # enlazado con la obra de su matriz
+        assert b"vistaPagos" in urllib.request.urlopen(base + "/app.js", timeout=10).read()
+    finally:
+        s.apagar()

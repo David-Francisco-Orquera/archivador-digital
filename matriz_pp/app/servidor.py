@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlparse
 
 from piezas import rutas
 
-from . import clasificar, nucleo, vista_excel
+from . import clasificar, nucleo, pagos_smartgob, vista_excel
 
 TIPOS = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
          ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
@@ -38,6 +38,8 @@ class Estado:
         # tema y ayudas cerradas: los guarda el PROGRAMA (el navegador abre cada vez en otra dirección y olvidaría)
         self.preferencias = {"tema": "claro", "ayudas": []}
         self.al_cambiar_preferencias = None   # función(prefs) que pone la ventana: guarda y sigue el tema
+        self.archivos_pagos = None       # función() que pone la ventana: los Excel de SmartGob elegidos
+        self._pagos: tuple | None = None  # (firma, datos) para no releer SmartGob en cada vista
 
     def cambiar_preferencias(self, cambios: dict, avisar: bool = True) -> dict:
         with self.lock:
@@ -71,6 +73,25 @@ class Estado:
             nucleo.reclasificar(p)
             self.poner(p)
         return {"ok": True, "version": self.version}
+
+    def firma_pagos(self) -> str:
+        """Cambia cuando cambian los Excel de SmartGob elegidos: la página vuelve a pedir los pagos."""
+        archivos = sorted(str(a) for a in (self.archivos_pagos() if self.archivos_pagos else []) or [])
+        return f"{self.version}:{len(archivos)}:{hash(tuple(archivos)) & 0xffffffff:x}"
+
+    def pagos(self) -> dict:
+        """Pagos de SmartGob que cuadran con sus matrices (se leen al pedirlos y se guardan hasta que algo cambie)."""
+        archivos = [str(a) for a in (self.archivos_pagos() if self.archivos_pagos else []) or []]
+        firma_ = (self.version, tuple((a, pagos_smartgob._donde_esta(a).stat().st_mtime)
+                                      for a in archivos if pagos_smartgob._donde_esta(a).exists()))
+        with self.lock:
+            if self._pagos and self._pagos[0] == firma_:
+                return self._pagos[1]
+            p = self.proyecto
+        d = pagos_smartgob.pagos_web(p, archivos)
+        with self.lock:
+            self._pagos = (firma_, d)
+        return d
 
     def hoja(self, nombre: str) -> dict:
         with self.lock:
@@ -118,13 +139,15 @@ def _manejador(estado: Estado, clave: str):
                 try:
                     if u.path == "/api/estado":
                         return self._json({"version": estado.version, "cargado": estado.datos is not None,
-                                           "preferencias": estado.preferencias})
+                                           "preferencias": estado.preferencias, "pagos": estado.firma_pagos()})
                     if u.path == "/api/datos":
                         return self._json(estado.datos or {"parroquias": [], "obras": []})
                     if u.path == "/api/reparaciones":
                         if estado.proyecto is None:
                             return self._json({"arreglos": []})
                         return self._json({"arreglos": [a.dict() for a in nucleo.plan_reparacion(estado.proyecto)]})
+                    if u.path == "/api/pagos":
+                        return self._json(estado.pagos())
                     if u.path == "/api/hoja":
                         nombre = parse_qs(u.query).get("nombre", [""])[0]
                         return self._json(estado.hoja(nombre))
