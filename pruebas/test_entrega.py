@@ -999,3 +999,29 @@ def test_monto_del_bce_con_ocr_malo():
     assert ed.tieneMontoOcr("_51_562_00_", ed.textoNorm("SPL 51,562.0_Q, ---"))
     assert not ed.tieneMontoOcr("_51_562_00_", ed.textoNorm("SPL 151,562.00"))
     assert not ed.tieneMontoOcr("_51_562_00_", ed.textoNorm("SPL 51,562.08"))
+
+
+def test_informe_incompleto_usa_copia_completa_y_resolucion_citada(tmp_path):
+    """Caso David 2026-12-17 (029): «informe administrador del contrato.pdf» tenía 1 de 10 hojas;
+    la copia completa estaba en otro archivo. La Resolución 054 era un campo de ese informe
+    («LEVANTAMIENTO DE SUSPENSIÓN:» / «Resolución Nro. …»): cita indirecta, no el documento."""
+    from salida.entrega import CITA_INDIRECTA, crearEntrega
+    o = tmp_path / "o"
+    h1 = ["Informe N° PCI-DGVI-SEI-2025-043-INF-PL06", "Ibarra, 22 de abril de 2026",
+          "INFORME DE ADMINISTRACIÓN", "CONTRATO NRO. 043-GADPI-PS-2025", "1. GENERALIDADES",
+          "SUSPENSIÓN DE OBRA:", "Resolución Nro. PCI-DGVI-2025-035", "OBJETO:", "Adoquinado vía."]
+    h2 = ["LEVANTAMIENTO DE SUSPENSIÓN:", "Resolución Nro. PCI-DGVI-2025-054",
+          "FECHA DE SUSCRIPCIÓN LEVANTAMIENTO:", "18 de noviembre de 2025",
+          "2. ANÁLISIS DE PLAZOS:", "FECHA DE SUSCRIPCIÓN DEL CONTRATO:", "23 de abril de 2025"]
+    resto = [[f"{k}. SECCIÓN DEL INFORME", "Texto del informe con datos y valores de la obra.",
+              "Planilla 04 33.019,31 16.509,66"] for k in range(3, 11)]
+    _expediente(o / "informe administrador del contrato.pdf", [h1])
+    _expediente(o / "INFORME DE ADMINISTRACION Liquidacion.pdf", [h1, h2] + resto)
+    idx = tmp_path / "i.docx"
+    _docx(idx, [["35", "Informe Nro. PCI-DGVI-SEI-2025-043-INF-PL06", "22/04/2026",
+                 "informe administrador del contrato.pdf", "Digital"],
+                ["36", "Resolución Nro. PCI-DGVI-2025-054", "18/11/2025",
+                 "informe administrador del contrato.pdf, pp. 2-4", "Digital"]])
+    r = {x.entrada.numero: x for x in crearEntrega(idx, [o], tmp_path / "E")["resultados"]}
+    assert r["35"].destino and fitz.open(r["35"].destino).page_count == 10, r["35"].observacion
+    assert r["36"].estado == CITA_INDIRECTA, (r["36"].estado, r["36"].observacion)
