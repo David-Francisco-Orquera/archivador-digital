@@ -348,6 +348,14 @@ class DocCitado:
     # del administrador»). No hay que conseguirlo: se enlaza al que lo cita (David 2026-12-14)
     cita_en: str = ""
     fuente: "DocCitado | None" = None
+    # norma que el informe invoca («al amparo de la Resolución Administrativa 274-…»): no es
+    # documento del expediente, no se busca ni va en la tabla (David: «yo no soy para estar
+    # buscando las leyes»). Una marca por mención: es norma solo si TODAS lo son.
+    amparos: list[bool] = field(default_factory=list)
+
+    @property
+    def normativa(self) -> bool:
+        return bool(self.amparos) and all(self.amparos) and self.tipo not in _NUNCA_NORMA
 
     @property
     def fecha(self) -> _dt.date | None:
@@ -372,6 +380,22 @@ class DocCitado:
         if self.montos and not any("USD" in x for x in extra):
             extra.append("USD " + "; USD ".join(self.montos[:2]))
         return base + (f" ({'; '.join(extra)})" if extra else "")
+
+
+_NUNCA_NORMA = {"Convenio", "Contrato", "Comprobante de egreso", "Factura", "Memorando", "Oficio",
+                "Certificación presupuestaria", "Compromiso presupuestario", "Reporte SPI"}
+# lo que va justo antes de una norma: «al amparo de la», «de conformidad con la», «según lo
+# dispuesto en la», «en aplicación de la»…
+_RE_AMPARO = re.compile(
+    r"(?i)(?:al\s+amparo\s+de|de\s+conformidad\s+con|conforme\s+(?:a|con|lo\s+dispuesto\s+en)|"
+    r"seg[uú]n\s+lo\s+(?:dispuesto|establecido)\s+en|en\s+aplicaci[oó]n\s+de|en\s+virtud\s+de|"
+    r"(?:establecid|dispuest|previst|amparad|regulad)[oa]s?\s+(?:en|por))\s+(?:la|el|los|las|lo)?\s*$")
+_RE_NORMA = re.compile(r"(?i)^\s*(?:resoluci[oó]n\s+administrativa|ley|reglamento|c[oó]digo|ordenanza)\b")
+
+
+def esAmparo(texto: str, ini: int) -> bool:
+    """¿La mención que empieza en `ini` es una norma invocada y no un documento del trámite?"""
+    return bool(_RE_AMPARO.search(texto[max(0, ini - 70):ini]) or _RE_NORMA.match(texto[ini:ini + 40]))
 
 
 _CON_NRO = {"Oficio", "Acta", "Certificación presupuestaria", "Comprobante de retención",
@@ -783,6 +807,13 @@ def detectarDocumentos(parrafos: list[Parrafo], datos: dict, reglas: dict | None
             fechas_.append(_fechaJunto(texto, fin, sig) or _fechaAntesParentesis(texto, ini)
                            or (_fechaAntes(texto, ini) if (idx == 0 or nombre)
                                and not _enParentesis(texto, ini) else None))
+        # fila de una tabla del informe («COMPROBANTE: CE-2020-1401 / SPI 886732 | FECHA DE
+        # TRANSFERENCIA: 11/09/2020»): la fecha de la fila vale para lo que está en ella
+        if p.es_tabla and not all(fechas_):
+            col = re.findall(r"(?i)(?:^|\|)\s*FECHA[^:|]{0,40}:\s*([^|]+)", texto)
+            f_fila = fechasDe(col[0]) if len(col) == 1 else []
+            if f_fila:
+                fechas_ = [f or f_fila[0] for f in fechas_]
         # "Convocatoria Nro. X y Acta de Reunión Nro. Y del 26 de octubre de 2019": misma fecha
         for idx in range(len(limpio) - 2, -1, -1):
             if not fechas_[idx] and fechas_[idx + 1] and re.fullmatch(
@@ -795,6 +826,7 @@ def detectarDocumentos(parrafos: list[Parrafo], datos: dict, reglas: dict | None
                 d = agregar("", "", nombre, p, ini, fin, fechas_[idx], monto)
             else:
                 d = agregar(tipo, cod, "", p, ini, fin, fechas_[idx], monto)
+            d.amparos.append(esAmparo(texto, ini))
             ci = citaIndirecta(texto, fin)
             if ci and not d.cita_en:
                 d.cita_en = ci
@@ -1304,6 +1336,7 @@ class Indice:
     secciones: list[tuple[str, str, list[DocCitado]]]   # (letra, titulo, docs)
     informe: Path
     claves_origen: list[str] = field(default_factory=list)
+    normativa: list[DocCitado] = field(default_factory=list)   # normas citadas: fuera de la tabla
 
     @property
     def documentos(self) -> list[DocCitado]:
@@ -1317,6 +1350,8 @@ def armarIndice(informe: str | Path, carpetas: list | None = None, config: dict 
     avance("Leyendo el informe final…")
     parrafos, datos = leerInforme(informe)
     docs = detectarDocumentos(parrafos, datos, reglas)
+    normas = [d for d in docs if d.normativa]
+    docs = [d for d in docs if not d.normativa]
     if carpetas:
         u = Ubicador(carpetas, config, cache_ruta, avance, reglas, Path(informe))
         for i, d in enumerate(docs, start=1):
@@ -1348,7 +1383,7 @@ def armarIndice(informe: str | Path, carpetas: list | None = None, config: dict 
             secciones.append((letra, titulo + _rangoAnios(ds), ds))
     orden = ["financiero", "carpeta", "digital", "gad", "propio", ""]
     claves_origen.sort(key=lambda c: orden.index(c) if c in orden else 9)
-    return Indice(datos.get("convenio", ""), datos, secciones, Path(informe), claves_origen)
+    return Indice(datos.get("convenio", ""), datos, secciones, Path(informe), claves_origen, normas)
 
 
 def rutaSalida(informe: str | Path, extension: str = ".docx") -> Path:
@@ -1554,6 +1589,11 @@ def _limpiarCuerpo(doc) -> None:
     # secciones extra (orientacion distinta) no hacen falta: se queda la ultima
 
 
+def textoNorma(d: DocCitado) -> str:
+    n = d.numerales
+    return d.descripcion() + (f" (numeral {', '.join(n)})" if n else "")
+
+
 def escribirDocx(indice: Indice, ruta: str | Path, hoy: _dt.date | None = None) -> Path:
     import docx
     ruta = Path(ruta)
@@ -1584,6 +1624,11 @@ def escribirDocx(indice: Indice, ruta: str | Path, hoy: _dt.date | None = None) 
         _parrafo(doc, [(f"{letra}. {titulo}", True)], estilo="Heading 2", tam=10, antes=6, despues=6)
         _tabla(doc, [f for f in fs if f["doc"] in ds])
         _parrafo(doc, [("", False)], despues=0)
+    if indice.normativa:
+        _parrafo(doc, [("Normativa citada en el informe ", True),
+                       ("(no es documento de respaldo del expediente; no se busca ni se adjunta): "
+                        + "; ".join(textoNorma(d) for d in indice.normativa) + ".", False)],
+                 tam=8, despues=6)
     # nota y resumen
     total = len(fs)
     ubicados = sum(1 for f in fs if f["doc"].ubicaciones)
@@ -1657,6 +1702,12 @@ def escribirExcel(indice: Indice, ruta: str | Path) -> Path:
             fila[3].fill = amarillo
         if f["revisar"]:
             fila[7].fill = amarillo
+    for d in indice.normativa:
+        ws.append(["—", "Normativa citada (no se adjunta)", d.descripcion(), _fechasCelda(d),
+                   "; ".join(d.numerales), "No se adjunta: es normativa, no documento del expediente",
+                   "", "", "", next((m.frase for m in d.menciones if m.frase), "")[:600], ""])
+        for c in ws[ws.max_row]:
+            c.alignment = Alignment(vertical="top", wrap_text=True)
     ws.freeze_panes = "C2"
     ws.auto_filter.ref = ws.dimensions
     tmp = ruta.with_name(ruta.stem + ".~tmp.xlsx")

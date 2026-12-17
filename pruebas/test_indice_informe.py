@@ -295,3 +295,32 @@ def test_visita_no_requerida_no_arma_acta():
     # las visitas reales siguen saliendo
     assert fechasDeVisita("Visitas técnicas: | 08/10/2026; 15/10/2026") == [dt.date(2026, 10, 8), dt.date(2026, 10, 15)]
     assert fechasDeVisita("El 8 de octubre de 2026 se realizó la primera visita técnica.") == [dt.date(2026, 10, 8)]
+
+
+def test_normativa_citada_no_es_fila():
+    """Caso 33-PSM-2020 (2026-12-17): «al amparo de la Resolución Administrativa Nro.
+    274-GAD-I-ALC-2025» es una norma, no un documento del expediente: no se busca ni va en la
+    tabla (David: «yo no soy para estar buscando las leyes»). Un documento del trámite sí."""
+    from salida.indice_informe import Parrafo
+    ps = [Parrafo("2", "El técnico velará por el cumplimiento de las obligaciones, al amparo de la "
+                       "Resolución Administrativa Nro. 274-GAD-I-ALC-2025.", 1, "ANTECEDENTES"),
+          Parrafo("2.6", "Mediante Resolución Nro. GAD-MI-135-2020-SG del 24 de agosto de 2020 el "
+                         "Concejo autorizó la firma, de conformidad con el Convenio Nro. 33-PSM-2020.",
+                  1, "ANTECEDENTES")]
+    docs = detectarDocumentos(ps, {"convenio": "33-PSM-2020"})
+    por = {d.codigo: d for d in docs}
+    assert por["274-GAD-I-ALC-2025"].normativa
+    assert not por["GAD-MI-135-2020-SG"].normativa
+    assert not por["33-PSM-2020"].normativa
+
+
+def test_fecha_de_la_fila_de_tabla():
+    """Tabla 7.1 del 33: «COMPROBANTE: CE-2020-1401 / SPI 886732 | FECHA DE TRANSFERENCIA:
+    11/09/2020»: el reporte SPI toma la fecha de su fila (antes salía sin fecha)."""
+    from salida.indice_informe import Parrafo
+    p = Parrafo("7.1", "DESEMBOLSO: Primer desembolso (30 %) | COMPROBANTE: CE-2020-1401 / SPI 886732 "
+                       "| FECHA DE TRANSFERENCIA: 11/09/2020 | MONTO (USD): 69.300,00", 7, "LIQUIDACIÓN",
+                es_tabla=True)
+    docs = detectarDocumentos([p], {"convenio": "33-PSM-2020"})
+    spi = next(d for d in docs if d.tipo == "Reporte SPI")
+    assert spi.fecha and spi.fecha.isoformat() == "2020-09-11", spi.fechas
