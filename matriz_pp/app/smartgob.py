@@ -87,15 +87,17 @@ JS = r"""
      .filter(function(e){ return !e.closest(LISTAS + ',.ui-selectonemenu-panel,.ui-selectcheckboxmenu-panel'); });
    if (!cands.length) return null;
    var lab = cands[cands.length-1];
-   var para = lab.getAttribute && lab.getAttribute('for');     // PrimeFaces: <label for="X_focus"> dice cuál es la lista
-   if (para) { var dst = document.getElementById(para.replace(/_(focus|input)$/, '')) || document.getElementById(para);
-     if (dst) { var w0 = dst.closest(LISTAS.replace(',select,', ',')); if (w0) return w0; if (M.vis(dst)) return dst; } }
+   // La lista que está DESPUÉS del título (así lo hacía la 3.14, que sí llegaba a Función). El <label for> de
+   // SmartGob no siempre apunta a su propia lista, por eso solo se usa si no hay ninguna después.
    var todos = [].slice.call(document.querySelectorAll(CTRL)).filter(M.vis);
    for (var i = 0; i < todos.length; i++) {
      var c = todos[i];
      if (lab.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING && !lab.contains(c)) {
        var dentro = c.closest(LISTAS.replace(',select,', ','));
        return dentro || c; } }
+   var para = lab.getAttribute && lab.getAttribute('for');
+   if (para) { var dst = document.getElementById(para.replace(/_(focus|input)$/, '')) || document.getElementById(para);
+     if (dst) { var w0 = dst.closest(LISTAS.replace(',select,', ',')); if (w0) return w0; if (M.vis(dst)) return dst; } }
    return null; };
  M.valor = function(titulo){ var c = M.campo(titulo); if (!c) return null;
    if (c.tagName === 'SELECT') return M.n(c.options[c.selectedIndex] ? c.options[c.selectedIndex].text : '');
@@ -810,6 +812,11 @@ class Recorrido:
           [].slice.call(document.querySelectorAll('label,span,b,strong,h5,h6,td,p')).filter(M.vis).forEach(function(e){
             var t=M.texto(e); if(t && t.length<60 && !e.querySelector('label,span') && r.titulos.indexOf(t)<0) r.titulos.push(t);});
           for(var i=0;i<12;i++){var c=M.campo('#'+i); if(!c) break; r.listas.push(M.texto(c).slice(0,80));}
+          r.campos={}; ['Tipo de Reporte:','Período:','Presupuesto de:','Función:','Programas','Partidas'].forEach(function(t){
+            var c=M.campo(t), o=M.pfOpciones(t); r.campos[t]={id:c?c.id:null, clase:c?String(c.className).slice(0,80):null,
+              opciones:o?o.ops.slice(0,40).map(function(x){return x.texto+(x.marcado?' [X]':'');}):null};});
+          r.etiquetas=[].slice.call(document.querySelectorAll('label[for]')).slice(0,40).map(function(l){return M.texto(l)+' -> '+l.getAttribute('for');});
+          var f=document.getElementById('formMain'); r.html=f?f.outerHTML.replace(/value="[^"]{40,}"/g,'value="..."').slice(0,60000):'';
           r.titulos=r.titulos.slice(0,150); return r;})()""")
         if datos:
             try:

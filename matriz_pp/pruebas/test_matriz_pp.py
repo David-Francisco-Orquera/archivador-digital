@@ -768,7 +768,7 @@ def test_smartgob_entiende_listas_de_primefaces_y_no_recorre_menus():
     import inspect
     from app import smartgob as S
     for pieza in (".ui-selectonemenu", ".ui-selectcheckboxmenu", "M.pfOpciones", "M.pfElegir", "M.pfMarcar",
-                  "M.ocupado", "M.enlace", "M.pfCargar", "lab.getAttribute('for')"):
+                  "M.ocupado", "M.enlace", "M.pfCargar"):
         assert pieza in S.JS
     assert "M.menu" not in S.JS and "menu(" not in inspect.getsource(S.Recorrido.abrir_reportes)
     assert "data-mppi" not in inspect.getsource(S.Recorrido)
