@@ -912,7 +912,17 @@ class Ventana(vq.VentanaBase):
         def listo(ruta):
             self.estado.setText(f"Excel de pagos: {Path(ruta).name}")
             self._abrir_archivo(ruta)
-        self.en_segundo_plano(lambda t: pagos_smartgob.armar_excel(sg, destino, self.proy), al_terminar=listo)
+        par = self._ruta("parroquias")
+        if self.proy is None and not par:
+            return self.aviso("Primero elija la matriz de parroquias (recuadro 1): el Excel de pagos solo trae lo que "
+                              "cuadra con ella y con contratos y convenios.")
+        proy = self.proy
+        con, sercop, fi = self._ruta("contratos"), self._ruta("sercop"), self._ruta("fi")
+
+        def trabajo(t):
+            p = proy or nucleo.cargar(None, par, con, sercop, fi)    # sin abrir el tablero: se leen sus Excel
+            return pagos_smartgob.armar_excel(sg, destino, p)
+        self.en_segundo_plano(trabajo, al_terminar=listo)
 
     def exportar(self):
         if not self.proy:

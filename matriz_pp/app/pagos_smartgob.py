@@ -430,6 +430,89 @@ def _nombre_parroquia(p: str, conocidas: list[str]) -> str:
     return p
 
 
+# ------------------------------------------------------------------ cruce con sus dos Excel
+# David 17/12: los Excel están interconectados. El de pagos (3) solo trae lo que cuadra con la matriz de parroquias
+# (1) y con contratos y convenios (2); lo que no cuadra va aparte, con el motivo, y no suma en ningún total.
+_VACIAS = {"PARA", "CON", "DEL", "LAS", "LOS", "UNA", "POR", "QUE", "SECTOR", "BARRIO", "COMUNIDAD", "PARROQUIA",
+           "CONSTRUCCION", "MEJORAMIENTO", "ADECUACION", "REHABILITACION", "MANTENIMIENTO", "IMPLEMENTACION"}
+
+
+def _palabras(t: str) -> set[str]:
+    return {w for w in L.norm(t).split() if len(w) >= 4 and not w.isdigit() and w not in _VACIAS}
+
+
+def _misma_obra(a: str, b: str) -> bool:
+    pa, pb = _palabras(a), _palabras(b)
+    if not pa or not pb:
+        return False
+    comunes = len(pa & pb)
+    return comunes >= 2 and comunes >= 0.6 * min(len(pa), len(pb))
+
+
+def _codigos(texto) -> list[str]:
+    return [x.strip() for x in str(texto or "").split(",") if x.strip()]
+
+
+@dataclass
+class Matrices:
+    """Lo que dicen sus Excel 1 y 2, por parroquia (con el nombre de la matriz de parroquias)."""
+    parroquias: list = field(default_factory=list)
+    codigos: dict = field(default_factory=dict)       # parroquia -> {contrato o convenio}
+    obras: dict = field(default_factory=dict)         # parroquia -> [obra]
+    obras_de: dict = field(default_factory=dict)      # contrato -> [obra]
+
+
+def matrices_de(proyecto) -> Matrices:
+    m = Matrices(parroquias=sorted({o.parroquia for o in getattr(proyecto, "obras", None) or [] if o.parroquia}))
+    for o in getattr(proyecto, "obras", None) or []:
+        m.obras.setdefault(o.parroquia, []).append(o.obra)
+    for f in getattr(proyecto, "filas", None) or []:
+        for c in _codigos(f.get("contrato")) + _codigos(f.get("convenio")):
+            m.codigos.setdefault(f["parroquia"], set()).add(c)
+    m.obras_de = obras_por_contrato(proyecto)
+    ruta = getattr(proyecto, "ruta_contratos", None)
+    if ruta and Path(ruta).exists():
+        try:
+            _cab, det, _av = L.leer_contratos(ruta)
+        except Exception:  # noqa: BLE001  (sin el Excel 2 se cruza solo con el 1)
+            det = []
+        for d in det:
+            par = _nombre_parroquia(d.parroquia, m.parroquias)
+            if par not in m.parroquias or not d.contrato:
+                continue
+            for c in L.contratos_en(d.contrato) + L.convenios_en(d.contrato) or [d.contrato.strip()]:
+                m.codigos.setdefault(par, set()).add(c)
+                if d.obra and d.obra not in m.obras_de.setdefault(c, []):
+                    m.obras_de[c].append(d.obra)
+    return m
+
+
+def cruzar(compromisos: list[Compromiso], m: Matrices) -> tuple[dict, list]:
+    """(dentro: parroquia -> [(compromiso, obras de su matriz)], fuera: [(compromiso, parroquia, motivo)])."""
+    dentro: dict[str, list] = {}
+    fuera: list = []
+    for c in compromisos:
+        par = _nombre_parroquia(c.parroquia, m.parroquias)
+        if par not in m.parroquias:
+            fuera.append((c, c.parroquia, "La parroquia no está en su matriz de parroquias."))
+            continue
+        k = c.contrato
+        if k:
+            if k in m.codigos.get(par, set()):
+                dentro.setdefault(par, []).append((c, m.obras_de.get(k, [])))
+                continue
+            otras = sorted(p for p, cs in m.codigos.items() if k in cs)
+            fuera.append((c, par, f"El {k} está en sus matrices pero en {', '.join(otras)}, no en {par}." if otras
+                          else f"El {k} no está ni en la matriz de parroquias ni en contratos y convenios."))
+            continue
+        obra = next((o for o in m.obras.get(par, []) if _misma_obra(c.obra or c.desc_cert, o)), "")
+        if obra:
+            dentro.setdefault(par, []).append((c, [obra]))
+        else:
+            fuera.append((c, par, f"Sin contrato o convenio, y la obra no aparece en la matriz de {par}."))
+    return dentro, fuera
+
+
 # ------------------------------------------------------------------ Excel
 COLS = [("Año", "anio", 6), ("Certificación", "certificacion", 13), ("Obra / proyecto (SmartGob)", "obra", 46),
         ("Compromiso", "compromiso", 13), ("Fecha", "fecha", 11), ("Contratista / beneficiario", "beneficiario", 26),
@@ -438,7 +521,7 @@ COLS = [("Año", "anio", 6), ("Certificación", "certificacion", 13), ("Obra / p
         ("Planillado (devengado)", "devengado", 14), ("Planillas", "planillas", 8), ("Pagado", "pagado", 14),
         ("Último pago", "ultimo_pago", 11), ("Planillado sin pagar (en trámite)", "sin_pagar", 14),
         ("Por pagar (pasa al año siguiente)", "por_pagar", 14), ("Estado real de pago", "estado", 36),
-        ("Obras de su matriz con ese contrato", "matriz", 40)]
+        ("Obra en su matriz (cruce)", "matriz", 40)]
 DINEROS = {"certificado", "comprometido", "devengado", "pagado", "sin_pagar", "por_pagar"}
 
 
@@ -450,7 +533,7 @@ def _fila(c: Compromiso, matriz: dict) -> dict:
             "comprometido": round(c.comprometido, 2), "devengado": round(c.devengado, 2),
             "planillas": c.planillas or None, "pagado": round(c.pagado, 2), "ultimo_pago": c.ultimo_pago,
             "sin_pagar": c.sin_pagar, "por_pagar": c.por_pagar, "estado": texto, "grupo": grupo,
-            "matriz": "; ".join(matriz.get(c.contrato, []))}
+            "matriz": "; ".join(matriz.get(id(c), []))}
 
 
 def _color(grupo: str):
@@ -486,12 +569,16 @@ def armar_excel(archivos: list[str], destino: Path, proyecto=None) -> Path:
         raise RuntimeError("En esos Excel no encontré certificaciones ni compromisos. Deben ser el «Reporte de "
                            "auxiliares de egresos por certificaciones y por compromisos» de SmartGob, en Excel."
                            + ("\n\nLo que vi:\n- " + "\n- ".join(motivos) if motivos else ""))
-    conocidas = sorted({o.parroquia for o in getattr(proyecto, "obras", None) or [] if getattr(o, "parroquia", "")})
-    matriz = obras_por_contrato(proyecto)
-    por_parroquia: dict[str, list[Compromiso]] = {}
-    for r in reps:
-        for c in r.compromisos:
-            por_parroquia.setdefault(_nombre_parroquia(c.parroquia, conocidas), []).append(c)
+    if proyecto is None or not getattr(proyecto, "obras", None):
+        raise RuntimeError("Primero elija la matriz de parroquias (recuadro 1): el Excel de pagos solo trae lo que "
+                           "cuadra con ella y con contratos y convenios.")
+    m = matrices_de(proyecto)
+    dentro, fuera = cruzar([c for r in reps for c in r.compromisos], m)
+    if not dentro:
+        raise RuntimeError("Nada de lo que trae SmartGob cuadra con su matriz de parroquias ni con contratos y "
+                           "convenios (ni la parroquia, ni el contrato o convenio, ni el nombre de la obra).")
+    por_parroquia = {p: [c for c, _o in lista] for p, lista in dentro.items()}
+    matriz = {id(c): obras for lista in dentro.values() for c, obras in lista}
     hasta = {r.anio: r.hasta for r in reps}
 
     wb = openpyxl.Workbook()
@@ -499,6 +586,8 @@ def armar_excel(archivos: list[str], destino: Path, proyecto=None) -> Path:
     for parroquia in sorted(por_parroquia):
         _hoja_parroquia(wb, parroquia, por_parroquia[parroquia], matriz, hasta)
     _hoja_detalle(wb, [c for p in sorted(por_parroquia) for c in por_parroquia[p]])
+    if fuera:
+        _hoja_fuera(wb, fuera)
     avisos = [a for r in reps for a in r.avisos]
     if avisos:
         ws = wb.create_sheet("REVISAR")
@@ -542,6 +631,28 @@ def _hoja_parroquia(wb, parroquia: str, lista: list[Compromiso], matriz: dict, h
                      negrita=es_estado, formato=F.DINERO if k in DINEROS else None,
                      centro=k in ("anio", "planillas", "viene"))
     F._fin_tabla(ws, cab, len(COLS), len(lista), col_fija=4)
+
+
+def _hoja_fuera(wb, fuera: list) -> None:
+    ws = wb.create_sheet("NO CUADRA")
+    cols = [("Año", "anio", 6), ("Parroquia", "parroquia", 18), ("Por qué no está en las otras hojas", "motivo", 60),
+            ("Certificación", "certificacion", 13), ("Compromiso", "compromiso", 13), ("Obra / proyecto (SmartGob)",
+            "obra", 46), ("Contratista / beneficiario", "beneficiario", 26), ("Contrato o convenio", "contrato", 18),
+            ("Comprometido", "comprometido", 14), ("Pagado", "pagado", 14)]
+    fila = F._titulo(ws, "Lo de SmartGob que no cuadra con sus matrices",
+                     "No suma en ninguna otra hoja. Si es del Presupuesto Participativo, corrija la matriz de parroquias "
+                     "o contratos y convenios y vuelva a armar este Excel. " + F.generado(), len(cols))
+    F._cabecera(ws, fila, cols)
+    cab = fila
+    for c, par, motivo in sorted(fuera, key=lambda x: (x[0].anio, x[1], x[0].certificacion)):
+        fila += 1
+        d = {"anio": c.anio, "parroquia": par, "motivo": motivo, "certificacion": c.certificacion,
+             "compromiso": c.compromiso, "obra": c.obra, "beneficiario": c.beneficiario, "contrato": c.contrato,
+             "comprometido": round(c.comprometido, 2), "pagado": round(c.pagado, 2)}
+        for j, (_t, k, _a) in enumerate(cols, 1):
+            F._celda(ws, fila, j, d[k], formato=F.DINERO if k in ("comprometido", "pagado") else None,
+                     fondo=F.REVISAR[1] if k == "motivo" else None)
+    F._fin_tabla(ws, cab, len(cols), len(fuera), col_fija=3)
 
 
 def _hoja_detalle(wb, todos: list[Compromiso]) -> None:

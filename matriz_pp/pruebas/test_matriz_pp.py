@@ -670,13 +670,22 @@ def test_pagos_smartgob_lee_estado_real(tmp_path):
     assert sin_cmp.compromiso == "" and sin_cmp.estado[0].startswith("Solo certificado")
 
 
+def _proy_loma_verde(contrato="DA-UEC-2025-901", obra="Construcción de cancha ficticia", parroquia="LOMA VERDE"):
+    """Lo mínimo de las matrices 1 y 2 para cruzar con el reporte ficticio."""
+    from types import SimpleNamespace
+    o = SimpleNamespace(parroquia=parroquia, obra=obra)
+    return SimpleNamespace(obras=[o], filas=[{"parroquia": parroquia, "obra": obra, "contrato": contrato,
+                                              "convenio": ""}], ruta_contratos=None)
+
+
 def test_pagos_smartgob_excel_por_parroquia_y_arrastres(tmp_path):
     from app import pagos_smartgob as P
     a = _reporte_smartgob(tmp_path / "aux 2026.xlsx")
     b = _reporte_smartgob(tmp_path / "aux 2025.xlsx", anio=2025, hasta="2025/12/31")
-    ruta = P.armar_excel([str(a), str(b)], tmp_path / "Exportados")
+    ruta = P.armar_excel([str(a), str(b)], tmp_path / "Exportados", _proy_loma_verde())
     wb = openpyxl.load_workbook(ruta)
     assert wb.sheetnames[0] == "LOMA VERDE" and wb.sheetnames[-1] == "ARRASTRES"
+    assert "NO CUADRA" in wb.sheetnames            # el alcantarillado no está en la matriz
     ws = wb["ARRASTRES"]
     cab = [c.value for c in ws[5]]
     assert cab[0] == "Parroquia" and cab[1] == "2020" and cab[7].startswith("2026")
@@ -686,7 +695,7 @@ def test_pagos_smartgob_excel_por_parroquia_y_arrastres(tmp_path):
     with pytest.raises(RuntimeError, match="SmartGob"):
         otro = tmp_path / "otro.xlsx"
         openpyxl.Workbook().save(otro)
-        P.armar_excel([str(otro)], tmp_path / "Exportados")
+        P.armar_excel([str(otro)], tmp_path / "Exportados", _proy_loma_verde())
 
 
 # ------------------------------------------------------------------ novedades de las fuentes
@@ -831,7 +840,7 @@ def test_pagos_smartgob_lee_excel_que_dice_medir_solo_a1(tmp_path):
     rep = P.leer_reporte(ruta)
     assert rep.anio == 2025 and len(rep.compromisos) == 2 and rep.avisos == []
     assert S.sirve(ruta)
-    assert P.armar_excel([str(ruta)], tmp_path / "salida").exists()
+    assert P.armar_excel([str(ruta)], tmp_path / "salida", _proy_loma_verde()).exists()
 
 
 def test_pagos_smartgob_lee_pagina_web_guardada_como_xls(tmp_path):
@@ -863,4 +872,46 @@ def test_pagos_smartgob_dice_por_que_no_leyo(tmp_path):
     malo = tmp_path / "malo.xlsx"
     malo.write_bytes(b"no es un excel")
     with pytest.raises(RuntimeError, match="no es un Excel"):
-        P.armar_excel([str(malo)], tmp_path / "salida")
+        P.armar_excel([str(malo)], tmp_path / "salida", _proy_loma_verde())
+
+
+def test_pagos_smartgob_solo_trae_lo_que_cuadra_con_sus_matrices(tmp_path):
+    """David 17/12: los Excel están interconectados; el de pagos no coge información a lo loco."""
+    from app import pagos_smartgob as P
+    rep = P.leer_reporte(_reporte_smartgob(tmp_path / "aux 2026.xlsx"))
+    obra, sin_cmp = rep.compromisos
+    # contrato en su matriz y en esa parroquia: entra; la otra obra no está en la matriz: no cuadra
+    dentro, fuera = P.cruzar(rep.compromisos, P.matrices_de(_proy_loma_verde()))
+    assert [c for c, _o in dentro["LOMA VERDE"]] == [obra] and dentro["LOMA VERDE"][0][1] == ["Construcción de cancha ficticia"]
+    assert fuera[0][0] is sin_cmp and "no aparece en la matriz" in fuera[0][2]
+    # sin contrato, pero la obra se llama igual en la matriz: entra
+    dentro, fuera = P.cruzar([sin_cmp], P.matrices_de(_proy_loma_verde(obra="Alcantarillado ficticio del barrio")))
+    assert dentro and not fuera
+    # el contrato está en sus matrices pero en otra parroquia: no cuadra y dice dónde está
+    m = P.matrices_de(_proy_loma_verde())
+    m.codigos = {"OTRA": {"DA-UEC-2025-901"}}
+    _d, fuera = P.cruzar([obra], m)
+    assert "en OTRA, no en LOMA VERDE" in fuera[0][2]
+    # la parroquia no está en su matriz
+    _d, fuera = P.cruzar([obra], P.matrices_de(_proy_loma_verde(parroquia="CERRO ALTO")))
+    assert "parroquia no está" in fuera[0][2]
+    # nada cuadra: no arma un Excel con información suelta
+    with pytest.raises(RuntimeError, match="Nada de lo que trae SmartGob cuadra"):
+        P.armar_excel([str(rep.ruta)], tmp_path / "salida", _proy_loma_verde(contrato="DA-UEC-2099-999",
+                                                                              obra="Riego", parroquia="CERRO ALTO"))
+
+
+def test_pagos_smartgob_cruza_con_la_matriz_de_verdad(tmp_path, datos):
+    """Con las matrices ficticias completas (1 y 2) leídas por el programa."""
+    from app import nucleo
+    from app import pagos_smartgob as P
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
+    rep = _reporte_smartgob(tmp_path / "aux 2026.xlsx")
+    wb = openpyxl.load_workbook(rep)
+    for fila in wb.active.iter_rows():
+        for c in fila:
+            if isinstance(c.value, str):
+                c.value = c.value.replace("DA-UEC-2025-901", "DA-UEC-2099-001").replace("LOMA VERDE", "PRUEBA NORTE")
+    wb.save(rep)
+    out = openpyxl.load_workbook(P.armar_excel([str(rep)], tmp_path / "salida", p))
+    assert out.sheetnames[0] == "PRUEBA NORTE" and "NO CUADRA" in out.sheetnames
