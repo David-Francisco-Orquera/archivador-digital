@@ -30,8 +30,8 @@ def test_renumera_mas_reciente_primero(tmp_path):
         "01 - 05 ene 2026 - Informe.pdf",
         "02 - 01 feb 2025 - Memo.pdf",
         "03 - 14 ago 2024 - Acta.pdf",
-        "04-1 - 10 mar 2023 - Contrato anexo.pdf",
-        "04-2 - 02 mar 2023 - Contrato.pdf",
+        "04-1 - 02 mar 2023 - Contrato.pdf",
+        "04-2 - 10 mar 2023 - Contrato anexo.pdf",
         "05 - sin fecha - Oficio.pdf",
     ]
     assert rs[2].destino.name == "01 - 05 ene 2026 - Informe.pdf"

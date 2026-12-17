@@ -1449,8 +1449,7 @@ def _renumerar(destino: Path, resultados: list, ancho: int) -> None:
     orden = sorted(grupos, key=lambda n: (-fechaGrupo(n).toordinal(), n))
     nuevos: dict[Path, str] = {}
     for nuevo, n in enumerate(orden, start=1):
-        archivos = sorted(grupos[n], key=lambda d: (-(_fechaEnNombre(d.name) or date.min).toordinal(),
-                                                     sub(d)))
+        archivos = sorted(grupos[n], key=sub)   # dentro de la fila, el orden de sus hojas
         ancho_sub = len(str(len(archivos)))
         for k, d in enumerate(archivos, start=1):
             pre = f"{nuevo:0{ancho}d}" if len(archivos) == 1 else f"{nuevo:0{ancho}d}-{k:0{ancho_sub}d}"
