@@ -782,3 +782,17 @@ def test_smartgob_baja_todas_las_partidas(tmp_path, monkeypatch):
     (tmp_path / "smartgob.json").write_text('{"partidas": "PRESUPUESTO PARTICIPATIVO"}', encoding="utf-8")
     assert S.leer_ajustes()["partidas"] == ""
     assert S._de_relleno("SELECCIONE...") and S._de_relleno("PARTIDAS") and not S._de_relleno("7.5.01.05 OBRA")
+
+
+def test_smartgob_sigue_donde_se_quedo(tmp_path):
+    """David 17/12: los Excel ya bajados no se vuelven a bajar; si se cortó, sigue con las partidas que faltan."""
+    import json
+    from app import smartgob as S
+    a = _reporte_smartgob(tmp_path / "Auxiliares egresos PP 2026 parte 01.xlsx")
+    a.with_suffix(".txt").write_text("P1\nP2", encoding="utf-8")
+    _reporte_smartgob(tmp_path / "Auxiliares egresos PP 2026 parte 02.xlsx")      # sin .txt: no cuenta
+    r = S.ya_bajado(tmp_path, "2026")
+    assert r["cubiertas"] == {"P1", "P2"} and r["ultima"] == 2 and not r["completo"] and len(r["archivos"]) == 1
+    (tmp_path / "Partidas 2026.json").write_text(json.dumps(["P1", "P2"]), encoding="utf-8")
+    assert S.ya_bajado(tmp_path, "2026")["completo"]
+    assert not S.ya_bajado(tmp_path, "2025")["completo"]

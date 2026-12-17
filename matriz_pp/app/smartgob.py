@@ -698,16 +698,30 @@ class Recorrido:
         self.dormir(2)
 
     def bajar(self, anio: str, i: int, n: int) -> tuple[list[Path], list[str]]:
-        """Baja el reporte del año en partes de 5 partidas. Devuelve (archivos que sirven, problemas)."""
+        """Baja el reporte del año en partes de 5 partidas. Devuelve (archivos que sirven, problemas).
+        Los Excel ya bajados NO se vuelven a bajar (David 17/12: por ahora se toman como fijos): si se cortó, sigue
+        con las partidas que faltan."""
+        ya = ya_bajado(self.dir, anio)
+        if ya["completo"]:
+            self.decir(f"Año {anio}: ya estaba bajado completo ({len(ya['archivos'])} Excel). No se baja otra vez.", i, n)
+            return ya["archivos"], []
         self.decir(f"Año {anio}: llenando el reporte...", i, n)
         self.llenar(anio)
         self.decir(f"Año {anio}: leyendo todas las partidas de la lista...", i, n)
         partidas = self.lista_partidas()
-        self.decir(f"Año {anio}: {len(partidas)} partidas, se bajan de {POR_VEZ} en {POR_VEZ}.", i, n)
-        grupos = [partidas[k:k + POR_VEZ] for k in range(0, len(partidas), POR_VEZ)]
-        for viejo in self.dir.glob(f"Auxiliares egresos PP {anio}*"):     # lo de una bajada anterior del mismo año
-            viejo.unlink(missing_ok=True)
-        hechos, problemas = [], []
+        _lista_ruta(self.dir, anio).write_text(json.dumps(partidas, ensure_ascii=False, indent=0), encoding="utf-8")
+        faltan = [p for p in partidas if p not in ya["cubiertas"]]
+        if not faltan:
+            self.decir(f"Año {anio}: ya estaba bajado completo. No se baja otra vez.", i, n)
+            return ya["archivos"], []
+        if ya["cubiertas"]:
+            self.decir(f"Año {anio}: {len(partidas) - len(faltan)} partidas ya estaban bajadas; sigo con las "
+                       f"{len(faltan)} que faltan, de {POR_VEZ} en {POR_VEZ}.", i, n)
+        else:
+            self.decir(f"Año {anio}: {len(partidas)} partidas, se bajan de {POR_VEZ} en {POR_VEZ}.", i, n)
+        grupos = [faltan[k:k + POR_VEZ] for k in range(0, len(faltan), POR_VEZ)]
+        hechos, problemas = list(ya["archivos"]), []
+        numero = ya["ultima"]
         for k, grupo in enumerate(grupos, 1):
             if self.parado():
                 break
@@ -732,11 +746,13 @@ class Recorrido:
                 if archivo is None:
                     problemas.append(f"{etiqueta}: SmartGob no entregó el Excel a tiempo")
                     continue
-                destino = self.dir / f"Auxiliares egresos PP {anio} parte {k:02d}{archivo.suffix.lower()}"
+                numero += 1
+                destino = self.dir / f"Auxiliares egresos PP {anio} parte {numero:02d}{archivo.suffix.lower()}"
                 destino.unlink(missing_ok=True)
                 shutil.move(str(archivo), destino)
                 if sirve(destino):
                     hechos.append(destino)
+                    # la lista de partidas del Excel: así la próxima vez se sabe que ya está bajado
                     destino.with_suffix(".txt").write_text("\n".join(elegidas), encoding="utf-8")
                 else:                                   # vacío o no es el reporte: se borra y se sigue
                     destino.unlink(missing_ok=True)
@@ -833,6 +849,32 @@ class Recorrido:
                 ensure_ascii=False, indent=1), encoding="utf-8")
         except OSError:
             pass
+
+
+def _lista_ruta(carpeta_: Path, anio: str) -> Path:
+    return carpeta_ / f"Partidas {anio}.json"
+
+
+def ya_bajado(carpeta_: Path, anio: str) -> dict:
+    """Lo que ya está bajado de un año: {'archivos', 'cubiertas' (partidas), 'ultima' (n.º de parte), 'completo'}.
+    Un Excel cuenta solo si sirve y tiene al lado su .txt con las partidas que trae."""
+    archivos, cubiertas, ultima = [], set(), 0
+    for x in sorted(carpeta_.glob(f"Auxiliares egresos PP {anio} parte *.xls*")):
+        m = re.search(r"parte (\d+)", x.stem)
+        if m:
+            ultima = max(ultima, int(m.group(1)))
+        lista = x.with_suffix(".txt")
+        if not lista.is_file() or not sirve(x):
+            continue
+        archivos.append(x)
+        cubiertas |= {p.strip() for p in lista.read_text(encoding="utf-8").splitlines() if p.strip()}
+    completo = False
+    try:
+        todas = json.loads(_lista_ruta(carpeta_, anio).read_text(encoding="utf-8"))
+        completo = bool(todas) and all(p in cubiertas for p in todas)
+    except (OSError, ValueError):
+        pass
+    return {"archivos": archivos, "cubiertas": cubiertas, "ultima": ultima, "completo": completo}
 
 
 def sirve(ruta: Path) -> bool:
