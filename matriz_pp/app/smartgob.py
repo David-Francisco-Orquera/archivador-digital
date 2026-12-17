@@ -84,7 +84,9 @@ JS = r"""
      .filter(function(e){ if (!M.vis(e)) return false; var x = M.texto(e).replace(/[\s:*]+$/,'');
        return x.length < 60 && (x === t || (x.indexOf(t) === 0 && x.length <= t.length + 4)); })
      // no vale el texto que se ve DENTRO de una lista (p. ej. la lista «Partidas» que muestra «Partidas» vacía)
-     .filter(function(e){ return !e.closest(LISTAS + ',.ui-selectonemenu-panel,.ui-selectcheckboxmenu-panel'); });
+     // ni el cuadro que ENVUELVE a una lista (en SmartGob el <div> de «Partidas» solo tiene la lista adentro)
+     .filter(function(e){ return !e.closest(LISTAS + ',.ui-selectonemenu-panel,.ui-selectcheckboxmenu-panel') &&
+       !e.querySelector(LISTAS); });
    if (!cands.length) return null;
    var lab = cands[cands.length-1];
    // La lista que está DESPUÉS del título (así lo hacía la 3.14, que sí llegaba a Función). El <label for> de
