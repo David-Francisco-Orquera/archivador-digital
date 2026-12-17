@@ -31,7 +31,7 @@ AGENTE = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) BuscadorArbitraje/1.0 (solo 
 ESPERA_MINIMA = 60          # segundos entre una lectura por internet y la siguiente
 PAUSA_ENTRE_CASAS = 2       # segundos entre casa y casa
 
-VERSION_CASAS = 3
+VERSION_CASAS = 4
 CASAS_INICIALES = [
     {"casa": "Bet593", "tipo": "navegador", "activa": True, "pagina": "https://bet593.ec/altenar#/sport/66",
      "nota": "Abre su lista de fútbol (plataforma Altenar)."},
@@ -39,9 +39,22 @@ CASAS_INICIALES = [
      "nota": "Plataforma Altenar. Sin cuenta solo muestra los partidos destacados."},
     {"casa": "Sportbet", "tipo": "navegador", "activa": True, "pagina": "https://sportbet.ec/es/sport/sports/?sport=1",
      "nota": "Sus datos vienen cifrados: el programa lee las cuotas que muestra la pantalla."},
+    {"casa": "Latribet", "tipo": "navegador", "activa": True, "pagina": "https://latribet.ec/es-es/deportes/futbol-66",
+     "nota": "Plataforma Altenar."},
+    {"casa": "Doradobet", "tipo": "navegador", "activa": True, "pagina": "https://doradobet.com/ec/deportes",
+     "nota": "Plataforma Altenar."},
+    {"casa": "Forbet", "tipo": "navegador", "activa": True, "pagina": "https://www.f0rbet.com/pronosticos#/sport/66",
+     "nota": "Plataforma Altenar (su página es f0rbet.com, con cero)."},
+    {"casa": "1xBet", "tipo": "navegador", "activa": True, "pagina": "https://1xbet.ec/es/line/football",
+     "ir_a_deportes": False, "nota": "Lista de fútbol de 1xbet.ec."},
     {"casa": "Betano", "tipo": "pendiente", "activa": False,
      "nota": "Bloquea a los programas (Cloudflare); no se intenta saltarlo."},
-    {"casa": "Betcris", "tipo": "pendiente", "activa": False, "nota": "No tiene página en Ecuador (betcris.ec no abre)."},
+    {"casa": "Betcris", "tipo": "pendiente", "activa": False,
+     "nota": "betcris.com solo muestra cuotas con cuenta iniciada."},
+    {"casa": "Stake", "tipo": "pendiente", "activa": False,
+     "nota": "Muestra casi todas las ligas plegadas y la hora como «16h»; falta un lector."},
+    {"casa": "Novibet", "tipo": "pendiente", "activa": False, "nota": "Dejó de operar en Ecuador el 20/07/2026."},
+    {"casa": "Coolbet", "tipo": "pendiente", "activa": False, "nota": "Su página de Ecuador está fuera de servicio."},
     {"casa": "Cuotas copiadas a mano", "tipo": "archivo", "activa": True,
      "nota": "Archivos .csv en la carpeta cuotas_manuales (vea el ejemplo)."},
 ]
@@ -212,7 +225,7 @@ def leer_altenar_json(datos: dict, casa: str) -> list[Evento]:
                 for o in os_:
                     r = _mas_menos(o.get("name", ""))
                     linea = _linea(m.get("sv"), o.get("sv"), o.get("name"))
-                    if r and linea:
+                    if r and linea and _linea_segura(linea.replace(",", ".")):
                         ev.poner(mercado_total(linea), r, o.get("price"))
         if ev.cuotas:
             eventos.append(ev)
@@ -264,8 +277,62 @@ def leer_tarjetas_json(datos: dict, casa: str, deporte: str = "Fútbol", ahora=N
         for texto, cuota in cuotas:
             r = _mas_menos(texto)
             linea = _linea(texto)
-            if r and linea:
+            if r and linea and _linea_segura(linea.replace(",", ".")):
                 ev.poner(mercado_total(linea), r, cuota)
+        if ev.cuotas:
+            eventos.append(ev)
+    return eventos
+
+
+def _linea_segura(v) -> bool:
+    """Totales enteros (2, 3) o de media (2.5). Los de cuarto (2.25) se dejan fuera: no son arbitraje seguro."""
+    try:
+        return float(v) * 2 == int(float(v) * 2)
+    except (TypeError, ValueError):
+        return False
+
+
+def es_lista_1xbet(datos) -> bool:
+    return isinstance(datos, list) and any(isinstance(x, dict) and "opponent1" in x and "eventGroups" in x
+                                           for x in datos[:5])
+
+
+def leer_1xbet_json(datos: list, casa: str) -> list[Evento]:
+    """Lista de partidos de 1xBet: grupo 1 = resultado (tipos 1, 2 empate, 3), grupo 17 = total (9 más, 10 menos)."""
+    eventos = []
+    for g in datos or []:
+        if not isinstance(g, dict):
+            continue
+        o1, o2 = g.get("opponent1") or {}, g.get("opponent2") or {}
+        local, visita = str(o1.get("fullName") or "").strip(), str(o2.get("fullName") or "").strip()
+        if not local or not visita or g.get("kind") not in (None, 1, 3):
+            continue
+        try:
+            inicio = dt.datetime.fromtimestamp(int(g.get("startTs")), dt.timezone.utc).astimezone(ECUADOR)
+        except (TypeError, ValueError, OverflowError, OSError):
+            inicio = None
+        ev = Evento(casa=casa, deporte=(g.get("sport") or {}).get("name", ""), local=local, visita=visita,
+                    inicio=inicio, liga=(g.get("liga") or {}).get("name", ""))
+        grupos = list(g.get("eventGroups") or []) + list(g.get("centralBlockEventGroups") or [])
+        for gr in grupos:
+            if not isinstance(gr, dict):
+                continue
+            cuotas = [c for fila in gr.get("events") or [] for c in (fila if isinstance(fila, list) else [fila])
+                      if isinstance(c, dict)]
+            if gr.get("groupId") == 1:
+                tipos = {c.get("type"): c.get("cf") for c in cuotas}
+                if 2 in tipos:
+                    for t, r in ((1, "1"), (2, "X"), (3, "2")):
+                        if t in tipos:
+                            ev.poner("1X2", r, tipos[t])
+                elif 1 in tipos and 3 in tipos:
+                    ev.poner("GANADOR", "1", tipos[1])
+                    ev.poner("GANADOR", "2", tipos[3])
+            elif gr.get("groupId") == 17:
+                for c in cuotas:
+                    r = {9: "MAS", 10: "MENOS"}.get(c.get("type"))
+                    if r and _linea_segura(c.get("parameter")):
+                        ev.poner(mercado_total(c.get("parameter")), r, c.get("cf"))
         if ev.cuotas:
             eventos.append(ev)
     return eventos
@@ -348,6 +415,11 @@ def eventos_de_capturas(capturas: list, casa: str) -> tuple[list[Evento], int]:
             todos.append(datos)
             if isinstance(datos, dict) and isinstance(datos.get("tarjetas"), list):
                 evs = leer_tarjetas_json(datos, casa)
+                if evs:
+                    entendidas += 1
+                    eventos += evs
+            elif es_lista_1xbet(datos):
+                evs = leer_1xbet_json(datos, casa)
                 if evs:
                     entendidas += 1
                     eventos += evs

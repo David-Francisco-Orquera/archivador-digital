@@ -386,3 +386,39 @@ def test_casas_v3_paginas():
     assert casas["Bet593"]["pagina"].endswith("#/sport/66")
     assert casas["Ecuabet"]["ir_a_deportes"] is False
     assert "sport=1" in casas["Sportbet"]["pagina"]
+
+
+def _partido_1xbet(local, visita, ts, c1, cx, c2, totales=()):
+    return {"opponent1": {"fullName": local}, "opponent2": {"fullName": visita}, "startTs": ts, "kind": 3,
+            "sport": {"name": "Fútbol"}, "liga": {"name": "Liga Ficticia"},
+            "eventGroups": [{"groupId": 1, "events": [[{"type": 1, "cf": c1}], [{"type": 2, "cf": cx}],
+                                                      [{"type": 3, "cf": c2}]]}],
+            "centralBlockEventGroups": [{"groupId": 17, "events": [
+                [{"type": 9, "parameter": p, "cf": m} for p, m, _ in totales],
+                [{"type": 10, "parameter": p, "cf": n} for p, _, n in totales]]}]}
+
+
+def test_leer_1xbet():
+    datos = [_partido_1xbet("Equipo Ficticio A", "Equipo Ficticio B", 1924992000, 2.5, 3.3, 2.9,
+                            [(2.5, 1.9, 1.95), (2.25, 1.7, 2.1), (3, 2.4, 1.6)])]
+    evs = lectores.leer_1xbet_json(datos, "1xBet")
+    assert len(evs) == 1
+    e = evs[0]
+    assert e.cuotas["1X2"] == {"1": 2.5, "X": 3.3, "2": 2.9}
+    assert e.cuotas["TOTAL 2.5"] == {"MAS": 1.9, "MENOS": 1.95}
+    assert "TOTAL 2.25" not in e.cuotas            # línea de cuarto: no es arbitraje seguro
+    assert "TOTAL 3" in e.cuotas
+    assert e.inicio.utcoffset().total_seconds() == -5 * 3600
+
+
+def test_1xbet_en_capturas_y_casas_v4():
+    import json
+    datos = [_partido_1xbet("Equipo Ficticio A", "Equipo Ficticio B", 1924992000, 2.5, 3.3, 2.9)]
+    evs, n = lectores.eventos_de_capturas([{"url": "https://1xbet.ec/service-api/x", "body": json.dumps(datos)}],
+                                          "1xBet")
+    assert n == 1 and len(evs) == 1
+    casas = {c["casa"]: c for c in lectores.CASAS_INICIALES}
+    assert lectores.VERSION_CASAS == 4
+    for nombre in ("Latribet", "Doradobet", "Forbet", "1xBet"):
+        assert casas[nombre]["activa"] and casas[nombre]["pagina"].startswith("https://")
+    assert not casas["Novibet"]["activa"] and not casas["Coolbet"]["activa"]
