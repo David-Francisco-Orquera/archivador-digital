@@ -1,0 +1,128 @@
+"""Pruebas con datos FICTICIOS, sin internet. Correr: python -m pytest monitor_arbitraje/pruebas -q"""
+import datetime as dt
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from monitor import agenda, analisis, informe, oddsapi  # noqa: E402
+from monitor.base import Base, iso  # noqa: E402
+from monitor.config import Config  # noqa: E402
+from monitor.servicio import Monitor  # noqa: E402
+
+UTC = dt.timezone.utc
+INICIO = dt.datetime(2030, 5, 4, 15, 0, tzinfo=UTC)
+
+
+def casa(nombre, c1, cx, c2, actualizada=INICIO, mas=None):
+    mercados = [{"key": "h2h", "last_update": iso(actualizada), "outcomes": [
+        {"name": "Equipo Ficticio A", "price": c1}, {"name": "Draw", "price": cx},
+        {"name": "Equipo Ficticio B", "price": c2}]}]
+    if mas:
+        mercados.append({"key": "totals", "outcomes": [{"name": "Over", "price": mas[0], "point": 2.5},
+                                                       {"name": "Under", "price": mas[1], "point": 2.5}]})
+    return {"key": nombre.lower(), "title": nombre, "last_update": iso(actualizada), "markets": mercados}
+
+
+def respuesta(*casas, inicio=INICIO, id_="ev1"):
+    return [{"id": id_, "sport_title": "Liga Ficticia", "commence_time": iso(inicio),
+             "home_team": "Equipo Ficticio A", "away_team": "Equipo Ficticio B", "bookmakers": list(casas)}]
+
+
+class ApiFalsa:
+    """Imita The Odds API: devuelve lo que se le pone y cuenta créditos."""
+    def __init__(self, odds, restantes=500):
+        self.odds, self.restantes, self.lecturas = odds, restantes, 0
+
+    def partidos_programados(self, clave, liga):
+        return oddsapi.Respuesta([{"id": "ev1", "home_team": "Equipo Ficticio A", "away_team": "Equipo Ficticio B",
+                                   "commence_time": iso(INICIO)}])
+
+    def cuotas(self, clave, liga, regiones, mercados):
+        self.lecturas += 1
+        self.restantes -= len(regiones) * len(mercados)
+        return oddsapi.Respuesta(self.odds, self.restantes, 500 - self.restantes)
+
+
+def monitor(tmp_path, odds, **kw):
+    cfg = Config(clave_odds_api="x", ligas=["liga_ficticia"], datos=tmp_path, avisar_al_momento=False, **kw)
+    return Monitor(cfg, Base(tmp_path / "c.sqlite"), ApiFalsa(odds))
+
+
+def test_convertir_1x2_y_totales():
+    ps = oddsapi.convertir(respuesta(casa("CasaUno", 2.0, 3.4, 3.9, mas=(1.9, 1.95))), "liga")
+    assert len(ps) == 1 and ps[0].eventos[0].cuotas["1X2"] == {"1": 2.0, "X": 3.4, "2": 3.9}
+    assert ps[0].eventos[0].cuotas["TOTAL 2.5"] == {"MAS": 1.9, "MENOS": 1.95}
+
+
+def test_casas_permitidas():
+    ps = oddsapi.convertir(respuesta(casa("CasaUno", 2, 3, 4), casa("CasaDos", 2, 3, 4)), "l", ["casados"])
+    assert [e.casa for e in ps[0].eventos] == ["CasaDos"]
+
+
+def test_surebet_en_medio_tiempo_se_detecta_aunque_el_partido_empezo():
+    momento = INICIO + dt.timedelta(minutes=50)
+    ps = oddsapi.convertir(respuesta(casa("CasaUno", 3.2, 3.0, 2.6, momento), casa("CasaDos", 2.5, 3.9, 3.3, momento)),
+                           "l")
+    r = analisis.analizar(ps, momento)[0]
+    assert r.fase == "medio tiempo" and r.minuto == 50
+    assert r.surebets and r.surebets[0].porcentaje > 0 and r.mejor_suma < 1
+
+
+def test_sin_surebet_dice_que_tan_cerca():
+    ps = oddsapi.convertir(respuesta(casa("CasaUno", 2.0, 3.2, 3.5), casa("CasaDos", 1.95, 3.3, 3.6)), "l")
+    r = analisis.analizar(ps, INICIO - dt.timedelta(hours=1))[0]
+    assert not r.surebets and r.fase == "antes del inicio" and r.mejor_suma > 1
+
+
+def test_cuota_vieja_queda_para_revisar():
+    momento = INICIO + dt.timedelta(minutes=50)
+    vieja = momento - dt.timedelta(minutes=10)
+    ps = oddsapi.convertir(respuesta(casa("CasaUno", 3.2, 3.0, 2.6, vieja), casa("CasaDos", 2.5, 3.9, 3.3, momento)),
+                           "l")
+    a = analisis.analizar(ps, momento)[0].surebets[0]
+    assert "sin actualizar" in a.revisar
+
+
+def test_agenda_toma_cada_momento_una_vez(tmp_path):
+    m = monitor(tmp_path, respuesta(casa("CasaUno", 2, 3, 4), casa("CasaDos", 2, 3, 4)))
+    vistos = []
+    t = INICIO - dt.timedelta(hours=25)
+    while t < INICIO + dt.timedelta(hours=3):
+        antes = m.api.lecturas
+        m.paso(t)
+        if m.api.lecturas > antes:
+            vistos.append(int((t - INICIO).total_seconds() // 60))
+        t += dt.timedelta(minutes=1)
+    assert vistos == [-1440, -60, -3, 50, 57]
+
+
+def test_sin_creditos_no_lee_y_lo_anota(tmp_path):
+    m = monitor(tmp_path, respuesta(casa("CasaUno", 2, 3, 4)), creditos_reserva=25)
+    m.base.poner("restantes", 20)
+    m.base.guardar_programados("liga_ficticia", m.api.partidos_programados("x", "l").datos, INICIO)
+    m.base.poner("calendario", iso(INICIO))
+    m.paso(INICIO + dt.timedelta(minutes=50))
+    assert m.api.lecturas == 0
+    lec = m.base.lecturas(INICIO, INICIO + dt.timedelta(hours=2))
+    assert lec and "sin créditos" in lec[0]["error"]
+
+
+def test_informe_excel_y_resumen(tmp_path):
+    momento = INICIO + dt.timedelta(minutes=50)
+    m = monitor(tmp_path, respuesta(casa("CasaUno", 3.2, 3.0, 2.6, momento), casa("CasaDos", 2.5, 3.9, 3.3, momento)))
+    m.leer("liga_ficticia", [("ev1", "medio_tiempo_1")], momento)
+    texto = m.enviar_informe(momento.astimezone(informe.ECUADOR).date())
+    assert "SÍ hubo surebets" in texto and "medio tiempo" in texto
+    assert (tmp_path / "informes").glob("*.xlsx")
+    from openpyxl import load_workbook
+    wb = load_workbook(next((tmp_path / "informes").glob("*.xlsx")))
+    assert wb["Surebets"].max_row == 2 and wb["Todos los partidos"].max_row == 2
+
+
+def test_base_guarda_y_rearma(tmp_path):
+    b = Base(tmp_path / "c.sqlite")
+    ps = oddsapi.convertir(respuesta(casa("CasaUno", 2.0, 3.4, 3.9, mas=(1.9, 1.95))), "liga")
+    lid = b.guardar_lectura(INICIO, "liga", "prueba", 1, 499, ps)
+    otra = b.partidos_de_lectura(lid)
+    assert otra[0].eventos[0].cuotas == ps[0].eventos[0].cuotas and otra[0].inicio == INICIO

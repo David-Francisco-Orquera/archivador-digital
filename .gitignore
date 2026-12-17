@@ -125,3 +125,9 @@ __pycache__/
 /analizar_videos/build*/
 /analizar_videos/dist*/
 /analizar_videos/logs/
+
+# Monitor de arbitraje (servidor): solo el codigo; claves, ajustes y base de cuotas quedan en el servidor
+!/monitor_arbitraje/
+/monitor_arbitraje/datos/
+/monitor_arbitraje/config.json
+/monitor_arbitraje/.env

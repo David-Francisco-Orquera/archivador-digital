@@ -1,0 +1,17 @@
+name: Probar Monitor de arbitraje (servidor)
+on:
+  push:
+    paths: ["monitor_arbitraje/**", "buscador_arbitraje/app/nucleo.py", "biblioteca/piezas/**"]
+  pull_request:
+    paths: ["monitor_arbitraje/**", "buscador_arbitraje/app/nucleo.py", "biblioteca/piezas/**"]
+jobs:
+  probar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r monitor_arbitraje/requirements.txt pytest
+      - run: python -m pytest monitor_arbitraje/pruebas -q
+      - run: bash -n monitor_arbitraje/deploy/instalar_servidor.sh

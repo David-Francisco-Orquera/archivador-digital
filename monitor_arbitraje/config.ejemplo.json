@@ -1,0 +1,13 @@
+{
+  "_ayuda": "Copiar como config.json. Ligas: ver 'python -m monitor ligas'. Cada lectura cuesta mercados x regiones creditos.",
+  "ligas": ["soccer_epl", "soccer_spain_la_liga", "soccer_uefa_champs_league"],
+  "regiones": ["eu"],
+  "mercados": ["h2h"],
+  "casas_permitidas": [],
+  "momentos": {"previa_24h": -1440, "previa_1h": -60, "inicio": -3, "medio_tiempo_1": 50, "medio_tiempo_2": 57},
+  "creditos_reserva": 25,
+  "monto": 100,
+  "avisar_al_momento": true,
+  "hora_informe": "06:00",
+  "max_segundos_cuota": 120
+}
