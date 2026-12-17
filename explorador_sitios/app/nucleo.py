@@ -22,6 +22,7 @@ from pathlib import Path
 
 from piezas import excel, rutas
 
+from . import arbol as arbol_mod
 from . import web
 
 ESTADOS = {"pendiente": "Pendiente", "bien": "Descargado", "error": "No se pudo", "omitido": "Omitido",
@@ -544,6 +545,16 @@ def exportar(carpeta: Path, idx: Indice | None = None) -> dict:
             idx.cerrar()
     aj = leer_ajustes(carpeta)
     hojas = []
+    arbol = arbol_mod.armar(filas, campos)
+    if arbol:                                   # primera hoja: el árbol de pantallas y qué se hace en cada una
+        hojas.append(excel.Hoja(
+            "Árbol", [("Nivel", 7), ("Pantalla", 55), ("Qué es", 16), ("Trámites (botones que el programa NO tocó)", 45),
+                      ("Reportes / descargas", 35), ("Qué muestra", 45), ("Campos para llenar (* obligatorio)", 45),
+                      ("Camino", 70), ("Dirección", 60)],
+            [[a["nivel"], "    " * a["nivel"] + a["nombre"], a["tipo"], ", ".join(a["tramites"]),
+              ", ".join(a["reportes"]), ", ".join(a["mirar"]), ", ".join(a["campos"][:25]), a["ruta"], a["url"]]
+             for a in arbol],
+            amarillas={(i, 2) for i, a in enumerate(arbol) if a["tipo"] in ("No deja entrar", "Sin revisar")}))
     cols = [("Título", 45), ("Dirección", 60), ("Archivo guardado", 40), ("Sección", 18), ("Nivel", 7),
             ("Viene de", 45), ("Nota", 45)]
     for nombre, clase in (("Páginas", "pagina"), ("Documentos", "documento")):
@@ -585,7 +596,17 @@ def exportar(carpeta: Path, idx: Indice | None = None) -> dict:
         excel.guardar(hojas, xlsx)
     md = carpeta / "PARA_CLAUDE_mapa.md"
     md.write_text(texto_para_claude(filas, aj, carpeta, campos), encoding="utf-8")
-    return {"excel": xlsx, "resumen": md}
+    txt = carpeta / "ARBOL_DE_PANTALLAS.txt"
+    txt.write_text(_encabezado_arbol(arbol) + arbol_mod.texto(arbol, limite=100000), encoding="utf-8")
+    return {"excel": xlsx, "resumen": md, "arbol": txt}
+
+
+def _encabezado_arbol(arbol: list[dict]) -> str:
+    k = arbol_mod.cuentas(arbol)
+    return ("Árbol de pantallas (el programa solo miró: no llenó, guardó ni envió nada)\n"
+            + ", ".join(f"{n} {t.lower()}" for t, n in k.items() if n) + "\n"
+            "[TRÁMITE] = tiene botones para crear, iniciar, editar, guardar o enviar. "
+            "[REPORTE] = deja generar o descargar. [VER] = solo para mirar.\n\n")
 
 
 def texto_para_claude(filas: list[dict], aj: dict, carpeta: Path, campos: list[dict] | None = None) -> str:
@@ -603,8 +624,11 @@ def texto_para_claude(filas: list[dict], aj: dict, carpeta: Path, campos: list[d
          "",
          f"Carpeta local: `{carpeta}` (páginas en `paginas/`, documentos en `documentos/`, "
          "buscador de texto completo en `indice.sqlite`, tabla `textos` FTS5).",
-         "Para buscar sin navegar: abra el programa > pestaña Buscar, o consulte `indice.sqlite`.",
-         "", "## Páginas por sección", ""]
+         "Para buscar sin navegar: abra el programa > pestaña Buscar, o consulte `indice.sqlite`.", ""]
+    arbol = arbol_mod.armar(filas, campos or [])
+    if arbol:
+        L += ["## Árbol de pantallas", "", _encabezado_arbol(arbol).strip(), "", arbol_mod.texto(arbol), ""]
+    L += ["## Páginas por sección", ""]
     secciones: dict[str, list[dict]] = {}
     for f in pags:
         secciones.setdefault(_seccion(f["url"]), []).append(f)

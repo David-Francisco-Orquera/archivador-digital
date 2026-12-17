@@ -260,3 +260,48 @@ def test_revisar_lo_guardado(tmp_path, monkeypatch):
     assert estados["https://s.example/adm/reportes"] == "pendiente"
     assert estados["https://s.example/adm/copia"] == "bien"              # lo bueno/repetido no se toca
     assert n >= 4
+
+
+def test_arbol_de_pantallas(tmp_path):
+    """Árbol con datos FICTICIOS: trámite, reporte, consulta, sin acceso; los botones de la barra no cuentan."""
+    from app import arbol, nucleo
+    c = tmp_path / "sitio"
+    c.mkdir()
+    idx = nucleo.Indice(c)
+    base = "https://s.example/adm/inicio"
+    pant = {
+        base: ("Inicio", "", {"botones": [{"n": "Salir", "clase": "peligro"}]}),
+        base + "#menu=Presupuesto": ("Presupuesto", base, {"botones": [{"n": "Salir", "clase": "peligro"}]}),
+        base + "#menu=Presupuesto / Solicitudes": ("Solicitudes", base + "#menu=Presupuesto", {
+            "botones": [{"n": "Iniciar Solicitud", "clase": "confirmar"}, {"n": "Salir", "clase": "peligro"}],
+            "campos": [{"n": "Número *", "tipo": "text", "obligatorio": True}]}),
+        "https://s.example/pre/reportes": ("Reportes", base + "#menu=Presupuesto", {
+            "botones": [{"n": "Generar Reporte(EXCEL)", "clase": "descargar"}, {"n": "Salir", "clase": "peligro"}]}),
+        "https://s.example/pre/proveedores": ("Proveedores", base, {
+            "botones": [{"n": "Salir", "clase": "peligro"}],
+            "tablas": [{"columnas": ["RUC ficticio", "Nombre"], "filas": 3}]}),
+    }
+    for u, (t, padre, d) in pant.items():
+        idx.agregar(u, 0, padre)
+        idx.marcar(u, "bien", titulo=t, clase="pagina")
+        idx.guardar_texto(u, t, t)
+        idx.guardar_campos(u, t, d)
+    idx.agregar("https://s.example/tes/pagos", 1, base, "Pagos")
+    idx.marcar("https://s.example/tes/pagos", "error", nota="No dejó entrar")
+    idx.confirmar()
+    a = arbol.armar(idx.filas(), idx.todos_campos())
+    tipos = {x["nombre"]: x["tipo"] for x in a}
+    assert tipos == {"Inicio": "Solo menú", "Presupuesto": "Solo menú", "Solicitudes": "Trámite",
+                     "Reportes": "Reporte", "Proveedores": "Consulta", "Pagos": "No deja entrar"}
+    nivel = {x["nombre"]: x["nivel"] for x in a}
+    assert nivel["Inicio"] == 0 and nivel["Presupuesto"] == 1 and nivel["Solicitudes"] == 2
+    sol = next(x for x in a if x["nombre"] == "Solicitudes")
+    assert sol["tramites"] == ["Iniciar Solicitud"] and sol["ruta"] == "Inicio > Presupuesto > Solicitudes"
+    r = nucleo.exportar(c, idx)
+    idx.cerrar()
+    txt = r["arbol"].read_text(encoding="utf-8")
+    assert "    - Solicitudes [TRÁMITE] — se puede: Iniciar Solicitud" in txt and "Salir" not in txt
+    assert "## Árbol de pantallas" in r["resumen"].read_text(encoding="utf-8")
+    from openpyxl import load_workbook
+    wb = load_workbook(r["excel"])
+    assert wb.sheetnames[0] == "Árbol"
