@@ -1134,6 +1134,28 @@ def _hojasFaltantesEn(b, faltan: list[int], total: int, buscador: "Buscador",
     return hallado
 
 
+def _copiaMasLarga(ent, b, buscador: "Buscador", lector: "LectorGrandes", origen: Path,
+                   n: int, fuertes: list[str]):
+    """Otro PDF donde una hoja tiene el número fuerte en SU título y, contando las hojas que le
+    siguen (mismo documento), tiene más de `n` hojas. (pdf, [hoja inicial], False, obs) o None."""
+    from salida import extraer_documento as ed
+    for _, p in buscador.por_ext.get("pdf", []):
+        if p == origen or (p not in buscador.manuales and
+                           any(_CARPETAS_SALIDA.match(x) for x in p.parent.parts)):
+            continue
+        if not any(k in lector.claveTodo(p) for k in fuertes):
+            continue
+        leido = lector.documentos(p)
+        if not isinstance(leido, tuple) or not leido[0]:
+            continue
+        for i, t in enumerate(leido[0]):
+            tit = ed.tituloConNumero(t or "")
+            if tit and any(k in ed.claveCodigo(tit[1]) for k in fuertes) and \
+                    len(ed.extenderDocumento(leido[0], i, fuertes)) > n:
+                return p, [i], False, f"Se halló completo en «{p.name}»."
+    return None
+
+
 def _continuacionesEn(b, buscador: "Buscador", lector: "LectorGrandes", excluir: Path
                       ) -> list[tuple[Path, int]]:
     """Hojas 2, 3… del mismo documento sueltas en OTROS archivos (mismo número en el título y
@@ -1244,19 +1266,32 @@ def _verificarPiezas(ent: EntradaIndice, piezas: list, faltan: list, buscador: "
             # ¿cortado? (un acta de 1 hoja que termina a media frase): buscar una copia completa
             if ok and isinstance(todo, tuple) and todo[0]:
                 rango = pags2 if pags2 else list(range(len(todo[0])))
-                if ed.pareceIncompleto(b, [todo[0][i] for i in rango]):
-                    # 1) las hojas que faltan están sueltas en otro archivo (hoja 2 del memorando
-                    #    escaneada aparte): se unen en un solo PDF
-                    extras = _continuacionesEn(b, buscador, lector, origen)
-                    if extras:
-                        unido = _unirHojas(origen, rango, extras)
-                        if unido is not None:
-                            de = "; ".join(f"hoja {h + 1} de «{p.name}»" for p, h in extras)
-                            buenas.append((ped, unido, "Copiado - revisar",
-                                           f"«{origen.name}» estaba incompleto: se UNIÓ con {de} "
-                                           f"(la continuación del mismo documento). Revise el "
-                                           f"orden de las hojas. {obs}".strip(), None))
+                fuertes_b = [k for k in b.codigos if not ed.esDebil(k)]
+                if (fuertes_b and len(rango) <= ed.MAX_HOJAS_INCOMPLETO
+                        and not ed.pareceIncompleto(b, [todo[0][i] for i in rango])):
+                    # ¿hay OTRA copia del mismo documento (su número en el título de su primera
+                    # hoja) con más hojas? Caso David 2026-12-17: «informe administrador del
+                    # contrato.pdf» tenía 1 de las 10 hojas del informe
+                    alt = _porContenido(ent, buscador, lector, convenio, set(), excluir=origen,
+                                        min_hojas=len(rango) + 1)
+                    if alt is None:
+                        alt = _copiaMasLarga(ent, b, buscador, lector, origen, len(rango), fuertes_b)
+                    if alt is not None:
+                        l2 = lector.documentos(alt[0])
+                        h0 = (alt[1] or [0])[0]
+                        tit2 = (ed.tituloConNumero(l2[0][h0]) if isinstance(l2, tuple) and l2[0]
+                                else None)
+                        if tit2 and any(k in ed.claveCodigo(tit2[1]) for k in fuertes_b):
+                            p2, h2, _s, obs2 = alt
+                            hojas2 = ed.extenderDocumento(l2[0], h0, fuertes_b)
+                            h2 = None if len(hojas2) >= len(l2[0]) else hojas2
+                            buenas.append((ped, p2, EXTRAIDO_REVISAR if h2 else "Copiado - revisar",
+                                           f"«{origen.name}» tiene solo {len(rango)} hoja(s) del "
+                                           f"documento; se usó la copia más completa. {obs2}", h2))
                             continue
+                if ed.pareceIncompleto(b, [todo[0][i] for i in rango]):
+                    # 1) primero una copia COMPLETA del mismo documento en otro archivo: es
+                    #    mejor que armarlo con pedazos de dos archivos (caso David 2026-12-17)
                     alt = _porContenido(ent, buscador, lector, convenio, set(), excluir=origen,
                                         min_hojas=len(rango) + 1)
                     if alt is not None and ed.esPrimeraHoja(todo[0][rango[0]]):
@@ -1271,6 +1306,18 @@ def _verificarPiezas(ent: EntradaIndice, piezas: list, faltan: list, buscador: "
                                        f"«{origen.name}» estaba incompleto ({len(rango)} hoja(s), "
                                        f"sin firmas). {obs2}", h2))
                         continue
+                    # 2) si no hay copia completa: las hojas que faltan están sueltas en otro
+                    #    archivo (hoja 2 del memorando escaneada aparte): se unen en un solo PDF
+                    extras = _continuacionesEn(b, buscador, lector, origen)
+                    if extras:
+                        unido = _unirHojas(origen, rango, extras)
+                        if unido is not None:
+                            de = "; ".join(f"hoja {h + 1} de «{p.name}»" for p, h in extras)
+                            buenas.append((ped, unido, "Copiado - revisar",
+                                           f"«{origen.name}» estaba incompleto: se UNIÓ con {de} "
+                                           f"(la continuación del mismo documento). Revise el "
+                                           f"orden de las hojas. {obs}".strip(), None))
+                            continue
                     estado = EXTRAIDO_REVISAR if paginas else "Copiado - revisar"
                     faltan_h, total_h = ed.hojasQueFaltan([todo[0][i] for i in rango])
                     if faltan_h:
@@ -1893,8 +1940,8 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                 r.observacion += (" Ojo: no se encontró en las carpetas qué documento lo cita; "
                                   "revise que el índice diga cuál es.")
             continue
-        if r.estado != "No encontrado":
-            continue
+        if r.estado not in ("No encontrado", NO_COINCIDE) or _RE_PROCESO.match(r.entrada.documento or ""):
+            continue      # (lo hallado era OTRO documento que lo cita: también cita indirecta)
         avance(f"Buscando quién cita «{r.entrada.documento[:50]}»…")
         c = _citadoEn(r.entrada, buscador, lector, convenio, resultados)
         if c:

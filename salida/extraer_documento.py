@@ -48,7 +48,17 @@ _RE_CITA = re.compile(r"atenci[oó]n|respuesta|referencia|mediante|seg[uú]n|alc
 def encabezado(texto: str) -> str:
     """Primeras lineas de la pagina, sin las que citan otros documentos."""
     lineas = [x for x in (texto or "").splitlines() if x.strip()][:LINEAS_ENCABEZADO]
-    return "\n".join(x for x in lineas if not _RE_CITA.search(x))
+    return "\n".join(x for i, x in enumerate(lineas)
+                     if not _RE_CITA.search(x) and not _esValorDeCampo(lineas, i))
+
+
+def _esValorDeCampo(lineas: list[str], i: int) -> bool:
+    """«LEVANTAMIENTO DE SUSPENSIÓN:» / «Resolución Nro. PCI-DGVI-2025-054»: en una ficha, un
+    documento escrito como valor de un campo es uno que la hoja CITA (caso David 2026-12-17)."""
+    if not i or not re.search(r":\s*$", lineas[i - 1]):
+        return False
+    tipo = textoNorm(lineas[i]).strip("_").split("_")[0]
+    return tipo in TIPOS and ("_" + tipo) not in textoNorm(lineas[i - 1])
 
 
 def _sinTildes(t: str) -> str:
@@ -607,7 +617,12 @@ def tipoPropio(texto: str) -> tuple[str, str]:
     Solo cuenta una línea que empieza con el tipo y sigue con Nro./No./número, o que va toda
     en mayúsculas (título), para no confundir con frases del cuerpo."""
     lineas = [x.strip() for x in (texto or "").splitlines() if x.strip()][:LINEAS_TITULO]
-    for linea in lineas:
+    for i, linea in enumerate(lineas):
+        if _esValorDeCampo(lineas, i):
+            # valor de un campo («LEVANTAMIENTO DE SUSPENSIÓN:» / «Resolución Nro. …-054»): el
+            # documento CITA esa resolución, no es ella (caso David 2026-12-17, informe del
+            # administrador)
+            continue
         n = textoNorm(linea).strip("_")
         primera = n.split("_")[0]
         if primera not in TIPOS_PROPIOS:
@@ -660,6 +675,17 @@ def _tipoCompatible(a: str, b: str) -> bool:
     return a == b or any(a in g and b in g for g in _COMPATIBLES)
 
 
+def _sinValoresDeCampo(texto: str) -> str:
+    """El texto sin los documentos que van como valor de un campo de ficha (los cita)."""
+    lineas = (texto or "").splitlines()
+    llenas = [i for i, x in enumerate(lineas) if x.strip()]
+    quitar = set()
+    for j, i in enumerate(llenas):
+        if j and _esValorDeCampo([lineas[llenas[j - 1]].strip(), lineas[i].strip()], 1):
+            quitar.add(i)
+    return "\n".join(x for i, x in enumerate(lineas) if i not in quitar)
+
+
 def verificar(b: Busqueda, textos: list[str]) -> tuple[bool | None, str]:
     """¿Las hojas elegidas (sus 2 primeras) son el documento que cita el índice?
     True = sí (su número, o su tipo en el encabezado); False = NO (es otra cosa);
@@ -667,7 +693,7 @@ def verificar(b: Busqueda, textos: list[str]) -> tuple[bool | None, str]:
     Devuelve también qué parece ser la primera hoja, para explicarlo.
     Pedido de David (2026-12-07): si el informe dice «Acta», al abrir el enlace tiene que verse
     un acta, no unos comprobantes de pago."""
-    primeras = [t or "" for t in textos[:2]]
+    primeras = [_sinValoresDeCampo(t or "") for t in textos[:2]]
     que = queEs(primeras[0]) if primeras else ""
     if not any(len(t.strip()) >= MIN_TEXTO_VERIFICAR for t in primeras):
         return None, que
@@ -743,11 +769,33 @@ def pareceInicio(texto: str) -> bool:
     if esHojaBanco(texto):
         return True          # el reporte del BCE empieza en su propia hoja (David 2026-12-16)
     lineas = [x.strip() for x in (texto or "").splitlines() if x.strip()][:LINEAS_INICIO]
-    for linea in lineas:
+    for i, linea in enumerate(lineas):
+        if _esValorDeCampo(lineas, i):
+            continue     # «LEVANTAMIENTO DE SUSPENSIÓN:» / «Resolución Nro. …»: lo cita
         n = textoNorm(linea)
         if any(n.startswith("_" + t) for t in TIPOS) or n.startswith(tuple("_" + t for t in _PLURALES)):
             return True
     return False
+
+
+def extenderDocumento(textos: list[str], inicio: int, fuertes: list[str]) -> list[int]:
+    """Hojas del documento que empieza en `inicio`: sigue mientras la hoja no tenga SU propio
+    título con OTRO número fuerte (un encabezado que repite el mismo número, o una tabla con
+    «Planilla 04», son el mismo documento). Caso David 2026-12-17: informe de 10 hojas."""
+    hojas = [inicio]
+    for i in range(inicio + 1, min(len(textos), inicio + MAX_HOJAS_DOCUMENTO)):
+        t = textos[i] or ""
+        if len(t.strip()) < 30:
+            break
+        tit = tituloConNumero(t)
+        if tit:
+            k = claveCodigo(tit[1])
+            otros = [m.group(0) for m in re.finditer(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+){2,}", tit[1])
+                     if re.search(r"[A-Za-z]", m.group(0)) and re.search(r"\d", m.group(0))]
+            if otros and not any(f in k for f in fuertes):
+                break
+        hojas.append(i)
+    return hojas
 
 
 def documentoCompleto(textos: list[str], paginas: list[int]) -> tuple[list[int], str] | None:
