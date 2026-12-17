@@ -232,3 +232,52 @@ def test_candidato_acta_de_cierre():
     b = preparar("Acta de fiel cumplimiento", None)
     p, mot = puntuar(b, "acta_cierre_convenio_nro_029-gpi-ps-2023-signed.pdf", "", {})
     assert p >= 30 and any(m.startswith("acta de cierre") for m in mot), (p, mot)
+
+
+def test_es_este_sigue_valiendo_si_el_ocr_cambia_el_pdf(tmp_path):
+    """Falla real (David 2026-12-17): marcaba «Es este», pulsaba «Aplicar mis decisiones» y los
+    amarillos seguían amarillos. El OCR guarda su texto DENTRO del PDF escaneado, así que al
+    rehacer la entrega el archivo ya no tenía la misma huella. Ahora vale también su ruta."""
+    import pymupdf as fitz
+    from pruebas.test_entrega import _docx, _expediente
+    from salida.entrega import crearEntrega
+    o = tmp_path / "o"
+    malo = o / "2022-11-02_Memorando_GPI-NA-DGV1I-2022-736-M.pdf"
+    _expediente(malo, [["texto borroso sin numero legible", "Ibarra", "Atentamente"]])
+    idx = tmp_path / "i.docx"
+    doc = "Memorando GPI-NA-DGVI-2022-736-M"
+    _docx(idx, [["9", doc, "02/11/2022", "No ubicado en las carpetas revisadas", ""]])
+    mem = MemoriaEntrega(tmp_path / "memoria.json")
+    r = crearEntrega(idx, [o], tmp_path / "E", memoria=mem)
+    x = r["resultados"][0]
+    assert x.origen == malo and "revisar" in x.estado.lower(), (x.estado, x.observacion)
+    mem.decidir(r["convenio"], doc, SI, malo, _h(malo))
+    mem.guardar()
+    # el OCR escribe texto invisible dentro del mismo PDF: cambia tamaño y huella
+    with fitz.open(str(malo)) as d:
+        d[0].insert_text((50, 700), "texto del OCR", render_mode=3)
+        d.saveIncr()
+    assert malo.stat().st_size != mem.fila(r["convenio"], doc)[SI]["tam"]
+    mem = MemoriaEntrega(tmp_path / "memoria.json")
+    x = crearEntrega(idx, [o], tmp_path / "E", memoria=mem)["resultados"][0]   # «Aplicar»
+    assert "revisar" not in x.estado.lower(), (x.estado, x.observacion)
+    assert "Confirmado por ti" in x.observacion
+    # un archivo con otro nombre y otra ruta no se toma por confirmado
+    otro = tmp_path / "otra" / malo.name
+    otro.parent.mkdir()
+    otro.write_bytes(b"%PDF-1.4 otro")
+    assert not mem.esConfirmado(r["convenio"], doc, otro, _h)
+
+
+def test_es_este_vale_para_hojas_unidas(tmp_path):
+    """Hojas unidas de dos archivos = PDF temporal nuevo en cada entrega (otra carpeta)."""
+    from salida.memoria_entrega import TEMP_UNIR
+    a = tmp_path / (TEMP_UNIR + "abc") / "Memorando 736.pdf"
+    b = tmp_path / (TEMP_UNIR + "xyz") / "Memorando 736.pdf"
+    for p, t in ((a, b"uno"), (b, b"dos cambiado")):
+        p.parent.mkdir()
+        p.write_bytes(t)
+    mem = MemoriaEntrega(tmp_path / "m.json")
+    mem.decidir("C", "Memorando 736", SI, a, _h(a))
+    assert mem.esConfirmado("C", "Memorando 736", b, _h)
+    assert not mem.esConfirmado("C", "Otro documento", b, _h)

@@ -1195,9 +1195,10 @@ def _continuacionesEn(b, buscador: "Buscador", lector: "LectorGrandes", excluir:
 def _unirHojas(origen: Path, rango: list[int], extras: list[tuple[Path, int]]) -> Path | None:
     """PDF temporal con las hojas `rango` de origen + las hojas sueltas de otros archivos."""
     import tempfile
+    from salida.memoria_entrega import TEMP_UNIR
     try:
         import pymupdf as fitz
-        salida = Path(tempfile.mkdtemp(prefix="archivador_unir_")) / origen.name
+        salida = Path(tempfile.mkdtemp(prefix=TEMP_UNIR)) / origen.name
         with fitz.open() as nuevo:
             with fitz.open(str(origen)) as d:
                 for h in rango:
