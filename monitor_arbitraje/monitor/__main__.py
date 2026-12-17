@@ -60,6 +60,14 @@ def main(argv: list[str]) -> int:
         print("Falta ODDS_API_KEY en el archivo .env")
         return 1
     m = Monitor(cfg)
+    try:
+        return ordenes(orden, argv, cfg, m)
+    except oddsapi.ErrorApi as e:
+        print(f"ERROR: {e}")
+        return 1
+
+
+def ordenes(orden, argv, cfg, m) -> int:
     if orden == "correr":
         m.correr()
     elif orden == "ligas":
