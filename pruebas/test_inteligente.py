@@ -281,3 +281,44 @@ def test_es_este_vale_para_hojas_unidas(tmp_path):
     mem.decidir("C", "Memorando 736", SI, a, _h(a))
     assert mem.esConfirmado("C", "Memorando 736", b, _h)
     assert not mem.esConfirmado("C", "Otro documento", b, _h)
+
+
+def test_usar_este_respeta_el_archivo_elegido(tmp_path):
+    """Falla de David 2026-12-17: «coloco usar un archivo en vez de otro y el programa me lo
+    cambia por otro que no seleccioné». El elegido se entrega tal cual: ni la copia con más
+    firmas u hojas, ni un archivo suelto con el mismo número, ni solo unas hojas."""
+    import fitz
+
+    from pruebas.test_entrega import _docx, _expediente, _oficio
+    from salida.entrega import crearEntrega
+    o = tmp_path / "o"
+    acta = [["ACTA DE CIERRE Y FIEL CUMPLIMIENTO", "CONVENIO Nro. 999-GPI-PS-2020",
+             "En Ibarra, a 12 de septiembre de 2022", "Las partes declaran cumplido el convenio."],
+            ["Hoja de firmas", "Firman las partes", "Atentamente"]]
+    tres = o / "acta_cierre_convenio-signed-signed-signed.pdf"
+    _expediente(tres, acta + [["Firma adicional", "Atentamente"]])
+    dos = o / "otra" / "acta_cierre_convenio-signed-signed.pdf"
+    _expediente(dos, acta)
+    # expediente grande y, aparte, el oficio suelto con el mismo número
+    exp = o / "EXPEDIENTE COMPLETO.pdf"
+    _expediente(exp, [_oficio(f"{i}-OTRO-2021", f"{i + 1} de mayo de 2021") for i in range(4)]
+                + [_oficio("GPI-NA-DGVI-2021-0130-O", "15 de mayo de 2021")]
+                + [_oficio(f"{i}-MAS-2021", f"{i + 2} de junio de 2021") for i in range(3)])
+    suelto = o / "2021-05-15_Oficio_GPI-NA-DGVI-2021-0130-O.pdf"
+    _expediente(suelto, [_oficio("GPI-NA-DGVI-2021-0130-O", "15 de mayo de 2021")])
+    idx = tmp_path / "i.docx"
+    d_acta, d_of = "Acta de cierre y fiel cumplimiento", "Oficio GPI-NA-DGVI-2021-0130-O"
+    _docx(idx, [["1", d_acta, "12/09/2022", "acta_cierre_convenio-signed-signed-signed.pdf", ""],
+                ["2", d_of, "15/05/2021", "2021-05-15_Oficio_GPI-NA-DGVI-2021-0130-O.pdf", ""]])
+    mem = MemoriaEntrega(tmp_path / "m.json")
+    conv = "999-GPI-PS-2020"
+    mem.decidir(conv, d_acta, USAR, dos, _h(dos))
+    mem.decidir(conv, d_of, USAR, exp, _h(exp), preparar(d_of, None).codigos)
+    r = {x.entrada.numero: x for x in
+         crearEntrega(idx, [o], tmp_path / "E", memoria=mem)["resultados"]}
+    a, b = r["1"], r["2"]
+    assert a.origen == dos and a.estado == "Copiado", (a.origen, a.estado, a.observacion)
+    assert "Lo elegiste tú" in a.observacion
+    assert b.origen == exp and b.estado == "Copiado", (b.origen, b.estado, b.observacion)
+    with fitz.open(b.destino) as d:
+        assert d.page_count == 8          # el expediente entero, como lo eligió

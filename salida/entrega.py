@@ -1546,6 +1546,11 @@ def _vetadosDeFila(ent: EntradaIndice, convenio: str, memoria, archivos: list[Pa
 FALTANTES = ("No encontrado", NO_ADENTRO, NO_COINCIDE)
 
 
+def _claveFilaMem(documento: str) -> str:
+    from salida.memoria_entrega import claveFila
+    return claveFila(documento)
+
+
 def _aplicarMemoria(resultados: list, convenio: str, memoria, elegidos: dict,
                     buscador: "Buscador", lector: "LectorGrandes", archivos: list[Path],
                     avance) -> None:
@@ -1673,6 +1678,10 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                         "informe (la versión nueva ya no pone filas de procesos).")))
             continue
         buscador.vetados = _vetadosDeFila(ent, convenio, memoria, archivos, elegidos, buscador)
+        # lo que David eligió en la revisión se usa TAL CUAL: sin buscar otra copia «mejor», sin
+        # cambiarlo por un archivo suelto ni recortarlo (falla de David 2026-12-17: «coloco usar
+        # un archivo y el programa me lo cambia por otro que no seleccioné»)
+        elegido = elegidos.get(_claveFilaMem(ent.documento)) if elegidos else None
         if ent.soporte == "indirecta":
             # si igual está en las carpetas (lo consiguió), se entrega; si no, no falta nada
             hallado = _porContenido(ent, buscador, lector, convenio, usados_origen)
@@ -1714,6 +1723,9 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                                   else ("Copiado" if seguro_h else "Copiado - revisar"),
                                   obs_h, hojas_h))
         for ped in ent.pedidos if not hallado else []:
+            if elegido is not None:
+                copias.append((ped, elegido, "Copiado", ""))
+                continue
             if not _RE_EXT.search(ped.nombre):
                 # sin nombre de archivo ("Consulta pública en el SERCOP..."): se busca un
                 # archivo que se llame como el documento ("ACTA DE RECEPCION DEFINITIVA.pdf")
@@ -1815,13 +1827,14 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                 copias.append((ped, c, "Copiado - revisar" if revisar else "Copiado", " ".join(obs)))
 
         # el mismo documento dos veces (otro nombre u otra copia con menos hojas): uno solo
-        copias = _quitarRepetidos(copias, buscador, lector)
+        if elegido is None:
+            copias = _quitarRepetidos(copias, buscador, lector)
         # PDF grandes: solo el documento citado, no el expediente entero
         piezas: list[tuple[Pedido, Path, str, str, list[int] | None]] = list(por_contenido)
         vistos: set = {(o, tuple(h or ())) for _, o, _, _, h in por_contenido}
         for ped, origen, estado, obs in copias:
             paginas = None
-            if origen.suffix.lower() == ".pdf":
+            if origen.suffix.lower() == ".pdf" and origen != elegido:
                 accion, dato, extra = _decidirPdf(ent, ped, origen, buscador, lector,
                                                   citas.get((_claveArchivo(ped.nombre), ped.paginas), 1),
                                                   convenio)
@@ -1846,12 +1859,13 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
 
         # lo que se va a entregar tiene que SER el documento del índice (pedido de David 2026-12-07)
         nombres_reales: dict = {}
-        piezas = _verificarPiezas(ent, piezas, faltan, buscador, lector, convenio, nombres_reales)
+        if elegido is None:
+            piezas = _verificarPiezas(ent, piezas, faltan, buscador, lector, convenio, nombres_reales)
 
         # filas que nombran varios documentos: cada uno por separado con su nombre
         finales: list[tuple] = []   # (pedido, origen, estado, obs, paginas, nombre_doc, fecha)
         for ped, origen, estado, obs, paginas in piezas:
-            partes = _partirFila(ent, origen, paginas, buscador, lector)
+            partes = None if origen == elegido else _partirFila(ent, origen, paginas, buscador, lector)
             if not partes:
                 finales.append((ped, origen, estado, obs, paginas, None, None))
                 continue
