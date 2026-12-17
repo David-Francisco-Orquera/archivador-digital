@@ -772,3 +772,13 @@ def test_smartgob_entiende_listas_de_primefaces_y_no_recorre_menus():
         assert pieza in S.JS
     assert "M.menu" not in S.JS and "menu(" not in inspect.getsource(S.Recorrido.abrir_reportes)
     assert "data-mppi" not in inspect.getsource(S.Recorrido)
+
+
+def test_smartgob_baja_todas_las_partidas(tmp_path, monkeypatch):
+    """David 17/12: todas las partidas de la lista, no solo las que dicen «presupuesto participativo»."""
+    from app import smartgob as S
+    assert S.AJUSTES["partidas"] == ""
+    monkeypatch.setattr(S.rutas, "carpeta_datos", lambda: tmp_path)
+    (tmp_path / "smartgob.json").write_text('{"partidas": "PRESUPUESTO PARTICIPATIVO"}', encoding="utf-8")
+    assert S.leer_ajustes()["partidas"] == ""
+    assert S._de_relleno("SELECCIONE...") and S._de_relleno("PARTIDAS") and not S._de_relleno("7.5.01.05 OBRA")

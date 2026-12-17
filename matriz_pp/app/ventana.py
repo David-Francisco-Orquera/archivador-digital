@@ -167,8 +167,8 @@ class Ventana(vq.VentanaBase):
                 "El programa la baja sola de internet (la primera vez tarda).", "Bajar del portal...",
                 extensiones=(".csv",), opcional=True),
             "smartgob": pantalla.TarjetaArchivo(
-                5, "Pagos en SmartGob", "El reporte de auxiliares de egresos de las partidas de Presupuesto "
-                "Participativo. El programa entra a SmartGob y lo baja solo, un Excel por año.", "Traer de SmartGob...",
+                5, "Pagos en SmartGob", "El reporte de auxiliares de egresos de todas las partidas (servicios "
+                "comunales, obras públicas). El programa entra a SmartGob y lo baja solo, de 5 en 5 partidas.", "Traer de SmartGob...",
                 extensiones=(".xlsx", ".xls"), opcional=True),
         }
         for i, (k, t) in enumerate(self.tarjetas.items()):
@@ -868,8 +868,8 @@ class Ventana(vq.VentanaBase):
         if self.ocupado():
             return
         if not self.pregunta("Se abrirá SmartGob en su navegador (una ventana aparte de MatrizPP).\n\n"
-                             "El programa entra, abre Reportes financieros y baja el reporte de auxiliares de egresos de las "
-                             "partidas de Presupuesto Participativo, un Excel por año. Solo lee: no cambia nada en "
+                             "El programa entra, abre Reportes Presupuesto y baja el reporte de auxiliares de egresos de todas "
+                             "las partidas, de 5 en 5, en Excel por año. Solo lee: no cambia nada en "
                              "SmartGob.\n\nSi le pide usuario y clave, escríbalos usted en esa ventana (o guárdelos "
                              "antes con «Mi usuario...»).\n\n¿Empezar?"):
             return

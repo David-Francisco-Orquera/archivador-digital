@@ -9,7 +9,7 @@ Cómo trabaja (todo a la vista de David, en Brave/Chrome/Edge con un perfil prop
      «Reportes» no sirve). Si no la encuentra, le pide a David que la abra a mano y sigue.
   3. Llena en este orden (como lo hace David): tipo de reporte (el de auxiliares de egresos por certificaciones y
      compromisos), período, presupuesto de egresos, función «servicios comunales», programa «obras públicas» y las
-     partidas que dicen «PRESUPUESTO PARTICIPATIVO», de 5 en 5. Pulsa «Generar Informe» y «Generar Reporte(EXCEL)».
+     TODAS las partidas de la lista (David 17/12: no se sabe si todas dicen «presupuesto participativo»), de 5 en 5. Pulsa «Generar Informe» y «Generar Reporte(EXCEL)».
   4. Guarda el Excel en Documentos\\MatrizPP\\SmartGob como «Auxiliares egresos PP <año>.xlsx».
 
 SOLO LEE: nunca pulsa Guardar, Enviar, Aprobar, Firmar, Eliminar ni nada que cambie algo en SmartGob.
@@ -33,7 +33,7 @@ REPORTE = "REPORTE DE AUXILIARES DE EGRESOS POR CERTIFICACIONES Y COMPROMISOS"
 PALABRAS_REPORTE = ("AUXILIAR", "EGRESO", "CERTIFICACION", "COMPROMISO")
 # Orden que dio David (16/12): tipo de reporte, período, presupuesto de egresos, función «servicios comunales»,
 # programa «obras públicas» y las partidas de 5 en 5.
-AJUSTES = {"funcion": "SERVICIOS COMUNALES", "programa": "OBRAS PUBLICAS", "partidas": "PRESUPUESTO PARTICIPATIVO",
+AJUSTES = {"funcion": "SERVICIOS COMUNALES", "programa": "OBRAS PUBLICAS", "partidas": "",   # "" = todas las partidas de la lista
            "presupuesto": "EGRESOS"}
 OTROS = {"funcion": ["SERVICIOS COMUNALES", "F211", "211"], "programa": ["OBRAS PUBLICAS", "312"]}
 TITULOS = {"periodo": ["Período:", "Periodo"], "presupuesto": ["Presupuesto de:", "Presupuesto"],
@@ -220,6 +220,8 @@ def leer_ajustes() -> dict:
         d.update(json.loads(_ajustes_ruta().read_text(encoding="utf-8")))
     except (OSError, ValueError):
         pass
+    if _n(d.get("partidas")) == "PRESUPUESTO PARTICIPATIVO":     # lo que guardaban las versiones hasta la 3.16
+        d["partidas"] = ""
     return d
 
 
@@ -561,13 +563,13 @@ class Recorrido:
         return sorted(set(ops))
 
     def lista_partidas(self) -> list[str]:
-        """Todas las partidas de la lista que tienen el texto de los ajustes (p. ej. PRESUPUESTO PARTICIPATIVO)."""
+        """Todas las partidas de la lista (o solo las que tienen el texto de los ajustes, si se puso uno)."""
         t = _n(self.aj["partidas"])
         info = self.pf(self.titulo("partidas"))
         if info:
-            vistas = list(dict.fromkeys(o["texto"] for o in info["ops"] if t in o["texto"]))
+            vistas = list(dict.fromkeys(o["texto"] for o in info["ops"] if t in o["texto"] and not _de_relleno(o["texto"])))
             if not vistas:
-                raise RuntimeError(f"En «Partidas» no encontré «{self.aj['partidas']}».")
+                raise RuntimeError(f"En «Partidas» no encontré {('«' + self.aj['partidas'] + '»') if t else 'ninguna partida'}.")
             return vistas
         if self.js(f"window.__mpp.abrir({json.dumps(self.titulo('partidas'))})") != "ok":
             raise RuntimeError("No encontré la lista «Partidas» en Reportes de SmartGob.")
@@ -577,7 +579,7 @@ class Recorrido:
         vistas: list[str] = []
         for _ in range(40):                       # listas largas: se baja con la rueda hasta que no salgan nuevas
             nuevas = [o["texto"] for o in (self.js("window.__mpp.opciones()") or [])
-                      if t in o["texto"] and o["texto"] not in vistas]
+                      if t in o["texto"] and not _de_relleno(o["texto"]) and o["texto"] not in vistas]
             if not nuevas:
                 break
             vistas += nuevas
@@ -587,7 +589,7 @@ class Recorrido:
             self.dormir(0.8)
         self._cerrar_lista()
         if not vistas:
-            raise RuntimeError(f"En «Partidas» no encontré «{self.aj['partidas']}».")
+            raise RuntimeError(f"En «Partidas» no encontré {('«' + self.aj['partidas'] + '»') if t else 'ninguna partida'}.")
         return vistas
 
     def marcar_partidas(self, grupo: list[str]) -> list[str]:
@@ -677,7 +679,7 @@ class Recorrido:
         """Baja el reporte del año en partes de 5 partidas. Devuelve (archivos que sirven, problemas)."""
         self.decir(f"Año {anio}: llenando el reporte...", i, n)
         self.llenar(anio)
-        self.decir(f"Año {anio}: buscando las partidas de presupuesto participativo...", i, n)
+        self.decir(f"Año {anio}: leyendo todas las partidas de la lista...", i, n)
         partidas = self.lista_partidas()
         self.decir(f"Año {anio}: {len(partidas)} partidas, se bajan de {POR_VEZ} en {POR_VEZ}.", i, n)
         grupos = [partidas[k:k + POR_VEZ] for k in range(0, len(partidas), POR_VEZ)]
@@ -814,6 +816,11 @@ def sirve(ruta: Path) -> bool:
     except Exception:  # noqa: BLE001
         return False
     return bool(rep.compromisos or rep.totales)
+
+
+def _de_relleno(texto: str) -> bool:
+    """«Seleccione...», «Partidas», «Todos»: textos de la lista que no son una partida."""
+    return not texto or bool(re.fullmatch(r"(SELECCION\w*|PARTIDAS?|TODOS?|TODAS?|NINGUNA?)\W*", texto))
 
 
 def _n(s) -> str:
