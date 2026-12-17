@@ -295,3 +295,103 @@ def test_visita_no_requerida_no_arma_acta():
     # las visitas reales siguen saliendo
     assert fechasDeVisita("Visitas técnicas: | 08/10/2026; 15/10/2026") == [dt.date(2026, 10, 8), dt.date(2026, 10, 15)]
     assert fechasDeVisita("El 8 de octubre de 2026 se realizó la primera visita técnica.") == [dt.date(2026, 10, 8)]
+
+
+def test_normativa_citada_no_es_fila():
+    """Caso 33-PSM-2020 (2026-12-17): «al amparo de la Resolución Administrativa Nro.
+    274-GAD-I-ALC-2025» es una norma, no un documento del expediente: no se busca ni va en la
+    tabla (David: «yo no soy para estar buscando las leyes»). Un documento del trámite sí."""
+    from salida.indice_informe import Parrafo
+    ps = [Parrafo("2", "El técnico velará por el cumplimiento de las obligaciones, al amparo de la "
+                       "Resolución Administrativa Nro. 274-GAD-I-ALC-2025.", 1, "ANTECEDENTES"),
+          Parrafo("2.6", "Mediante Resolución Nro. GAD-MI-135-2020-SG del 24 de agosto de 2020 el "
+                         "Concejo autorizó la firma, de conformidad con el Convenio Nro. 33-PSM-2020.",
+                  1, "ANTECEDENTES")]
+    docs = detectarDocumentos(ps, {"convenio": "33-PSM-2020"})
+    por = {d.codigo: d for d in docs}
+    assert por["274-GAD-I-ALC-2025"].normativa
+    assert not por["GAD-MI-135-2020-SG"].normativa
+    assert not por["33-PSM-2020"].normativa
+
+
+def test_fecha_de_la_fila_de_tabla():
+    """Tabla 7.1 del 33: «COMPROBANTE: CE-2020-1401 / SPI 886732 | FECHA DE TRANSFERENCIA:
+    11/09/2020»: el reporte SPI toma la fecha de su fila (antes salía sin fecha)."""
+    from salida.indice_informe import Parrafo
+    p = Parrafo("7.1", "DESEMBOLSO: Primer desembolso (30 %) | COMPROBANTE: CE-2020-1401 / SPI 886732 "
+                       "| FECHA DE TRANSFERENCIA: 11/09/2020 | MONTO (USD): 69.300,00", 7, "LIQUIDACIÓN",
+                es_tabla=True)
+    docs = detectarDocumentos([p], {"convenio": "33-PSM-2020"})
+    spi = next(d for d in docs if d.tipo == "Reporte SPI")
+    assert spi.fecha and spi.fecha.isoformat() == "2020-09-11", spi.fechas
+
+
+def _docs029(*parrafos):
+    from salida.indice_informe import Parrafo
+    ps = [Parrafo(n, t, 1, "A", es_tabla=tab) for n, t, tab in parrafos]
+    return detectarDocumentos(ps, {"convenio": "029-GPI-PS-2023"})
+
+
+def test_documentos_clave_sin_numero_029():
+    """Borrador 12 del 029 (2026-12-17): adendas, informe técnico motivado, acta de recepción
+    provisional, oficio sin número y cartas no salían en el índice."""
+    docs = _docs029(
+        ("Datos generales", "Ampliaciones de plazo: Primera adenda ampliatoria de plazo y presupuesto "
+                            "(25/06/2024): 365 días. Segunda adenda ampliatoria de plazo (06/06/2025): hasta "
+                            "el 31/12/2025.", True),
+        ("2.8", "2.8. Con oficio del 05/07/2023 el GPI pidió al Alcalde transferir USD 51.562,00.", False),
+        ("2.13", "2.13. Con Informe Técnico Motivado (25/05/2025) y Oficio PCI-DGVI-SEI-2025-0062-O "
+                 "(27/05/2025) la administradora pidió ampliar el plazo.", False),
+        ("2.15", "2.15. El contratista avisó la terminación el 12/01/2026 (carta PCI-CIU-2026-0034).", False),
+        ("2.16", "2.16. El acta de recepción provisional lleva fecha del 26/02/2026 (recepción física del "
+                 "23/02/2026) y se firmó electrónicamente el 15/04/2026.", False))
+    f = {d.descripcion().split(" (")[0]: d.fecha.isoformat() if d.fecha else "" for d in docs}
+    assert f.get("Primera adenda") == "2024-06-25", f
+    assert f.get("Segunda adenda") == "2025-06-06", f
+    assert f.get("Oficio sin número del 05/07/2023") == "2023-07-05", f
+    assert f.get("Informe Técnico Motivado") == "2025-05-25", f
+    assert f.get("Carta PCI-CIU-2026-0034") == "2026-01-12", f
+    assert f.get("Acta de recepción provisional") == "2026-02-26", f
+
+
+def test_lo_que_no_consta_no_es_fila():
+    """«no consta una tercera adenda», «…ni el acta de recepción definitiva»: no existen."""
+    docs = _docs029(
+        ("Datos generales", "La obra culminó el 06/02/2026; no consta una tercera adenda ni un convenio "
+                            "nuevo.", True),
+        ("11", "No adjunta la liquidación, el informe motivado de cierre ni el acta de recepción "
+               "definitiva.", False),
+        ("11", "Que se entregue la respuesta al Memorando PCI-DGVI-SEI-2025-0277-M y el acta de "
+               "recepción definitiva; b) que Financiero gestione el reintegro.", False))
+    nombres = [d.descripcion() for d in docs]
+    assert not any("adenda" in n.lower() or "definitiva" in n.lower() for n in nombres), nombres
+    assert any("0277-M" in n for n in nombres), nombres
+
+
+def test_abreviado_de_otro_tipo_y_fecha_compartida():
+    """«informe de fiscalización PCI-DGVI-SEI-2025-0055-O» y luego «Informe de fiscalización
+    0055-O» = una fila; «Memorandos A y B (22/04/2026)»: A también es del 22/04/2026."""
+    docs = _docs029(
+        ("2.16", "El informe de fiscalización PCI-DGVI-SEI-2025-0055-O (20/04/2026) y los Memorandos "
+                 "PCI-DFIS-SFIS-2026-0339-M y PCI-DGVI-SEI-2026-0310-M (22/04/2026) aprobaron la planilla 6.",
+         False),
+        ("7.2", "CONCEPTO: Planilla 1 | FUENTE: Informe de fiscalización 0055-O | TOTAL (USD): 35.605,16", True),
+        ("11", "Informe de fiscalización 0055-O y memorandos 0339-M y 0310-M.", False))
+    fis = [d for d in docs if "0055" in d.codigo]
+    assert len(fis) == 1 and fis[0].tipo == "Informe de fiscalización", [d.descripcion() for d in docs]
+    assert set(fis[0].numerales) == {"2.16", "7.2", "11"}
+    memo = next(d for d in docs if d.codigo.endswith("0339-M"))
+    assert memo.fecha and memo.fecha.isoformat() == "2026-04-22", memo.fechas
+
+
+def test_tabla_citado_en_es_cita_indirecta_y_normas_029():
+    docs = _docs029(
+        ("10", "DOCUMENTO: Oficio del Prefecto del 28/03/2024 | CITADO EN: Primera adenda, antecedentes", True),
+        ("2.4", "2.4. Con Memorando GPI-NA-DGVI-2022-797-M (24/11/2022) el GPI designó a la administradora, "
+                "con base en la Resolución 020-GPI-PS-2016.", False),
+        ("2.21", "2.21. La Resolución Nro. PCI-P-045-2024 del 14/08/2024, normativa interna del GPI para la "
+                 "liquidación de convenios, derogó la Resolución 020-GPI-PS-2016.", False))
+    of = next(d for d in docs if d.nombre.startswith("Oficio del Prefecto"))
+    assert of.cita_en == "Primera adenda, antecedentes" and of.fecha.isoformat() == "2024-03-28"
+    normas = {d.codigo for d in docs if d.normativa}
+    assert normas == {"020-GPI-PS-2016", "PCI-P-045-2024"}, normas

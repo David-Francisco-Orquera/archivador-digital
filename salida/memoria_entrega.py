@@ -24,6 +24,13 @@ from typing import Callable
 
 ARCHIVO = "memoria_entrega.json"
 SI, NO, USAR = "si", "no", "usar"
+TEMP_UNIR = "archivador_unir_"     # carpeta temporal de salida/entrega._unirHojas
+
+
+def _mismaRuta(a: Path, b: Path) -> bool:
+    """Misma ruta (en Windows sin importar mayúsculas)."""
+    import os
+    return os.path.normcase(os.path.abspath(str(a))) == os.path.normcase(os.path.abspath(str(b)))
 
 
 def claveFila(documento: str) -> str:
@@ -79,15 +86,27 @@ class MemoriaEntrega:
 
     @staticmethod
     def _mismo(reg: dict | None, p: Path, huella: Callable[[Path], str]) -> bool:
-        """¿Es ese archivo? Primero el tamaño (rápido); si coincide, la huella del contenido."""
+        """¿Es ese archivo? Por su contenido (tamaño + huella) o, si el contenido cambió, por
+        dónde está: el programa guarda el texto del OCR DENTRO del PDF escaneado (OCR una sola
+        vez), así que después de decidir el archivo ya no pesa lo mismo ni tiene la misma
+        huella, pero sigue siendo el mismo documento (falla real de David 2026-12-17: «Aplicar
+        mis decisiones» no cambiaba los amarillos)."""
         if not reg:
             return False
         try:
-            if p.stat().st_size != reg.get("tam"):
-                return False
-            return huella(p) == reg.get("huella")
+            if p.stat().st_size == reg.get("tam") and huella(p) == reg.get("huella"):
+                return True
         except OSError:
             return False
+        ruta = str(reg.get("ruta") or "")
+        if not ruta:
+            return False
+        if _mismaRuta(Path(ruta), p):
+            return True
+        # hojas unidas de dos archivos: PDF temporal nuevo en cada entrega, con el nombre del
+        # original
+        return (Path(ruta).parent.name.startswith(TEMP_UNIR) and p.parent.name.startswith(TEMP_UNIR)
+                and Path(ruta).name.lower() == p.name.lower())
 
     def esConfirmado(self, convenio: str, documento: str, p: Path, huella) -> bool:
         f = self.fila(convenio, documento)
