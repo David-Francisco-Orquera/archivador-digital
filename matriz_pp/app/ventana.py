@@ -890,7 +890,12 @@ class Ventana(vq.VentanaBase):
             guardar_ajustes(self.aj)
             self.campos["smartgob"].setText(self._texto_ruta("smartgob"))
         self.refrescar_tarjetas()
-        txt = f"Se bajaron {len(res['archivos'])} Excel de SmartGob." if res["archivos"] else "No se bajó ningún Excel."
+        txt = f"Hay {len(res['archivos'])} Excel de SmartGob listos." if res["archivos"] else "No se bajó ningún Excel."
+        vacios = Path(res.get("carpeta") or smartgob.carpeta()) / "sin datos"
+        n_vacios = len(list(vacios.glob("*.xls*"))) if vacios.is_dir() else 0
+        if n_vacios:
+            txt += (f"\n\n{n_vacios} Excel quedaron en la carpeta «sin datos»: SmartGob los entregó sin "
+                    "certificaciones ni compromisos.")
         if res["faltan"]:
             f = res["faltan"]
             txt += "\n\nFaltó:\n- " + "\n- ".join(f[:10]) + (f"\n... y {len(f) - 10} más." if len(f) > 10 else "")

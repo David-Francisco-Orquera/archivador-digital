@@ -181,14 +181,58 @@ def _codigo(partida: str) -> str:
 
 
 def filas_de_xlsx(ruta) -> list[list]:
+    """Todas las filas de todas las hojas. Se fija en lo que el archivo ES por dentro, no en su nombre:
+    - .xlsx de SmartGob: dice en su interior que la hoja mide solo «A1» y, leído rápido, salía vacío (David 17/12:
+      «no encontré certificaciones ni compromisos» con los Excel recién bajados). Se lee la hoja entera.
+    - .xls antiguo: se pasa a .xlsx con Excel (o LibreOffice).
+    - página web con extensión .xls: se leen sus tablas."""
     ruta = Path(ruta)
-    if ruta.suffix.lower() == ".xls":
-        raise RuntimeError(f"«{ruta.name}» es un Excel antiguo (.xls). Ábralo en Excel y guárdelo como .xlsx.")
+    with open(ruta, "rb") as f:
+        inicio = f.read(512)
+    if inicio[:4] == b"\xd0\xcf\x11\xe0":
+        from piezas import office
+        nuevo = office.xls_a_xlsx(ruta)
+        if not nuevo:
+            raise RuntimeError(f"«{ruta.name}» es un Excel antiguo (.xls) y no hay Excel para abrirlo. "
+                               "Ábralo en Excel y guárdelo como .xlsx.")
+        try:
+            return filas_de_xlsx(nuevo)
+        finally:
+            import shutil
+            shutil.rmtree(nuevo.parent, ignore_errors=True)
+    if inicio[:2] != b"PK":
+        if re.search(rb"<(html|table|\?xml)", inicio.lower()):
+            return _filas_de_html(ruta)
+        raise RuntimeError(f"«{ruta.name}» no es un Excel.")
     wb = openpyxl.load_workbook(ruta, read_only=True, data_only=True)
     try:
-        return [list(r) for ws in wb.worksheets for r in ws.iter_rows(values_only=True)]
+        filas = []
+        for ws in wb.worksheets:
+            ws.reset_dimensions()                       # que no se crea el tamaño que dice el archivo
+            filas += [list(r) for r in ws.iter_rows(values_only=True)]
+        return filas
     finally:
         wb.close()
+
+
+def _filas_de_html(ruta: Path) -> list[list]:
+    from lxml import html
+    crudo = ruta.read_bytes()
+    try:
+        texto = crudo.decode("utf-8")
+    except UnicodeDecodeError:
+        texto = crudo.decode("cp1252", errors="replace")
+    doc = html.fromstring(re.sub(r"^\s*<\?xml[^>]*>", "", texto))
+    filas = []
+    for tr in doc.iter("tr"):
+        fila = []
+        for td in tr:
+            if td.tag not in ("td", "th"):
+                continue
+            fila.append(" ".join(td.text_content().split()) or None)
+            fila += [None] * (int(td.get("colspan", "1") or 1) - 1)
+        filas.append(fila)
+    return filas
 
 
 _CABECERAS = {"FECHA": "fecha", "CODIGO DE DOCUMENTO": "doc", "INFORMACION PLANIFICACION": "plan",
@@ -345,6 +389,7 @@ def leer_varios(archivos) -> list[Reporte]:
     """Lee varios reportes. Si dos traen el mismo año y la misma partida, vale el más nuevo."""
     reps = []
     for a in archivos:
+        a = _donde_esta(a)
         if not Path(a).exists():
             continue                                   # se borró (vacío o reemplazado): no es un error
         try:
@@ -424,13 +469,23 @@ def _nombre_hoja(wb, nombre: str) -> str:
     return n
 
 
+def _donde_esta(a) -> Path:
+    """Si el Excel ya no está donde se eligió, puede haberse pasado a la carpeta «sin datos» de al lado."""
+    a = Path(a)
+    if not a.exists() and (a.parent / "sin datos" / a.name).exists():
+        return a.parent / "sin datos" / a.name
+    return a
+
+
 def armar_excel(archivos: list[str], destino: Path, proyecto=None) -> Path:
     if not archivos:
         raise RuntimeError("Primero traiga o elija los Excel del reporte de SmartGob.")
     reps = leer_varios(archivos)
     if not any(r.compromisos for r in reps):
+        motivos = [a for r in reps for a in r.avisos][:6]
         raise RuntimeError("En esos Excel no encontré certificaciones ni compromisos. Deben ser el «Reporte de "
-                           "auxiliares de egresos por certificaciones y por compromisos» de SmartGob, en Excel.")
+                           "auxiliares de egresos por certificaciones y por compromisos» de SmartGob, en Excel."
+                           + ("\n\nLo que vi:\n- " + "\n- ".join(motivos) if motivos else ""))
     conocidas = sorted({o.parroquia for o in getattr(proyecto, "obras", None) or [] if getattr(o, "parroquia", "")})
     matriz = obras_por_contrato(proyecto)
     por_parroquia: dict[str, list[Compromiso]] = {}

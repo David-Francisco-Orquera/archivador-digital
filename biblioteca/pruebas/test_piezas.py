@@ -466,6 +466,22 @@ def test_recalcular_excel_con_libreoffice(tmp_path):
     assert openpyxl.load_workbook(ruta, data_only=True).active["A2"].value == 6
 
 
+def test_xls_a_xlsx_sin_office_devuelve_none(tmp_path, monkeypatch):
+    from piezas import office
+    monkeypatch.setattr(office, "libreoffice", lambda: None)
+
+    class SinExcel:
+        def __enter__(self):
+            raise office.SinOffice("sin Excel")
+
+        def __exit__(self, *a):
+            return False
+    monkeypatch.setattr(office, "abrir_excel", lambda: SinExcel())
+    viejo = tmp_path / "viejo.xls"
+    viejo.write_bytes(b"\xd0\xcf\x11\xe0" + b"0" * 60)
+    assert office.xls_a_xlsx(viejo) is None
+
+
 def test_tema_qt_claro_y_oscuro():
     import os
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

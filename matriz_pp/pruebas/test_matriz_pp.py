@@ -808,3 +808,59 @@ def test_smartgob_excel_sin_movimientos_cuenta_como_bajado(tmp_path):
     (tmp_path / "Partidas 2025.json").write_text(json.dumps(["P9"]), encoding="utf-8")
     r = S.ya_bajado(tmp_path, "2025")
     assert r["completo"] and r["ultima"] == 3 and r["archivos"] == []
+
+
+def _hoja_dice_solo_a1(ruta):
+    """Como los Excel que entrega SmartGob: por dentro dicen que la hoja mide solo «A1»."""
+    import re
+    import zipfile
+    datos = {i.filename: zipfile.ZipFile(ruta).read(i.filename) for i in zipfile.ZipFile(ruta).infolist()}
+    with zipfile.ZipFile(ruta, "w") as z:
+        for nombre, d in datos.items():
+            if nombre.endswith("sheet1.xml"):
+                d = re.sub(rb'<dimension ref="[^"]*"/>', b'<dimension ref="A1"/>', d)
+            z.writestr(nombre, d)
+    return ruta
+
+
+def test_pagos_smartgob_lee_excel_que_dice_medir_solo_a1(tmp_path):
+    """David 17/12: con los Excel recién bajados salía «no encontré certificaciones ni compromisos»."""
+    from app import pagos_smartgob as P
+    from app import smartgob as S
+    ruta = _hoja_dice_solo_a1(_reporte_smartgob(tmp_path / "Auxiliares egresos PP 2025 parte 01.xlsx", 2025, "2025/12/31"))
+    rep = P.leer_reporte(ruta)
+    assert rep.anio == 2025 and len(rep.compromisos) == 2 and rep.avisos == []
+    assert S.sirve(ruta)
+    assert P.armar_excel([str(ruta)], tmp_path / "salida").exists()
+
+
+def test_pagos_smartgob_lee_pagina_web_guardada_como_xls(tmp_path):
+    from app import pagos_smartgob as P
+    import openpyxl
+    origen = _reporte_smartgob(tmp_path / "x.xlsx")
+    filas = [list(r) for r in openpyxl.load_workbook(origen).active.iter_rows(values_only=True)]
+    html = "<html><body><table>" + "".join(
+        "<tr>" + "".join(f"<td>{'' if v is None else v}</td>" for v in f) + "</tr>" for f in filas) + "</table></body></html>"
+    ruta = tmp_path / "aux 2026.xls"
+    ruta.write_text(html, encoding="utf-8")
+    rep = P.leer_reporte(ruta)
+    assert len(rep.compromisos) == 2 and rep.compromisos[0].pagado == 4000.0
+
+
+def test_smartgob_excel_que_ahora_se_lee_sale_de_sin_datos(tmp_path):
+    """David 17/12: estaban todos en la carpeta y decía «no se bajó ningún Excel»."""
+    from app import smartgob as S
+    v = _reporte_smartgob(S.carpeta_sin_datos(tmp_path) / "Auxiliares egresos PP 2026 parte 01.xlsx")
+    v.with_suffix(".txt").write_text("P1", encoding="utf-8")
+    r = S.ya_bajado(tmp_path, "2026")
+    assert r["archivos"] == [tmp_path / v.name] and (tmp_path / v.name).exists() and not v.exists()
+    assert (tmp_path / "Auxiliares egresos PP 2026 parte 01.txt").exists()
+
+
+def test_pagos_smartgob_dice_por_que_no_leyo(tmp_path):
+    import pytest
+    from app import pagos_smartgob as P
+    malo = tmp_path / "malo.xlsx"
+    malo.write_bytes(b"no es un excel")
+    with pytest.raises(RuntimeError, match="no es un Excel"):
+        P.armar_excel([str(malo)], tmp_path / "salida")

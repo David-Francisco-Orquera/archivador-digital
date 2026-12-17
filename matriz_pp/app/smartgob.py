@@ -991,6 +991,12 @@ def ya_bajado(carpeta_: Path, anio: str) -> dict:
         lista = x.with_suffix(".txt")
         if not lista.is_file() or x.stat().st_size == 0:
             continue
+        if x.parent != carpeta_ and sirve(x) and not (carpeta_ / x.name).exists():
+            # Se había pasado a «sin datos» porque no se pudo leer (David 17/12: estaban todos y decía «no se bajó
+            # ningún Excel»). Ahora sí se lee: vuelve a la carpeta.
+            shutil.move(str(x), carpeta_ / x.name)
+            shutil.move(str(lista), carpeta_ / lista.name)
+            x, lista = carpeta_ / x.name, carpeta_ / lista.name
         if x.parent == carpeta_:
             if not sirve(x):
                 continue
