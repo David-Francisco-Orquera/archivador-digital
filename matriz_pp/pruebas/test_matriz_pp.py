@@ -760,3 +760,15 @@ def test_smartgob_reconoce_el_tipo_de_reporte():
     assert not S.es_el_reporte("Reporte de auxiliares de ingresos")
     assert not S.es_el_reporte("Cédula presupuestaria de egresos")
     assert S.AJUSTES["funcion"] == "SERVICIOS COMUNALES" and S.AJUSTES["programa"] == "OBRAS PUBLICAS"
+
+
+def test_smartgob_entiende_listas_de_primefaces_y_no_recorre_menus():
+    """SmartGob es PrimeFaces 11: las listas son .ui-selectonemenu / .ui-selectcheckboxmenu con el <select> o las
+    casillas escondidos. Se leen y eligen con el widget, sin abrir listas ni recorrer los menús (3.14)."""
+    import inspect
+    from app import smartgob as S
+    for pieza in (".ui-selectonemenu", ".ui-selectcheckboxmenu", "M.pfOpciones", "M.pfElegir", "M.pfMarcar",
+                  "M.ocupado", "M.enlace"):
+        assert pieza in S.JS
+    assert "M.menu" not in S.JS and "menu(" not in inspect.getsource(S.Recorrido.abrir_reportes)
+    assert "data-mppi" not in inspect.getsource(S.Recorrido)

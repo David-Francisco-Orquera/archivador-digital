@@ -47,9 +47,6 @@ def es_el_reporte(texto: str) -> bool:
 ESPERA_ENTRADA = 600          # segundos que se espera a que David entre a mano
 ESPERA_DESCARGA = 240
 POR_VEZ = 5                    # SmartGob deja elegir hasta 5 partidas por reporte
-# Opciones del menú que se prueban, en este orden («FINANCIER» = cualquier opción que diga financiero/a).
-# David (16/12): la buena es la de Reportes financieros, no la de solo «Reportes».
-DESTINOS = ["REPORTES PRESUPUESTO", "FINANCIER"]
 URL_GUARDADA = "url_reportes_financieros"
 # La página buena (captura de David 16/12): menú ⋮ > Reportes > Reportes Presupuesto.
 URL_REPORTES = "https://smartgob.ibarra.gob.ec/planificacion/procesos/presupuesto/reportePresupuesto"
@@ -67,8 +64,12 @@ JS = r"""
  M.clic = function(e){ try { e.scrollIntoView({block:'center'}); } catch(x){}
    ['pointerdown','mousedown','pointerup','mouseup','click'].forEach(function(t){
      e.dispatchEvent(new MouseEvent(t, {bubbles:true, cancelable:true, view:window})); }); return true; };
- var LISTAS = 'p-dropdown,.p-dropdown,p-multiselect,.p-multiselect,p-select,.p-select,select,ng-select,.ng-select,p-autocomplete,.p-autocomplete';
- var CTRL = 'p-autocomplete,.p-autocomplete,p-dropdown,.p-dropdown,p-multiselect,.p-multiselect,p-select,.p-select,select,ng-select,.ng-select,[role=combobox],input:not([type=hidden]):not([type=checkbox])';
+ // SmartGob es PrimeFaces 11 (JSF): listas .ui-selectonemenu / .ui-selectcheckboxmenu con un <select> o casillas
+ // escondidos adentro. Lo de PrimeNG (p-dropdown...) queda por si alguna pantalla lo usa.
+ var PF = '.ui-selectonemenu,.ui-selectcheckboxmenu,.ui-selectmanymenu,.ui-autocomplete,.ui-selectonelistbox';
+ M.PF = PF;
+ var LISTAS = PF + ',p-dropdown,.p-dropdown,p-multiselect,.p-multiselect,p-select,.p-select,select,ng-select,.ng-select,p-autocomplete,.p-autocomplete';
+ var CTRL = PF + ',p-autocomplete,.p-autocomplete,p-dropdown,.p-dropdown,p-multiselect,.p-multiselect,p-select,.p-select,select,ng-select,.ng-select,[role=combobox],input:not([type=hidden]):not([type=checkbox])';
  M.campo = function(titulo){
    if (titulo === '@tipo') {                         // el campo que ya dice «auxiliares de egresos»
      var xs = [].slice.call(document.querySelectorAll(LISTAS + ',input:not([type=hidden]):not([type=checkbox])')).filter(M.vis);
@@ -94,7 +95,7 @@ JS = r"""
  M.valor = function(titulo){ var c = M.campo(titulo); if (!c) return null;
    if (c.tagName === 'SELECT') return M.n(c.options[c.selectedIndex] ? c.options[c.selectedIndex].text : '');
    if (c.tagName === 'INPUT') return M.n(c.value);
-   var l = c.querySelector('.p-dropdown-label,.p-multiselect-label,.p-select-label,.ng-value-label,input'); return M.texto(l || c); };
+   var l = c.querySelector('.ui-selectonemenu-label,.ui-selectcheckboxmenu-label,.p-dropdown-label,.p-multiselect-label,.p-select-label,.ng-value-label,input'); return M.texto(l || c); };
  M.abrir = function(titulo){ var c = M.campo(titulo); if (!c) return 'sin campo';
    if (c.tagName === 'SELECT') return 'select';
    var inp = c.tagName === 'INPUT' ? c : c.querySelector('input:not([type=hidden])'); if (inp) { try { inp.focus(); } catch(x){} }
@@ -121,6 +122,9 @@ JS = r"""
  M.boton = function(texto){ var t = M.n(texto);
    var b = [].slice.call(document.querySelectorAll('button,a,[role=button],.p-button,input[type=button]')).filter(function(e){
      return M.vis(e) && M.texto(e).replace(/\s/g,'').indexOf(t.replace(/\s/g,'')) >= 0; });
+   // si hay una ventanita abierta (p. ej. «DATOS A GENERAR») se usa el botón de ella, no el de la página de atrás
+   var enDlg = b.filter(function(e){ var d = e.closest('.ui-dialog,[role=dialog],.p-dialog'); return d && M.vis(d); });
+   if (enDlg.length) return M.clic(enDlg[enDlg.length-1]);
    return b.length ? M.clic(b[0]) : false; };
  M.hay = function(texto){ var t = M.n(texto); return M.n(document.body ? document.body.innerText : '').indexOf(t) >= 0; };
  M.clave = function(){ return [].slice.call(document.querySelectorAll('input[type=password]')).filter(M.vis).length > 0; };
@@ -134,14 +138,54 @@ JS = r"""
    var f = pw.closest('form'), b = [].slice.call((f || document).querySelectorAll('button,input[type=submit],.p-button')).filter(function(e){
      return M.vis(e) && /INGRES|INICIAR|ENTRAR|ACCEDER|LOGIN/.test(M.texto(e)); })[0];
    if (b) M.clic(b); else if (f) f.requestSubmit ? f.requestSubmit() : f.submit(); return true; };
- M.menu = function(destinos, probados){
-   var c = [].slice.call(document.querySelectorAll('a,li,span,div')).filter(function(x){
-     return M.vis(x) && !x.querySelector('a,li') && x.getBoundingClientRect().left > 60 && M.texto(x).length < 40; });
-   for (var k = 0; k < destinos.length; k++) { var d = destinos[k];
-     var e = c.filter(function(x){ var t = M.texto(x);
-       return probados.indexOf(t) < 0 && (d === 'FINANCIER' ? t.indexOf('FINANCIER') >= 0 : t === d); });
-     if (e.length) { var el = e[e.length-1]; M.clic(el); return M.texto(el); } }
-   return ''; };
+ // ---- PrimeFaces: se lee el <select>/casillas escondidos y se elige con el propio widget (sin abrir listas)
+ M.pfEl = function(titulo){ var c = M.campo(titulo); return c ? (c.closest(PF) || null) : null; };
+ M.pfw = function(el){ if (!el || !el.id || !window.PrimeFaces) return null; var w = null;
+   try { w = PrimeFaces.getWidgetById ? PrimeFaces.getWidgetById(el.id) : null; } catch(x){}
+   if (!w && PrimeFaces.widgets) { for (var k in PrimeFaces.widgets) { var x = PrimeFaces.widgets[k];
+     if (x && x.id === el.id) { w = x; break; } } }
+   return w; };
+ M.pfCasillas = function(el){ return [].slice.call(el.querySelectorAll('input[type=checkbox]')).filter(function(b){
+   return !b.closest('.ui-selectcheckboxmenu-panel,.ui-selectcheckboxmenu-header,.ui-selectcheckboxmenu-multiple-container'); }); };
+ M.pfOpciones = function(titulo){ var el = M.pfEl(titulo); if (!el) return null;
+   var sel = el.querySelector('select');
+   if (sel) return {multi: !!sel.multiple, ops: [].slice.call(sel.options).map(function(o, i){
+     return {i: i, texto: M.n(o.text), marcado: !!o.selected && o.value !== ''}; })};
+   var cbs = M.pfCasillas(el); if (!cbs.length) return null;
+   return {multi: true, ops: cbs.map(function(b, i){ var l = b.nextElementSibling;
+     if (!l || l.tagName !== 'LABEL') l = b.id ? el.querySelector('label[for="' + b.id.replace(/(["\\])/g, '\\$1') + '"]') : null;
+     return {i: i, texto: M.n(l ? l.textContent : b.value), marcado: !!b.checked}; })}; };
+ M.disparar = function(e){ if (window.jQuery) jQuery(e).trigger('change'); else e.dispatchEvent(new Event('change', {bubbles: true})); };
+ M.pfElegir = function(titulo, i, forzar){ var el = M.pfEl(titulo); if (!el) return 'sin campo';
+   var sel = el.querySelector('select'); if (!sel || sel.multiple || !sel.options[i]) return 'sin opcion';
+   var antes = sel.value, w = M.pfw(el);
+   if (w && w.selectItem) { try { if (!w.items || !w.items.length) w.callHandleMethod(null, null); } catch(x){}
+     try { if (w.items && w.items.length > i) { w.selectItem(w.items.eq(i));
+       if (sel.value === antes && forzar) w.triggerChange();
+       return sel.selectedIndex === i ? 'pf' : 'no'; } } catch(x){} }
+   sel.selectedIndex = i; if (sel.value !== antes || forzar) M.disparar(sel);
+   var lab = el.querySelector('.ui-selectonemenu-label'); if (lab && lab.tagName !== 'INPUT') lab.textContent = sel.options[i].text;
+   return 'select'; };
+ M.pfMarcar = function(titulo, textos){ var el = M.pfEl(titulo); if (!el) return null;
+   var quiero = textos.map(M.n), info = M.pfOpciones(titulo); if (!info) return null;
+   var sel = el.querySelector('select'), w = M.pfw(el);
+   if (sel) { info.ops.forEach(function(o){ sel.options[o.i].selected = quiero.indexOf(o.texto) >= 0; }); M.disparar(sel); }
+   else { var cbs = M.pfCasillas(el);
+     if (w && w.toggleItem) { try { if (w.isLoaded && !w.isLoaded()) w._renderPanel(); } catch(x){} }
+     var usa = !!(w && w.toggleItem && w.items && w.items.length === cbs.length);
+     // primero se quitan las que sobran (SmartGob deja solo 5 a la vez) y después se ponen las del grupo
+     [false, true].forEach(function(poner){ info.ops.forEach(function(o){ var q = quiero.indexOf(o.texto) >= 0;
+       if (q !== poner || cbs[o.i].checked === q) return;
+       if (usa) w.toggleItem(w.items.eq(o.i).find('.ui-chkbox-box').first());
+       else { cbs[o.i].checked = q; M.disparar(cbs[o.i]); } }); }); }
+   return M.pfOpciones(titulo).ops.filter(function(o){ return o.marcado; }).map(function(o){ return o.texto; }); };
+ M.ocupado = function(){
+   try { if (window.PrimeFaces && PrimeFaces.ajax && PrimeFaces.ajax.Queue && !PrimeFaces.ajax.Queue.isEmpty()) return true; } catch(x){}
+   try { if (window.jQuery && jQuery.active > 0) return true; } catch(x){}
+   return document.readyState !== 'complete'; };
+ M.enlace = function(parte){ var a = [].slice.call(document.querySelectorAll('a[href]')).filter(function(x){
+   return (x.getAttribute('href') || '').toUpperCase().indexOf(parte.toUpperCase()) >= 0; })[0];
+   return a ? a.href : ''; };
  M.cartel = function(texto){ var d = document.getElementById('__mpp_cartel');
    if (!texto) { if (d) d.remove(); return; }
    if (!d) { d = document.createElement('div'); d.id = '__mpp_cartel';
@@ -245,6 +289,16 @@ class Recorrido:
             self.dormir(paso)
         return False
 
+    def esperar_ajax(self, segundos: float = 40) -> None:
+        """Espera a que SmartGob (PrimeFaces) termine de cargar lo que pidió el último cambio."""
+        self.dormir(0.4)
+        self.esperar("!window.__mpp.ocupado()", segundos, 0.3)
+        self.dormir(0.6)
+
+    def pf(self, titulo: str):
+        """Opciones de una lista de PrimeFaces sin abrirla: {'multi', 'ops': [{i, texto, marcado}]} o None."""
+        return self.js(f"window.__mpp.pfOpciones({json.dumps(titulo)})")
+
     def ir(self, url: str) -> None:
         try:
             self.tab.llamar("Page.navigate", {"url": url}, 30)
@@ -258,10 +312,9 @@ class Recorrido:
     def en_reportes(self) -> bool:
         if self.js("window.__mpp.clave()"):          # pantalla de usuario y clave: todavía no se entró
             return False
-        if "REPORTEPRESUPUESTO" in (self.js("location.href") or "").upper() and self.js("window.__mpp.campo('#0') !== null"):
-            return True
         return bool(self.js("window.__mpp.campo('Tipo de Reporte:') !== null || "
-                            "window.__mpp.hay('Generar Reporte(EXCEL)')"))
+                            "(location.href.toUpperCase().indexOf('REPORTEPRESUPUESTO') >= 0 && "
+                            "window.__mpp.campo('#0') !== null)"))
 
     def entrar(self) -> None:
         """Deja la sesión abierta: con la clave guardada o esperando a que David entre a mano."""
@@ -301,10 +354,13 @@ class Recorrido:
 
     def opciones_de(self, titulo: str, filtro: str = "") -> list[str]:
         """Textos de las opciones de una lista (sin elegir nada)."""
+        info = self.pf(titulo)
+        if info:                                     # PrimeFaces: se leen sin abrir la lista
+            return [o["texto"] for o in info["ops"] if not filtro or _n(filtro) in o["texto"]]
         ops = self.js(f"(function(){{var c=window.__mpp.campo({json.dumps(titulo)}); if(!c||c.tagName!=='SELECT') return null;"
                       "return [].slice.call(c.options).map(function(o){return window.__mpp.n(o.text);});})()")
         if ops is not None:
-            return list(ops)
+            return [o for o in ops if not filtro or _n(filtro) in o]
         if self.js(f"window.__mpp.abrir({json.dumps(titulo)})") != "ok":
             return []
         self.dormir(1.2)
@@ -329,18 +385,11 @@ class Recorrido:
             self.dormir(0.7)
 
     def es_la_pantalla(self) -> bool:
-        """True si es la pantalla de Reportes (la de adentro, con «Generar Reporte(EXCEL)» y «Partidas»)."""
+        """True si es Reportes Presupuesto: tiene la lista «Tipo de Reporte» con el reporte de auxiliares de egresos.
+        Se mira lo que tiene la lista sin abrir nada (en PrimeFaces las opciones están en un <select> escondido)."""
         if not self.en_reportes():
             return False
-        self._cerrar_menu()
-        if self.js("window.__mpp.hay('Generar Reporte(EXCEL)') && (window.__mpp.campo('Tipo de Reporte:') !== null"
-                   " || window.__mpp.campo('@tipo') !== null)"):
-            if self.js("window.__mpp.campo('@tipo') !== null"):
-                self.t_tipo = "@tipo"
-            return True
-        self._cerrar_lista()                  # por si quedó abierto el menú o una lista
-        self.esperar("window.__mpp.campo('#0') !== null", 10)
-        for t in [self.t_tipo] + [x for x in TITULOS_TIPO if x != self.t_tipo]:
+        for t in dict.fromkeys(["Tipo de Reporte:", self.t_tipo] + TITULOS_TIPO):
             if self.js(f"window.__mpp.campo({json.dumps(t)}) === null"):
                 continue
             if es_el_reporte(self.js(f"window.__mpp.valor({json.dumps(t)})") or "") or \
@@ -355,7 +404,7 @@ class Recorrido:
         for t in textos:
             o = next((o for o in ops if _n(t) in o), None)
             if o:
-                self.elegir(titulo, o)
+                self.elegir(titulo, o, forzar=True)
                 return o
         for t in textos:                      # lista que se llena al escribir: se prueba con el filtro
             try:
@@ -365,42 +414,29 @@ class Recorrido:
         raise RuntimeError(f"En «{titulo}» no encontré {' ni '.join('«' + t + '»' for t in textos)}.")
 
     def abrir_reportes(self) -> None:
+        """Va directo a Reportes Presupuesto (la dirección de la captura de David). Ya no recorre los menús."""
         if self.es_la_pantalla():
             return
-        for url in dict.fromkeys([self.aj.get(URL_GUARDADA) or URL_REPORTES, URL_REPORTES]):
+        espera = "window.__mpp.campo('Tipo de Reporte:') !== null || window.__mpp.campo('#0') !== null"
+        urls = [self.aj.get(URL_GUARDADA) or URL_REPORTES, URL_REPORTES]
+        for url in dict.fromkeys(urls):
             self.decir("Abriendo Reportes Presupuesto...")
             self.ir(url)
             if self.js("window.__mpp.clave()"):      # la sesión se cerró: entrar otra vez y volver
                 self.entrar()
                 self.ir(url)
-            if self.esperar("window.__mpp.campo('#0') !== null", 20) and self.es_la_pantalla():
+            self.esperar(espera, 20)
+            if self.es_la_pantalla():
                 self._recordar_reportes()
                 return
-        self.decir("Buscando Reportes financieros en el menú...")
-        probados: list[str] = []
-        for _ronda in range(3):
-            # El menú está detrás de los íconos de la izquierda: se prueban uno por uno (solo abren menús).
-            iconos = self.js("""(function(){var r=[];[].slice.call(document.querySelectorAll('a,button,li,div,span,i'))
-              .filter(function(e){var b=e.getBoundingClientRect(); return window.__mpp.vis(e) && b.left<80 && b.top>60
-              && b.width<70 && b.height<70 && b.width>10;}).forEach(function(e,i){e.setAttribute('data-mppi',i); r.push(i);});
-              return r;})()""") or []
-            for i in [None] + list(iconos)[:12]:
-                if i is not None:
-                    self.js(f"(function(){{var e=document.querySelector('[data-mppi=\"{i}\"]'); "
-                            "return e ? window.__mpp.clic(e) : false;})()")
-                    self.dormir(1.2)
-                for _ in range(4):
-                    antes = self.js("location.href") or ""
-                    txt = self.js(f"window.__mpp.menu({json.dumps(DESTINOS)}, {json.dumps(probados)})")
-                    if not txt:
-                        break
-                    self.dormir(2.5)
-                    if self.esperar("window.__mpp.campo('#0') !== null", 4) and self.es_la_pantalla():
-                        self._recordar_reportes()
-                        return
-                    if (self.js("location.href") or "") != antes or self.en_reportes():
-                        probados.append(txt)          # abrió una página que no es la buena: no se vuelve a probar
-                        break                         # el menú se cerró; se vuelve a abrir con el ícono
+        # Si la dirección cambió, el enlace del menú (aunque esté escondido) dice cuál es: se va a ese, sin hacer clic.
+        enlace = self.js("window.__mpp.enlace('reportePresupuesto')") or ""
+        if enlace and enlace not in urls:
+            self.ir(enlace)
+            self.esperar(espera, 20)
+            if self.es_la_pantalla():
+                self._recordar_reportes()
+                return
         self.esperar_a_mano()
         self._recordar_reportes()
 
@@ -438,6 +474,21 @@ class Recorrido:
         forzar: hace clic en la opción aunque ya se vea elegida (SmartGob solo muestra los campos siguientes
         después del clic)."""
         t = _n(texto)
+        info = self.pf(titulo)
+        if info:                                     # PrimeFaces: se elige con el widget, sin abrir la lista
+            buenas = [o for o in info["ops"] if t and t in o["texto"]]
+            if not buenas:
+                raise RuntimeError(f"En «{titulo}» no encontré «{texto}».")
+            if info["multi"]:
+                hechas = self.js(f"window.__mpp.pfMarcar({json.dumps(titulo)}, "
+                                 f"{json.dumps([o['texto'] for o in buenas])})") or []
+                self.esperar_ajax()
+                return list(hechas)
+            o = next((o for o in buenas if o["texto"] == t), buenas[0])
+            if not o["marcado"] or forzar or varios:
+                self.js(f"window.__mpp.pfElegir({json.dumps(titulo)}, {o['i']}, {json.dumps(bool(forzar))})")
+                self.esperar_ajax()
+            return [o["texto"]]
         if self.js(f"window.__mpp.elegirSelect({json.dumps(titulo)}, {json.dumps(texto)})"):
             self.dormir(1.5)
             return [t]
@@ -475,11 +526,8 @@ class Recorrido:
         return elegidas
 
     def _cerrar_menu(self) -> None:
-        """Cierra el menú de la izquierda si quedó abierto (clic en un espacio vacío de la pantalla)."""
-        self.js("""(function(){var M=window.__mpp; var m=[].slice.call(document.querySelectorAll('a,li,span,div'))
-          .filter(function(x){return M.vis(x) && /^(INICIAR SOLICITUD|MANTENIMIENTOS|BANDEJA DE TAREAS)$/.test(M.texto(x));});
-          if(!m.length) return false; var e=document.elementFromPoint(Math.max(window.innerWidth-40,400),
-          Math.min(window.innerHeight-20,700)) || document.body; M.clic(e); return true;})()""")
+        """Antes hacía clic en un espacio «vacío» para cerrar el menú y a veces caía en otra cosa. Ahora solo Escape."""
+        self._cerrar_lista()
 
     def _cerrar_lista(self) -> None:
         for tipo in ("keyDown", "keyUp"):
@@ -491,6 +539,9 @@ class Recorrido:
         self.dormir(0.8)
 
     def periodos(self) -> list[str]:
+        info = self.pf(self.titulo("periodo", 5))
+        if info:
+            return sorted({o["texto"] for o in info["ops"] if re.fullmatch(r"20\d\d", o["texto"])})
         self.js(f"window.__mpp.abrir({json.dumps(self.titulo('periodo', 5))})")
         self.dormir(1.2)
         ops = [o["texto"] for o in (self.js("window.__mpp.opciones()") or []) if re.fullmatch(r"20\d\d", o["texto"])]
@@ -500,6 +551,12 @@ class Recorrido:
     def lista_partidas(self) -> list[str]:
         """Todas las partidas de la lista que tienen el texto de los ajustes (p. ej. PRESUPUESTO PARTICIPATIVO)."""
         t = _n(self.aj["partidas"])
+        info = self.pf(self.titulo("partidas"))
+        if info:
+            vistas = list(dict.fromkeys(o["texto"] for o in info["ops"] if t in o["texto"]))
+            if not vistas:
+                raise RuntimeError(f"En «Partidas» no encontré «{self.aj['partidas']}».")
+            return vistas
         if self.js(f"window.__mpp.abrir({json.dumps(self.titulo('partidas'))})") != "ok":
             raise RuntimeError("No encontré la lista «Partidas» en Reportes de SmartGob.")
         self.dormir(1.2)
@@ -523,6 +580,11 @@ class Recorrido:
 
     def marcar_partidas(self, grupo: list[str]) -> list[str]:
         """Deja marcadas SOLO las partidas del grupo (SmartGob deja elegir hasta 5 a la vez)."""
+        titulo = self.titulo("partidas")
+        if self.pf(titulo):
+            hechas = self.js(f"window.__mpp.pfMarcar({json.dumps(titulo)}, {json.dumps(grupo)})") or []
+            self.esperar_ajax()
+            return [g for g in grupo if g in hechas]
         if self.js(f"window.__mpp.abrir({json.dumps(self.titulo('partidas'))})") != "ok":
             raise RuntimeError("No encontré la lista «Partidas» en Reportes de SmartGob.")
         self.dormir(1.2)
@@ -584,15 +646,19 @@ class Recorrido:
                 break
         if not hecho:
             raise RuntimeError("En «Tipo de Reporte» no encontré el reporte de auxiliares de egresos.")
+        self.esperar_ajax()
         self.titulo("periodo", 20)                                # espera a que aparezca el período
         self.decir(f"Año {anio}: período, presupuesto de egresos, función y programa...")
-        self.elegir(self.titulo("periodo"), anio)
-        self.elegir(self.titulo("presupuesto"), aj["presupuesto"])
+        # Todo con clic aunque ya se vea elegido (p. ej. el año actual): SmartGob muestra el campo siguiente recién
+        # después del cambio.
+        self.elegir(self.titulo("periodo"), anio, forzar=True)
+        self.elegir(self.titulo("presupuesto", 20), aj["presupuesto"], forzar=True)
 
         def con_otros(clave):
             return list(dict.fromkeys([aj[clave]] + OTROS[clave]))
-        self.elegir_alguno(self.titulo("funcion"), con_otros("funcion"))
-        self.elegir_alguno(self.titulo("programa"), con_otros("programa"))
+        self.elegir_alguno(self.titulo("funcion", 20), con_otros("funcion"))
+        self.elegir_alguno(self.titulo("programa", 20), con_otros("programa"))
+        self.titulo("partidas", 20)
         self.dormir(2)
 
     def bajar(self, anio: str, i: int, n: int) -> tuple[list[Path], list[str]]:
