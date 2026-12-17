@@ -677,7 +677,9 @@ class Recorrido:
         """Baja el reporte del año en partes de 5 partidas. Devuelve (archivos que sirven, problemas)."""
         self.decir(f"Año {anio}: llenando el reporte...", i, n)
         self.llenar(anio)
+        self.decir(f"Año {anio}: buscando las partidas de presupuesto participativo...", i, n)
         partidas = self.lista_partidas()
+        self.decir(f"Año {anio}: {len(partidas)} partidas, se bajan de {POR_VEZ} en {POR_VEZ}.", i, n)
         grupos = [partidas[k:k + POR_VEZ] for k in range(0, len(partidas), POR_VEZ)]
         for viejo in self.dir.glob(f"Auxiliares egresos PP {anio}*"):     # lo de una bajada anterior del mismo año
             viejo.unlink(missing_ok=True)
@@ -687,7 +689,7 @@ class Recorrido:
                 break
             etiqueta = f"Año {anio}, parte {k} de {len(grupos)}"
             try:
-                if k > 1 and not self.js(f"window.__mpp.campo('Partidas') !== null"):
+                if k > 1 and not self.js("window.__mpp.campo('Partidas') !== null"):
                     self.llenar(anio)                 # el formulario se borró al generar: se vuelve a llenar
                 elegidas = self.marcar_partidas(grupo)
                 if not elegidas:
@@ -763,6 +765,9 @@ class Recorrido:
                     archivos, problemas = self.bajar(anio, i, len(lista))
                 except RuntimeError as e:
                     faltan.append(f"{anio}: {e}")
+                    self._guardar_pantalla()
+                    self.decir(f"Año {anio}: {e} Sigo con el siguiente año.")
+                    self.dormir(8)
                     continue
                 hechos += archivos
                 faltan += problemas
