@@ -796,3 +796,15 @@ def test_smartgob_sigue_donde_se_quedo(tmp_path):
     (tmp_path / "Partidas 2026.json").write_text(json.dumps(["P1", "P2"]), encoding="utf-8")
     assert S.ya_bajado(tmp_path, "2026")["completo"]
     assert not S.ya_bajado(tmp_path, "2025")["completo"]
+
+
+def test_smartgob_excel_sin_movimientos_cuenta_como_bajado(tmp_path):
+    """Un Excel sin movimientos ya no se borra: va a «sin datos» y no se vuelve a pedir."""
+    import json
+    from app import smartgob as S
+    v = S.carpeta_sin_datos(tmp_path) / "Auxiliares egresos PP 2025 parte 03.xlsx"
+    v.write_bytes(b"no es un excel")
+    v.with_suffix(".txt").write_text("P9", encoding="utf-8")
+    (tmp_path / "Partidas 2025.json").write_text(json.dumps(["P9"]), encoding="utf-8")
+    r = S.ya_bajado(tmp_path, "2025")
+    assert r["completo"] and r["ultima"] == 3 and r["archivos"] == []

@@ -892,7 +892,9 @@ class Ventana(vq.VentanaBase):
         self.refrescar_tarjetas()
         txt = f"Se bajaron {len(res['archivos'])} Excel de SmartGob." if res["archivos"] else "No se bajó ningún Excel."
         if res["faltan"]:
-            txt += "\n\nFaltó:\n- " + "\n- ".join(res["faltan"])
+            f = res["faltan"]
+            txt += "\n\nFaltó:\n- " + "\n- ".join(f[:10]) + (f"\n... y {len(f) - 10} más." if len(f) > 10 else "")
+            txt += "\n\nVuelva a pulsar «Traer de SmartGob...»: sigue solo con lo que falta."
         if res["archivos"]:
             txt += "\n\nAhora pulse «Excel de pagos» para armar el cuadro por parroquia y los arrastres."
         self.aviso(txt)

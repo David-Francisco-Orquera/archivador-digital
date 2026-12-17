@@ -721,7 +721,7 @@ class Recorrido:
             self.decir(f"Año {anio}: {len(partidas)} partidas, se bajan de {POR_VEZ} en {POR_VEZ}.", i, n)
         grupos = [faltan[k:k + POR_VEZ] for k in range(0, len(faltan), POR_VEZ)]
         hechos, problemas = list(ya["archivos"]), []
-        numero = ya["ultima"]
+        numero, sin_datos = ya["ultima"], 0
         for k, grupo in enumerate(grupos, 1):
             if self.parado():
                 break
@@ -735,6 +735,7 @@ class Recorrido:
                     continue
                 self.decir(f"{etiqueta}: {len(elegidas)} partidas. Generando...", i, n)
                 antes = {p.name for p in self.bajadas.glob("*")}
+                resp_antes, desde = set(self.respuestas), time.time() - 2
                 if not self.js("window.__mpp.boton('Generar Informe')"):
                     raise RuntimeError("No encontré el botón «Generar Informe».")
                 self.esperar("window.__mpp.hay('DATOS A GENERAR') || window.__mpp.hay('formatos disponibles')", 120, 1)
@@ -742,37 +743,59 @@ class Recorrido:
                 if not self.js("window.__mpp.boton('Generar Reporte(EXCEL)') || window.__mpp.boton('EXCEL')"):
                     raise RuntimeError("No encontré el botón «Generar Reporte(EXCEL)».")
                 self.decir(f"{etiqueta}: esperando el Excel de SmartGob...", i, n)
-                archivo = self._esperar_archivo(antes)
+                archivo = self._esperar_archivo(antes, resp_antes, desde)
                 if archivo is None:
                     problemas.append(f"{etiqueta}: SmartGob no entregó el Excel a tiempo")
                     continue
                 numero += 1
                 destino = self.dir / f"Auxiliares egresos PP {anio} parte {numero:02d}{archivo.suffix.lower()}"
                 destino.unlink(missing_ok=True)
-                shutil.move(str(archivo), destino)
+                if archivo.parent == self.bajadas:
+                    shutil.move(str(archivo), destino)
+                else:                                   # de la carpeta Descargas de la persona: se copia, no se mueve
+                    shutil.copy2(str(archivo), destino)
                 if sirve(destino):
                     hechos.append(destino)
-                    # la lista de partidas del Excel: así la próxima vez se sabe que ya está bajado
-                    destino.with_suffix(".txt").write_text("\n".join(elegidas), encoding="utf-8")
-                else:                                   # vacío o no es el reporte: se borra y se sigue
-                    destino.unlink(missing_ok=True)
-                    problemas.append(f"{etiqueta}: el Excel vino vacío y se borró")
+                else:
+                    # Sin movimientos (o no se pudo leer): NO se borra. Va a «sin datos» y cuenta como bajado, así no
+                    # se vuelve a pedir (antes se borraba y por eso siempre empezaba desde 0).
+                    otra = carpeta_sin_datos(self.dir) / destino.name
+                    otra.unlink(missing_ok=True)
+                    shutil.move(str(destino), otra)
+                    destino = otra
+                    sin_datos += 1
+                # la lista de partidas del Excel: así la próxima vez se sabe que ya está bajado
+                destino.with_suffix(".txt").write_text("\n".join(elegidas), encoding="utf-8")
             except RuntimeError as e:
                 problemas.append(f"{etiqueta}: {e}")
             self.dormir(1)
+        if sin_datos:
+            self.decir(f"Año {anio}: {sin_datos} Excel sin movimientos (quedan en «sin datos»).", i, n)
         return hechos, problemas
 
-    def _esperar_archivo(self, antes: set) -> Path | None:
+    def _esperar_archivo(self, antes: set, resp_antes: set | None = None, desde: float = 0) -> Path | None:
+        """Espera el Excel en «bajando». Si el navegador lo guardó en la carpeta Descargas de Windows (pasa con
+        algunos navegadores), también lo toma de ahí."""
         fin = time.monotonic() + ESPERA_DESCARGA
+        desde = desde or time.time() - 5
         while time.monotonic() < fin and not self.parado():
             nuevos = [p for p in self.bajadas.glob("*") if p.name not in antes
                       and not p.name.endswith((".crdownload", ".tmp", ".part")) and p.stat().st_size > 0]
+            for d in _carpetas_descargas():
+                try:
+                    nuevos += [p for p in d.glob("*.xls*") if p.stat().st_mtime >= desde and p.stat().st_size > 0
+                               and not p.name.startswith("~$")]
+                except OSError:
+                    pass
             if nuevos:
                 self.dormir(1.5)
                 return max(nuevos, key=lambda p: p.stat().st_mtime)
             self.dormir(1)
-        # Plan B: el Excel llegó como respuesta del sitio pero el navegador no lo guardó.
+        # Plan B: el Excel llegó como respuesta del sitio pero el navegador no lo guardó (solo respuestas NUEVAS:
+        # antes podía tomar el Excel de la parte anterior).
         for rid, r in list(self.respuestas.items())[::-1]:
+            if resp_antes is not None and rid in resp_antes:
+                continue
             if re.search(r"sheet|excel|octet", r.get("tipo", ""), re.I):
                 try:
                     b = self.tab.llamar("Network.getResponseBody", {"requestId": rid}, 30)
@@ -851,6 +874,25 @@ class Recorrido:
             pass
 
 
+def carpeta_sin_datos(carpeta_: Path) -> Path:
+    d = carpeta_ / "sin datos"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _carpetas_descargas() -> list[Path]:
+    """La carpeta Descargas de Windows (por si el navegador guarda ahí y no en «bajando»)."""
+    import os
+    c = []
+    for base in (os.environ.get("USERPROFILE"), str(Path.home())):
+        if base:
+            for nombre in ("Downloads", "Descargas"):
+                d = Path(base) / nombre
+                if d.is_dir() and d not in c:
+                    c.append(d)
+    return c
+
+
 def _lista_ruta(carpeta_: Path, anio: str) -> Path:
     return carpeta_ / f"Partidas {anio}.json"
 
@@ -859,14 +901,19 @@ def ya_bajado(carpeta_: Path, anio: str) -> dict:
     """Lo que ya está bajado de un año: {'archivos', 'cubiertas' (partidas), 'ultima' (n.º de parte), 'completo'}.
     Un Excel cuenta solo si sirve y tiene al lado su .txt con las partidas que trae."""
     archivos, cubiertas, ultima = [], set(), 0
-    for x in sorted(carpeta_.glob(f"Auxiliares egresos PP {anio} parte *.xls*")):
+    patron = f"Auxiliares egresos PP {anio} parte *.xls*"
+    vacios = carpeta_ / "sin datos"
+    for x in sorted(carpeta_.glob(patron)) + (sorted(vacios.glob(patron)) if vacios.is_dir() else []):
         m = re.search(r"parte (\d+)", x.stem)
         if m:
             ultima = max(ultima, int(m.group(1)))
         lista = x.with_suffix(".txt")
-        if not lista.is_file() or not sirve(x):
+        if not lista.is_file() or x.stat().st_size == 0:
             continue
-        archivos.append(x)
+        if x.parent == carpeta_:
+            if not sirve(x):
+                continue
+            archivos.append(x)
         cubiertas |= {p.strip() for p in lista.read_text(encoding="utf-8").splitlines() if p.strip()}
     completo = False
     try:
