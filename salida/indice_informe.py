@@ -352,10 +352,15 @@ class DocCitado:
     # documento del expediente, no se busca ni va en la tabla (David: «yo no soy para estar
     # buscando las leyes»). Una marca por mención: es norma solo si TODAS lo son.
     amparos: list[bool] = field(default_factory=list)
+    # «no consta una tercera adenda», «…ni el acta de recepción definitiva»: lo que NO existe
+    negadas: list[bool] = field(default_factory=list)
 
     @property
     def normativa(self) -> bool:
-        return bool(self.amparos) and all(self.amparos) and self.tipo not in _NUNCA_NORMA
+        # basta una mención que la trate como norma («con base en la Resolución 020…»), salvo
+        # tipos que nunca son norma
+        return (self.tipo in ("Resolución", "Resolución administrativa") and any(self.amparos)) or (
+            bool(self.amparos) and all(self.amparos) and self.tipo not in _NUNCA_NORMA)
 
     @property
     def fecha(self) -> _dt.date | None:
@@ -389,13 +394,32 @@ _NUNCA_NORMA = {"Convenio", "Contrato", "Comprobante de egreso", "Factura", "Mem
 _RE_AMPARO = re.compile(
     r"(?i)(?:al\s+amparo\s+de|de\s+conformidad\s+con|conforme\s+(?:a|con|lo\s+dispuesto\s+en)|"
     r"seg[uú]n\s+lo\s+(?:dispuesto|establecido)\s+en|en\s+aplicaci[oó]n\s+de|en\s+virtud\s+de|"
-    r"(?:establecid|dispuest|previst|amparad|regulad)[oa]s?\s+(?:en|por))\s+(?:la|el|los|las|lo)?\s*$")
+    r"con\s+base\s+en|derog[oó]|(?:establecid|dispuest|previst|amparad|regulad)[oa]s?\s+(?:en|por))"
+    r"\s+(?:a\s+)?(?:la|el|los|las|lo)?\s*$")
+# lo que va justo después: «…PCI-P-045-2024 del 14/08/2024, normativa interna del GPI», «…, en su
+# artículo 11», «…, en su disposición general segunda»
+_RE_NORMA_DESPUES = re.compile(r"(?i)^[^.;|]{0,40}?\bnormativa\b|^\W*(?:del?\s+[\d/]+\W*)?en\s+su\s+"
+                               r"(?:art[ií]culo|disposici[oó]n|numeral|literal)")
 _RE_NORMA = re.compile(r"(?i)^\s*(?:resoluci[oó]n\s+administrativa|ley|reglamento|c[oó]digo|ordenanza)\b")
 
 
-def esAmparo(texto: str, ini: int) -> bool:
+_RE_NEGADO_ANTES = re.compile(
+    r"(?i)(?:\bno\s+consta(?:n)?|\bno\s+existe(?:n)?|\bno\s+se\s+(?:ha|han)\s+(?:presentado|suscrito|"
+    r"firmado|entregado)|\bfalta(?:n)?|\bsin|\bni)\s+(?:\w+\s+){0,2}?(?:el|la|los|las|un|una|ning[uú]n|ninguna)?\s*$")
+_RE_NEGADO_DESPUES = re.compile(r"(?i)^[^.;|]{0,25}?\bno\s+(?:consta|existe|se\s+(?:ha|han)\s+(?:presentado|suscrito))")
+
+
+def esNegado(texto: str, ini: int, fin: int) -> bool:
+    """¿El informe dice que ese documento NO existe o falta («no consta una tercera adenda»,
+    «la recepción definitiva no consta», «…ni el acta de recepción definitiva»)?"""
+    return bool(_RE_NEGADO_ANTES.search(texto[max(0, ini - 50):ini])
+                or _RE_NEGADO_DESPUES.match(texto[fin:fin + 60]))
+
+
+def esAmparo(texto: str, ini: int, fin: int | None = None) -> bool:
     """¿La mención que empieza en `ini` es una norma invocada y no un documento del trámite?"""
-    return bool(_RE_AMPARO.search(texto[max(0, ini - 70):ini]) or _RE_NORMA.match(texto[ini:ini + 40]))
+    return bool(_RE_AMPARO.search(texto[max(0, ini - 70):ini]) or _RE_NORMA.match(texto[ini:ini + 40])
+                or (fin is not None and _RE_NORMA_DESPUES.match(texto[fin:fin + 80])))
 
 
 _CON_NRO = {"Oficio", "Acta", "Certificación presupuestaria", "Comprobante de retención",
@@ -422,6 +446,10 @@ _TIPOS = [
     ("Acta de recepción definitiva", r"actas?\s+de\s+recepci[oó]n\s+definitiva|actas?\s+definitiva"),
     ("Acta de entrega recepción", r"actas?\s+de\s+entrega\s+recepci[oó]n"),
     ("Acta de inicio", r"actas?\s+de\s+inicio(?:\s+de\s+obra)?"),
+    ("Informe de fiscalización", r"informes?\s+de\s+fiscalizaci[oó]n"),
+    ("Pedido de pago", r"pedidos?\s+de\s+pago"),
+    ("Comprobante de pago", r"comprobantes?\s+de\s+pago"),
+    ("Carta", r"\bcartas?\b"),
     ("Resolución de adjudicación", r"resoluci[oó]n(?:es)?\s+de\s+adjudicaci[oó]n"),
     ("Resolución de inicio", r"resoluci[oó]n(?:es)?\s+de\s+inicio"),
     ("Resolución", r"resoluci[oó]n(?:es)?(?:\s+administrativa)?"),
@@ -467,7 +495,18 @@ _NOMBRADOS = [
     (r"(?:convenio\s+)?modificatorio\s+(?:n[º°o.]*\s*)?(\d+)", lambda m: f"Convenio Modificatorio {m.group(1)}"),
     (r"informe\s+n[º°o.]*\s*(\d+)\s+de\s+avance\s+de\s+obras?(?:\s+y\s+econ[oó]mico)?",
      lambda m: f"Informe Nº {m.group(1)} de Avance de Obras y Económico"),
-    (r"acta\s+de\s+fiel\s+cumplimiento", lambda m: "Acta de Fiel Cumplimiento"),
+    (r"acta\s+de\s+cierre\s+y\s+(?:de\s+)?fiel\s+cumplimiento|acta\s+de\s+fiel\s+cumplimiento|"
+     r"\bacta\s+de\s+cierre\b(?!\s+y)", lambda m: "Acta de Fiel Cumplimiento"),
+    # documentos clave sin número (caso 029-GPI-PS-2023, 2026-12-17)
+    (r"\b(primera|segunda|tercera|cuarta|quinta)\s+adenda", lambda m: f"{m.group(1).capitalize()} adenda"),
+    (r"informe\s+t[eé]cnico\s+motivado", lambda m: "Informe Técnico Motivado"),
+    (r"\bacta\s+de\s+recepci[oó]n\s+(provisional|definitiva)(?!\s+(?:N[º°o.r]*\.?\s*)?\d)",
+     lambda m: f"Acta de recepción {m.group(1).lower()}"),
+    (r"informe\s+(?:final\s+)?del\s+administrador\s+del\s+contrato",
+     lambda m: "Informe del administrador del contrato"),
+    (r"\boficio\s+del\s+(Prefecto|GPI|GAD\s+Parroquial|Alcalde)\s+del\s+(\d{1,2}/\d{1,2}/\d{4})",
+     lambda m: f"Oficio del {m.group(1)} del {m.group(2)}"),
+    (r"\boficio\s+del\s+(\d{1,2}/\d{1,2}/\d{4})", lambda m: f"Oficio sin número del {m.group(1)}"),
     (r"acta\s+de\s+definici[oó]n\s+de\s+proyectos?", lambda m: "Acta de definición de proyectos"),
     (r"actas?\s+(?:de\s+(?:la\s+)?)?asamblea\s+parroquial|acta\s+del\s+GAD\s+Parroquial\s+del|"
      r"(?<=en\s)la\s+asamblea\s+parroquial|con\s+la\s+asamblea\s+parroquial",
@@ -578,6 +617,11 @@ def _fechaJunto(texto: str, fin: int, limite: int) -> _dt.date | None:
                  r"(?:del|de\s+fecha|de|con\s+fecha|emitid[oa]\s+el|suscrit[oa]\s+el|el)?\s*"
                  r"(?:(\d{1,2})\s+y\s+)?(" + _F_NUM + "|" + _F_TXT + ")", tramo, re.IGNORECASE)
     if not m:
+        m = re.match(r"^\s*(?:,\s*)?(?:(?:lleva|tiene)\s+fecha\s+(?:del?\s+)?|\(?\s*(?:firmad|suscrit|legalizad|"
+                     r"emitid|fechad)[oa]s?\s+(?:electr[oó]nicamente\s+)?(?:el\s+)?|"
+                     r"(?:[a-záéíóúñ]+\s+){1,5}\(\s*|y\s+\d{1,4}\s*\(\s*)"
+                     r"()(" + _F_NUM + "|" + _F_TXT + ")", tramo, re.IGNORECASE)
+    if not m:
         return None
     m2 = _RE_FECHA.search(m.group(2))
     return _fechaDeMatch(m2) if m2 else None
@@ -634,7 +678,7 @@ def citaIndirecta(texto: str, fin: int) -> str:
         if i >= 0:
             corte = min(corte, i)
     m = _RE_INDIRECTA.search(resto[:corte])
-    if not m:
+    if not m or m.start() > 45:   # «…que según la normativa citada en el expediente» no es él
         return ""
     return re.split(r"\s+(?:y|e|con lo cual|por lo que|donde|que)\s+", m.group(1).strip())[0].strip(" ,")
 
@@ -658,6 +702,15 @@ def _fuenteDe(d: "DocCitado", docs: list["DocCitado"]) -> "DocCitado | None":
     return buenos[0] if buenos else None
 
 
+_AFINES = {"Oficio", "Informe", "Informe de fiscalización"}
+
+
+def _tiposAfines(a: str, b: str) -> bool:
+    """Un número abreviado con otro nombre del mismo papel: el «informe de fiscalización
+    PCI-DGVI-SEI-2025-0055-O» es un oficio; en Conclusiones sale «Informe de fiscalización 0055-O»."""
+    return a == b or (a in _AFINES and b in _AFINES)
+
+
 def detectarDocumentos(parrafos: list[Parrafo], datos: dict, reglas: dict | None = None) -> list[DocCitado]:
     """Todos los documentos que cita el informe, sin repetir, en orden de aparición."""
     reglas = reglas or {}
@@ -677,17 +730,20 @@ def detectarDocumentos(parrafos: list[Parrafo], datos: dict, reglas: dict | None
         kc = _claveCod(codigo) if codigo else ""
         # "Memorando 0339-M" (abreviado, p. ej. en Conclusiones) = "Memorando
         # PCI-DFIS-SFIS-2026-0339-M" si es el único de ese tipo que termina así (caso David 029)
-        if codigo and kc.count("_") <= 3 and re.search(r"\d{3,}", kc):
-            largos = [k2 for k2, d2 in docs.items() if k2 != k and d2.codigo and d2.tipo == tipo
+        if codigo and kc.count("_") <= 3 and re.search(r"\d{3,}", codigo):
+            # (otro tipo vale: «Informe de fiscalización 0055-O» = «Oficio …-0055-O»)
+            largos = [k2 for k2, d2 in docs.items() if k2 != k and d2.codigo and _tiposAfines(d2.tipo, tipo)
                       and _claveCod(d2.codigo).count("_") >= 4 and _claveCod(d2.codigo).endswith(kc)]
             if len(largos) == 1:
                 k = largos[0]
         elif codigo and kc.count("_") >= 4:
-            cortos = [k2 for k2, d2 in docs.items() if k2 != k and d2.codigo and d2.tipo == tipo
+            cortos = [k2 for k2, d2 in docs.items() if k2 != k and d2.codigo and _tiposAfines(d2.tipo, tipo)
                       and _claveCod(d2.codigo).count("_") <= 3 and kc.endswith(_claveCod(d2.codigo))
-                      and re.search(r"\d{3,}", _claveCod(d2.codigo))]
+                      and re.search(r"\d{3,}", d2.codigo)]
             for k2 in cortos:    # el abreviado salió antes: pasa a ser el completo
                 d = docs.pop(k2)
+                if d.tipo != tipo and tipo == "Oficio":
+                    tipo = d.tipo
                 d.codigo, d.clave = codigo, k
                 if k in docs:      # ya existía el completo: se juntan sus menciones
                     d0 = docs[k]
@@ -801,11 +857,19 @@ def detectarDocumentos(parrafos: list[Parrafo], datos: dict, reglas: dict | None
             if not h[3] and any(o[3] and h[0] <= o[0] < h[1] for o in hallados):
                 pass
             limpio.append(h)
+        # tabla de aclaraciones «DOCUMENTO: X | CITADO EN: Y»: X no está en el expediente, lo
+        # conoce el informe porque Y lo cita (caso 029, numeral 10)
+        en_doc = None
+        if p.es_tabla:
+            m_c = re.search(r"(?i)\|\s*CITAD[OA]S?\s+EN\s*:\s*([^|]+)", texto)
+            if m_c and re.match(r"(?i)\s*DOCUMENTOS?\s*:", texto):
+                en_doc = (m_c.start(), m_c.group(1).strip())
         fechas_ = []
         for idx, (ini, fin, tipo, cod, nombre) in enumerate(limpio):
             sig = limpio[idx + 1][0] if idx + 1 < len(limpio) else len(texto)
+            primero_frase = idx == 0 or limpio[idx - 1][1] <= _inicioFrase(texto, ini)
             fechas_.append(_fechaJunto(texto, fin, sig) or _fechaAntesParentesis(texto, ini)
-                           or (_fechaAntes(texto, ini) if (idx == 0 or nombre)
+                           or (_fechaAntes(texto, ini) if (primero_frase or nombre)
                                and not _enParentesis(texto, ini) else None))
         # fila de una tabla del informe («COMPROBANTE: CE-2020-1401 / SPI 886732 | FECHA DE
         # TRANSFERENCIA: 11/09/2020»): la fecha de la fila vale para lo que está en ella
@@ -817,7 +881,9 @@ def detectarDocumentos(parrafos: list[Parrafo], datos: dict, reglas: dict | None
         # "Convocatoria Nro. X y Acta de Reunión Nro. Y del 26 de octubre de 2019": misma fecha
         for idx in range(len(limpio) - 2, -1, -1):
             if not fechas_[idx] and fechas_[idx + 1] and re.fullmatch(
-                    r"\s*(?:,|y|e)\s*(?:el|la|los|las|del|de\s+la)?\s*", texto[limpio[idx][1]:limpio[idx + 1][0]]):
+                    r"\s*(?:,|y|e)\s*(?:el|la|los|las|del|de\s+la)?\s*(?:[a-záéíóúñ]+\s+){0,3}",
+                    # «Memorandos A y B (fecha)»: el tipo de B es el mismo «Memorandos» de A
+                    texto[limpio[idx][1]:limpio[idx + 1][0]] if limpio[idx + 1][0] > limpio[idx][1] else " y "):
                 fechas_[idx] = fechas_[idx + 1]
         for idx, (ini, fin, tipo, cod, nombre) in enumerate(limpio):
             sig = limpio[idx + 1][0] if idx + 1 < len(limpio) else len(texto)
@@ -826,7 +892,10 @@ def detectarDocumentos(parrafos: list[Parrafo], datos: dict, reglas: dict | None
                 d = agregar("", "", nombre, p, ini, fin, fechas_[idx], monto)
             else:
                 d = agregar(tipo, cod, "", p, ini, fin, fechas_[idx], monto)
-            d.amparos.append(esAmparo(texto, ini))
+            d.amparos.append(esAmparo(texto, ini, fin))
+            d.negadas.append(esNegado(texto, ini, fin))
+            if en_doc is not None and ini < en_doc[0] and not d.cita_en:
+                d.cita_en = en_doc[1]     # tabla «DOCUMENTO | CITADO EN»: cita indirecta
             ci = citaIndirecta(texto, fin)
             if ci and not d.cita_en:
                 d.cita_en = ci
@@ -839,6 +908,21 @@ def detectarDocumentos(parrafos: list[Parrafo], datos: dict, reglas: dict | None
         if convenio and re.search(r"(?i)cl[aá]usula", texto) and not re.search(r"(?i)modificatorio", texto):
             agregar("Convenio", convenio, "", p, 0, 0, None, "")
     lista = [docs[k] for k in orden]
+    # lo que el informe dice que no existe o falta, sin número y sin otra mención: no es fila
+    lista = [d for d in lista if d.codigo or not any(d.negadas) or (d.fechas and not all(d.negadas))]
+    # «oficio del 28/03/2024» y «Oficio del Prefecto del 28/03/2024» son el mismo
+    for d in [x for x in lista if x.nombre.startswith("Oficio sin número del ")]:
+        f = d.nombre.rsplit(" ", 1)[-1]
+        otro = next((x for x in lista if x is not d and x.nombre.startswith("Oficio del ")
+                     and x.nombre.endswith(" del " + f)), None)
+        if otro is not None:
+            otro.menciones += [m for m in d.menciones if m not in otro.menciones]
+            otro.asunto = otro.asunto or d.asunto
+            lista.remove(d)
+    for d in lista:     # la fecha va en el nombre: «Oficio del Prefecto del 28/03/2024»
+        m_f = re.search(r"del (\d{1,2}/\d{1,2}/\d{4})$", d.nombre)
+        if m_f and not d.fechas:
+            d.fechas = fechasDe(m_f.group(1))[:1]
     _documentosPropios(parrafos, lista)
     _completar(lista, datos)
     return [d for d in lista if d.menciones]
@@ -1033,14 +1117,14 @@ def clasificar(d: DocCitado, datos: dict) -> str:
                 return "A"
     if d.origen_sugerido in ("propio", "gad") or "visita" in nombre or "inspeccion" in nombre:
         return "E"
-    if f and fin and f > fin:
+    if f and fin and f > fin and "adenda" not in nombre:
         return "E"
     if f and susc and f < susc:
         return "A"
     if any(x in nombre for x in ("asamblea", "formato de inversion", "presupuesto participativo",
                                  "definicion de proyectos")):
         return "A"
-    if d.tipo == "Convenio" or "modificatorio" in nombre or "fiel cumplimiento" in nombre:
+    if d.tipo == "Convenio" or "modificatorio" in nombre or "adenda" in nombre or "fiel cumplimiento" in nombre:
         return "B" if "fiel cumplimiento" not in nombre else "E"
     if d.tipo in _TIPOS_EJECUCION or any(x in nombre for x in (
             "estudios", "planilla", "sercop", "avance de obra", "acta de recepcion", "acta de inicio")):
