@@ -28,7 +28,7 @@ USO
 5. "Casas..." abre casas.json, donde se ve qué casas se leen.
 
 NAVEGADOR
-- Bet593, Ecuabet y Sportbet se abren una por una en un navegador dentro del programa (más lento).
+- Bet593, Ecuabet, Sportbet, Latribet, Doradobet, Forbet y 1xBet Ecuador se abren una por una en un navegador dentro del programa (más lento).
 - Los anuncios, promociones y ventanas emergentes se cierran solos; en cookies elige lo mínimo.
 - Si una casa pide confirmar su edad o aceptar términos, se abre una ventana para que USTED lo
   confirme (el programa no lo hace por usted). "Saltar esta casa" la deja fuera.
@@ -37,7 +37,8 @@ NAVEGADOR
 - Bet593 y Ecuabet usan la plataforma Altenar: el programa entiende sus cuotas directamente.
   Ecuabet sin cuenta solo muestra sus partidos destacados, así que de ella salen pocos.
 - Sportbet manda sus datos cifrados: el programa lee las cuotas que se ven en su pantalla.
-- Betano bloquea a los programas y Betcris no tiene página en Ecuador: no se leen.
+- Betano bloquea a los programas, Betcris pide cuenta, Novibet cerró en Ecuador y Coolbet está fuera de servicio: no se leen.
+- Latribet, Doradobet y Forbet usan Altenar como Bet593; 1xBet manda su lista de fútbol en un formato propio.
 - Las casas sin lector propio se leen con un "lector general". Esos arbitrajes salen marcados
   en Revisar: confirme el partido y la cuota en la casa antes de apostar.
 - Lo que carga cada casa queda en Documentos\{NOMBRE}\respuestas\<casa> navegador.json.

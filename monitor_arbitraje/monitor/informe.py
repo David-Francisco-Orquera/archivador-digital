@@ -115,6 +115,11 @@ def guardar(res: list[Resultado], lecturas: list, ruta: Path, huecos: list | Non
     return excel.guardar(hojas, ruta)
 
 
+SIN_GRABADOR = ("Casas de Ecuador (Bet593, Ecuabet, Sportbet...): SIN DATOS. El servidor no puede leerlas porque "
+                "bloquean a los servidores; las manda el Grabador 24/7 de una PC en Ecuador, y todavía no ha "
+                "mandado nada. Este informe solo tiene casas internacionales.")
+
+
 def resumen(res: list[Resultado], lecturas: list, titulo: str, huecos: list | None = None) -> str:
     partidos = {r.partido.id for r in res}
     con = [r for r in res if r.surebets]
@@ -140,7 +145,9 @@ def resumen(res: list[Resultado], lecturas: list, titulo: str, huecos: list | No
             dudosa = " (revisar)" if a.revisar else ""
             lineas.append(f"• {hora_ec(r.momento)} {r.fase}: {r.partido.local} vs {r.partido.visita} "
                           f"{a.mercado} +{a.porcentaje:.2f} % [{casas}]{dudosa}")
-    if huecos is not None:
+    if huecos is None:      # el grabador nunca mandó nada: que se note que faltan las casas de Ecuador
+        lineas.append(SIN_GRABADOR)
+    else:
         pcs = sum(1 for x in lecturas if es_pc(x))
         if not huecos:
             lineas.append(f"Casas de Ecuador: {pcs} lecturas del grabador, sin huecos.")
