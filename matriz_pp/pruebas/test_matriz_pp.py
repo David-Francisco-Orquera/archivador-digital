@@ -873,7 +873,9 @@ def test_excel3_quita_solo_obras_todo_pagadas_y_no_rompe_totales(tmp_path, datos
     ruta = excel3.armar(p, [rep], tmp_path / "Exportados")
     original = openpyxl.load_workbook(datos["parroquias"])
     wb = openpyxl.load_workbook(ruta)
-    assert wb.sheetnames == original.sheetnames + ["QUITADAS (pagadas)", "ESTADO DE PAGO"]
+    assert wb.sheetnames == original.sheetnames + ["QUITADAS (pagadas)", "CUADROS RESUMEN", "ESTADO DE PAGO"]
+    textos_r = [c.value for f in wb["CUADROS RESUMEN"].iter_rows() for c in f]
+    assert "PRUEBA NORTE" in textos_r and any(str(t).startswith("Por pagar al cierre") for t in textos_r)
     ws = wb["PRUEBA NORTE"]
     assert [ws.cell(r, 2).value for r in (5, 6)] == ["BARRIO DOS", "BARRIO TRES"]   # la obra 1 se quitó
     assert ws["K5"].value == "=E5+G5+I5"                                              # fórmulas corridas

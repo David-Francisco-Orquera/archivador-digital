@@ -132,8 +132,8 @@ def evaluar(o, compromisos: list, p=None) -> EstadoObra:
     return e
 
 
-def evaluar_todas(p, archivos, avisos: list | None = None) -> list[EstadoObra]:
-    reps = PS.leer_varios(archivos)
+def evaluar_todas(p, archivos, avisos: list | None = None, reps: list | None = None) -> list[EstadoObra]:
+    reps = reps if reps is not None else PS.leer_varios(archivos)
     if avisos is not None:
         avisos += [a for r in reps for a in r.avisos]
     compromisos = [c for r in reps for c in r.compromisos]
@@ -150,7 +150,8 @@ def armar(p, archivos, destino) -> Path:
         raise RuntimeError("Primero traiga de SmartGob el reporte o elija los Excel que ya bajó.")
     from piezas import excel_filas
     avisos: list[str] = []
-    estados = evaluar_todas(p, archivos, avisos)
+    reps = PS.leer_varios(archivos)
+    estados = evaluar_todas(p, archivos, avisos, reps)
     wb = openpyxl.load_workbook(p.ruta_parroquias)          # con fórmulas y formato: copia fiel
     por_hoja: dict[str, list[int]] = {}
     for e in estados:
@@ -159,6 +160,7 @@ def armar(p, archivos, destino) -> Path:
     for hoja, filas in por_hoja.items():
         excel_filas.borrar_filas(wb, wb[hoja], filas)
     _hoja_quitadas(wb, [e for e in estados if e.estado == PAGADA])
+    _cuadros_resumen(wb, p, reps)
     _hoja_estado(wb, estados)
     if avisos:
         ws = wb.create_sheet("REVISAR")
@@ -197,6 +199,17 @@ def _tabla(ws, fila: int, estados: list[EstadoObra]) -> None:
         for j, v in enumerate(vals, 1):
             F._celda(ws, i, j, v, fondo=fondo, formato=F.DINERO if j in (8, 9) else None)
     ws.auto_filter.ref = f"A{fila}:{openpyxl.utils.get_column_letter(len(COLS))}{max(fila, fila + len(estados))}"
+
+
+def _cuadros_resumen(wb, p, reps) -> None:
+    """Los cuadros resumen de pagos y arrastres por parroquia y año (los mismos del Excel de pagos), para que el
+    Excel 3 no los pierda (David 18/12)."""
+    dentro, _fuera = PS.cruzar([c for r in reps for c in r.compromisos], PS.matrices_de(p))
+    if not dentro:
+        return
+    por_parroquia = {par: [c for c, _o in lista] for par, lista in dentro.items()}
+    PS._hoja_arrastres(wb, por_parroquia, reps, {r.anio: r.hasta for r in reps})
+    wb["ARRASTRES"].title = "CUADROS RESUMEN"
 
 
 def _hoja_quitadas(wb, quitadas: list[EstadoObra]) -> None:
