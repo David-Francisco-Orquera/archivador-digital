@@ -43,9 +43,11 @@ def test_enlaces_solo_pdf_y_sin_repetir():
                {"url": base + "docs/oferta.docx", "texto": "Oferta"},
                {"url": base + "PC/informacionProcesoContratacion2.cpe?id=1", "texto": "Resumen"},
                {"url": "https://otro.com/a.pdf", "texto": "afuera"},
-               {"url": base + "docs/ya.pdf", "texto": "ya decidido"}]
+               {"url": base + "docs/ya.pdf", "texto": "ya decidido"},
+               {"url": base + "bajarArchivo.cpe?Archivo=xyz", "texto": "Descargar",
+                "fila": "Contrato firmado Descargar"}]
     r = A.enlacesDeArchivos(enlaces, {base + "docs/ya.pdf"})
-    assert [e["texto"] for e in r] == ["Acta entrega recepción definitiva", "Pliego"]
+    assert [e["texto"] for e in r] == ["Acta entrega recepción definitiva", "Pliego", "Contrato firmado"]
 
 
 def test_sirve_va_a_habilitantes_y_no_es_se_borra(convenio):

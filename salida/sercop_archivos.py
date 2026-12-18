@@ -23,6 +23,8 @@ from salida.pdf_capa_texto import sanearNombre
 BUSCADOR = "https://www.compraspublicas.gob.ec/ProcesoContratacion/compras/PC/buscarProceso.cpe?sg=1"
 DOMINIO = "compraspublicas.gob.ec"
 DESCARGAS = "SERCOP_DESCARGAS"
+_GENERICO = re.compile(r"^\s*(descargar|bajar|ver|abrir|archivo|documento|clic|click|aqu[ií]|pdf|link|enlace)"
+                       r"[\w\s.:-]{0,15}$", re.I)
 _ARCHIVO = re.compile(r"bajarArchivo|Archivo=|descarg|\.pdf(\?|#|$)", re.I)
 
 
@@ -62,7 +64,12 @@ def enlacesDeArchivos(enlaces: list[dict], ya_vistos: set[str], extra: tuple[str
         if re.search(r"\.(docx?|xlsx?|zip|rar|7z|jpe?g|png|dwg)(\?|#|$)", url, re.I):
             continue                                  # solo PDF
         vistos.add(url)
-        out.append({"url": url, "texto": re.sub(r"\s+", " ", str(e.get("texto") or "")).strip()[:120]})
+        texto = re.sub(r"\s+", " ", str(e.get("texto") or "")).strip()
+        fila = re.sub(r"\s+", " ", str(e.get("fila") or "")).strip()
+        if fila and (_GENERICO.match(texto) or len(re.sub(r"[^A-Za-z0-9]", "", texto)) < 4):
+            sin = fila.replace(texto, " ").strip() if texto else fila
+            texto = re.sub(r"\s+", " ", sin) or fila      # «Descargar» no dice qué es: se usa la fila de la tabla
+        out.append({"url": url, "texto": texto[:120]})
     return out
 
 
@@ -221,9 +228,9 @@ JS_ENLACES = r"""
     else { var m=(h+' '+oc).match(/['"]([^'"]*(bajarArchivo|\.pdf|Archivo=|descarg)[^'"]*)['"]/i);
            if(m) u=new URL(m[1], doc.baseURI).href; }
    }catch(e){}
-   if(u){ var fila=a.closest ? a.closest('tr') : null;
-          if(fila && (!t || t.length<4)) t=(fila.innerText||'').replace(/\s+/g,' ').trim().slice(0,150);
-          out.push({url:u, texto:t}); }
+   if(u){ var tr=a.closest ? a.closest('tr') : null;
+          var fila=tr ? (tr.innerText||'').replace(/\s+/g,' ').trim().slice(0,150) : '';
+          out.push({url:u, texto:t, fila:fila}); }
   });
   [].slice.call(doc.querySelectorAll('iframe,frame')).forEach(function(f){ try{ rec(f.contentDocument); }catch(e){} });
  }
