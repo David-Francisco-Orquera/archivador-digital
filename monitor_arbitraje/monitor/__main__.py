@@ -4,6 +4,7 @@
   python -m monitor correr           el ciclo 24/7 (lo usa systemd)
   python -m monitor leer-ahora       una lectura de cada liga ahora mismo (gasta créditos)
   python -m monitor informe [AAAA-MM-DD]   informe de ese día (por defecto ayer) y lo manda por Telegram
+  python -m monitor grabador         dirección y clave para el grabador de la PC (casas de Ecuador) y su último envío
   python -m monitor probar-casas     ¿responden las casas de Ecuador desde este servidor? (solo mira, no salta bloqueos)
 """
 from __future__ import annotations
@@ -45,6 +46,19 @@ def probar_casas() -> int:
     return 0
 
 
+def datos_grabador(cfg) -> int:
+    from .base import Base
+    ruta = cfg.datos / "direccion_grabador.txt"
+    direccion = ruta.read_text(encoding="utf-8").strip() if ruta.exists() else "(vuelve a correr el instalador)"
+    print("En la PC de Ecuador: Buscador de arbitraje > botón «Grabador 24/7...» y escribe:")
+    print(f"  Dirección del servidor: {direccion}")
+    print(f"  Clave del grabador:     {cfg.grabador_token or '(falta: vuelve a correr el instalador)'}")
+    print("(La clave es solo para esa PC: no la compartas.)")
+    ultimo = Base(cfg.datos / "cuotas.sqlite").valor("ultimo_envio_pc")
+    print(f"Último envío recibido del grabador: {informe.hora_ec(dt.datetime.fromisoformat(ultimo)) if ultimo else 'ninguno todavía'}")
+    return 0
+
+
 def main(argv: list[str]) -> int:
     orden = argv[0] if argv else "revisar"
     cfg = config.cargar()
@@ -56,6 +70,8 @@ def main(argv: list[str]) -> int:
         return 0
     if orden == "probar-casas":
         return probar_casas()
+    if orden == "grabador":
+        return datos_grabador(cfg)
     if not cfg.clave_odds_api:
         print("Falta ODDS_API_KEY en el archivo .env")
         return 1

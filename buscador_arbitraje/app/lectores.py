@@ -31,14 +31,17 @@ AGENTE = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) BuscadorArbitraje/1.0 (solo 
 ESPERA_MINIMA = 60          # segundos entre una lectura por internet y la siguiente
 PAUSA_ENTRE_CASAS = 2       # segundos entre casa y casa
 
-VERSION_CASAS = 3
+VERSION_CASAS = 4
 CASAS_INICIALES = [
     {"casa": "Bet593", "tipo": "navegador", "activa": True, "pagina": "https://bet593.ec/altenar#/sport/66",
-     "nota": "Abre su lista de fútbol (plataforma Altenar)."},
+     "pagina_vivo": "https://bet593.ec/altenar#/live",
+     "nota": "Abre su lista de fútbol (plataforma Altenar). La página en vivo la usa el grabador (SIN PROBAR)."},
     {"casa": "Ecuabet", "tipo": "navegador", "activa": True, "pagina": "https://ecuabet.com/deportes", "ir_a_deportes": False,
-     "nota": "Plataforma Altenar. Sin cuenta solo muestra los partidos destacados."},
+     "pagina_vivo": "https://ecuabet.com/deportes#/live",
+     "nota": "Plataforma Altenar. Sin cuenta solo muestra los partidos destacados. En vivo: SIN PROBAR."},
     {"casa": "Sportbet", "tipo": "navegador", "activa": True, "pagina": "https://sportbet.ec/es/sport/sports/?sport=1",
-     "nota": "Sus datos vienen cifrados: el programa lee las cuotas que muestra la pantalla."},
+     "pagina_vivo": "https://sportbet.ec/es/sport/live/",
+     "nota": "Sus datos vienen cifrados: el programa lee las cuotas que muestra la pantalla. En vivo: SIN PROBAR."},
     {"casa": "Betano", "tipo": "pendiente", "activa": False,
      "nota": "Bloquea a los programas (Cloudflare); no se intenta saltarlo."},
     {"casa": "Betcris", "tipo": "pendiente", "activa": False, "nota": "No tiene página en Ecuador (betcris.ec no abre)."},
@@ -164,8 +167,9 @@ def _linea(*textos) -> str:
     return ""
 
 
-def leer_altenar_json(datos: dict, casa: str) -> list[Evento]:
-    """Convierte la respuesta de Altenar en eventos. Lo que no se reconoce se deja fuera (no se inventa)."""
+def leer_altenar_json(datos: dict, casa: str, vivo: bool = False) -> list[Evento]:
+    """Convierte la respuesta de Altenar en eventos. Lo que no se reconoce se deja fuera (no se inventa).
+    vivo=True también deja los partidos que se están jugando (los usa el grabador para el medio tiempo)."""
     deportes = _por_id(datos.get("sports"))
     ligas = _por_id(datos.get("champs"))
     equipos = _por_id(datos.get("competitors"))
@@ -173,7 +177,7 @@ def leer_altenar_json(datos: dict, casa: str) -> list[Evento]:
     cuotas = _por_id(datos.get("odds"))
     eventos = []
     for e in datos.get("events") or []:
-        if not isinstance(e, dict) or e.get("isLive") or e.get("live"):
+        if not isinstance(e, dict) or (not vivo and (e.get("isLive") or e.get("live"))):
             continue
         comp = [equipos.get(i, {}).get("name", "") for i in e.get("competitorIds") or []]
         if len(comp) >= 2 and all(comp[:2]):
@@ -336,7 +340,7 @@ def de_memoria(casa: str) -> tuple[list[Evento], dict] | None:
     return m[1], est
 
 
-def eventos_de_capturas(capturas: list, casa: str) -> tuple[list[Evento], int]:
+def eventos_de_capturas(capturas: list, casa: str, vivo: bool = False) -> tuple[list[Evento], int]:
     """Lo que cargó la página de la casa -> eventos. Devuelve (eventos, respuestas que se entendieron).
     Primero el lector propio (Altenar); si no entiende nada, el lector general (marcado para revisar)."""
     from . import lector_general as lg
@@ -352,7 +356,7 @@ def eventos_de_capturas(capturas: list, casa: str) -> tuple[list[Evento], int]:
                     entendidas += 1
                     eventos += evs
             elif isinstance(datos, dict) and isinstance(datos.get("events"), list) and "odds" in datos:
-                evs = leer_altenar_json(datos, casa)
+                evs = leer_altenar_json(datos, casa, vivo)
                 if evs:
                     entendidas += 1
                     eventos += evs
