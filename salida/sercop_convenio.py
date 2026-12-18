@@ -32,6 +32,7 @@ from pathlib import Path
 BASE = "https://datosabiertos.compraspublicas.gob.ec/PLATAFORMA/api/"
 ESPERA = 1.25                     # ~48 consultas por minuto (el portal admite 60)
 MAX_PAGINAS = 20
+MAX_ESTADOS = 80                 # fichas de estado que se piden como máximo
 
 # parroquias rurales de Ibarra (las de los convenios de Presupuesto Participativo)
 PARROQUIAS = {"AMBUQUI": "AMBUQUÍ", "ANGOCHAGUA": "ANGOCHAGUA", "LA CAROLINA": "LA CAROLINA",
@@ -78,13 +79,26 @@ def fichas(t: str) -> set[str]:
     return {w for w in norm(t).split() if w not in VACIAS and len(w) > 3 and not w.isdigit()}
 
 
+# palabras de acción que aparecen en casi todo proceso: no dicen QUÉ obra es
+GENERICAS = set("""CONSTRUCCION MEJORAMIENTO REHABILITACION AMPLIACION MANTENIMIENTO READECUACION ADECUACION
+IMPLEMENTACION TERMINACION CULMINACION REMODELACION INTERVENCION ADQUISICION CONTRATACION SERVICIO SERVICIOS
+ARREGLO REPARACION DOTACION ESTUDIOS ESTUDIO DISENO FISCALIZACION""".split())
+
+
+def coincidencias(obra: str, texto: str, quitar=frozenset()) -> tuple[float, list[str]]:
+    """Qué parte de las palabras que dicen QUÉ obra es están en el texto (0 a 1), y cuáles."""
+    todas = fichas(obra) - set(quitar)
+    fa = (todas - GENERICAS) or todas
+    fb = fichas(texto)
+    if not fa or not fb:
+        return 0.0, []
+    hit = sorted(w for w in fa if w in fb or any(SequenceMatcher(None, w, x).ratio() >= 0.85 for x in fb))
+    return len(hit) / len(fa), hit
+
+
 def parecido(obra: str, texto: str) -> float:
     """Qué parte de las palabras importantes de la obra están en el texto (0 a 1)."""
-    fa, fb = fichas(obra), fichas(texto)
-    if not fa or not fb:
-        return 0.0
-    hit = sum(1 for w in fa if w in fb or any(SequenceMatcher(None, w, x).ratio() >= 0.85 for x in fb))
-    return hit / len(fa)
+    return coincidencias(obra, texto)[0]
 
 
 def clave_codigo(c: str) -> str:
@@ -180,6 +194,7 @@ def datosDelConvenio(excel: str | Path | None, word: str | Path | None,
                 if p.get("objeto"):
                     textos.append(("Excel: PROCESOS_OBRAS", str(p["objeto"])))
                     d.obras.append(str(p["objeto"]).strip())
+                    d.origen.setdefault(d.obras[-1], "Excel: PROCESOS_OBRAS")
                 fechas_fin.append(_anio(p.get("fecha")))
             for e in m.get("linea") or []:
                 fechas_fin.append(_anio(e.get("fecha")))
@@ -393,8 +408,10 @@ class Cliente:
             self._anotar(f"{nombre}: el portal respondió HTTP {codigo}")
         return None
 
-    def pedir(self, params: dict, renovar: bool, detener=lambda: False) -> dict:
+    def pedir(self, params: dict, renovar: bool, detener=lambda: False, endpoint: str = "search_ocds") -> dict:
         nombre = re.sub(r"[^A-Za-z0-9_.-]", "_", "_".join(f"{k}-{v}" for k, v in sorted(params.items())))
+        if endpoint != "search_ocds":
+            nombre = endpoint + "_" + nombre
         archivo = self.crudo / f"{nombre[:150]}.json"
         if archivo.exists() and not (renovar and self._ahora() - archivo.stat().st_mtime > 86400):
             try:
@@ -406,7 +423,7 @@ class Cliente:
         if self.sin_conexion:
             self.errores.append("")
             return {"_error": "sin conexión"}
-        url = BASE + "search_ocds?" + urllib.parse.urlencode(params)
+        url = BASE + endpoint + "?" + urllib.parse.urlencode(params)
         intentos = 3 if self.llegaron else (2 if not self.errores else 1)   # sin señal del portal: no insistir
         for intento in range(intentos):
             espera = ESPERA - (time.time() - self._ultimo)
@@ -482,7 +499,10 @@ def proceso_de(p: dict) -> dict:
             "descripcion": str(_campo(p, "description")), "fecha": str(_campo(p, "date"))[:10],
             "monto": _monto(_campo(p, "amount", "budget")), "comprador": str(_campo(p, "buyerName", "buyer")),
             "proveedor": str(_campo(p, "single_provider", "suppliers")),
-            "tipo": str(_campo(p, "internal_type", "method")), "estado": str(_campo(p, "status"))}
+            "tipo": str(_campo(p, "internal_type", "method")), "estado": str(_campo(p, "status")),
+            # el título suele ser solo el código (CDC-GADPRLC-2022-001-114721): la obra está en la descripción
+            "objeto": str(_campo(p, "description")) if (not titulo.strip() or codigos_en(titulo)
+                                                         or len(fichas(titulo)) <= 1) else titulo}
 
 
 def consultas(d: DatosConvenio) -> list[dict]:
@@ -524,10 +544,12 @@ def _nivel(proc: dict, d: DatosConvenio, codigos_conv: set[str], compradores_ok:
         return DEL_CONVENIO, 1.0, ""
     texto = proc["titulo"] + " " + proc["descripcion"]
     mejor, obra = 0.0, ""
+    quitar = frozenset(norm(d.parroquia).split())
+    proc["coinciden"] = []
     for o in d.obras:
-        v = parecido(o, texto)
+        v, hit = coincidencias(o, texto, quitar)
         if v > mejor:
-            mejor, obra = v, o
+            mejor, obra, proc["coinciden"] = v, o, hit
     comp = norm(proc["comprador"])
     del_parr = comp in compradores_ok if compradores_ok else _tiene(d.parroquia, comp)
     puntos = mejor + (0.15 if del_parr else 0) + (0.1 if _tiene(d.parroquia, texto) else 0)
@@ -538,6 +560,116 @@ def _nivel(proc: dict, d: DatosConvenio, codigos_conv: set[str], compradores_ok:
     else:
         n = POCO
     return n, round(min(puntos, 0.99), 2), obra
+
+
+# ====================================================================== estado de cada proceso
+def _release(d):
+    """La ficha OCDS del proceso dentro de lo que devuelve el portal (record, releases o la ficha sola)."""
+    if isinstance(d, dict):
+        if isinstance(d.get("compiledRelease"), dict):
+            return d["compiledRelease"]
+        if "tender" in d or "awards" in d or "contracts" in d:
+            return d
+        for k in ("records", "releases", "data", "results"):
+            v = d.get(k)
+            if isinstance(v, list) and v:
+                for x in reversed(v):
+                    r = _release(x)
+                    if r:
+                        return r
+            elif isinstance(v, dict):
+                r = _release(v)
+                if r:
+                    return r
+    elif isinstance(d, list):
+        for x in reversed(d):
+            r = _release(x)
+            if r:
+                return r
+    return None
+
+
+def _fecha(v) -> str:
+    m = re.match(r"(\d{4})-(\d\d)-(\d\d)", str(v or ""))
+    return f"{m.group(3)}/{m.group(2)}/{m.group(1)}" if m else ""
+
+
+def _usd(v) -> str:
+    try:
+        return f"${float((v or {}).get('amount')):,.2f}"
+    except (TypeError, ValueError, AttributeError):
+        return ""
+
+
+SIN_ACTA_EN_DATOS = "El acta no viene en los datos abiertos: confírmela en el portal con el código."
+
+
+def estado_de(rel: dict | None, estado_busqueda: str = "") -> dict:
+    """Etapa del proceso con los datos abiertos (OCDS) del SERCOP: adjudicación, contrato y si se terminó.
+    Los datos abiertos NO traen los documentos (el acta): lo de «acta» es lo que se deduce del contrato."""
+    out = {"etapa": "", "adjudicado": "", "contrato": "", "acta": ""}
+    if not rel:
+        txt = {"complete": "Cerrado", "active": "En curso", "cancelled": "Cancelado",
+               "unsuccessful": "Desierto"}.get(str(estado_busqueda).lower(), estado_busqueda)
+        out["etapa"] = (txt + " (sin detalle)").strip() if txt else "Sin detalle del portal"
+        out["acta"] = SIN_ACTA_EN_DATOS
+        return out
+    t = rel.get("tender") or {}
+    premios = [a for a in rel.get("awards") or [] if str(a.get("status") or "active") != "cancelled"]
+    contratos = rel.get("contracts") or []
+    if premios:
+        a = premios[-1]
+        quien = ", ".join(str(x.get("name") or "") for x in a.get("suppliers") or [] if x.get("name"))
+        out["adjudicado"] = " ".join(x for x in ["Sí", ("a " + quien) if quien else "", _usd(a.get("value")),
+                                                 ("el " + _fecha(a.get("date"))) if _fecha(a.get("date")) else ""] if x)
+    else:
+        out["adjudicado"] = "No"
+    if contratos:
+        k = contratos[-1]
+        per = k.get("period") or {}
+        partes = [("firmado el " + _fecha(k.get("dateSigned"))) if _fecha(k.get("dateSigned")) else "registrado",
+                  _usd(k.get("value")), ("plazo hasta " + _fecha(per.get("endDate"))) if _fecha(per.get("endDate")) else ""]
+        out["contrato"] = "Sí, " + ", ".join(x for x in partes if x)
+    estados_k = {str(k.get("status") or "").lower() for k in contratos}
+    st = str(t.get("status") or estado_busqueda or "").lower()
+    if "terminated" in estados_k:
+        out["etapa"] = "Terminado (contrato cerrado)"
+        out["acta"] = ("Probablemente sí: el SERCOP da el contrato por terminado, lo que suele pasar después del "
+                       "acta de entrega-recepción. " + SIN_ACTA_EN_DATOS)
+    elif "active" in estados_k or contratos:
+        out["etapa"] = "En ejecución (contrato firmado)"
+        out["acta"] = "Todavía no según el SERCOP: el contrato sigue en ejecución."
+    elif st in ("cancelled", "withdrawn"):
+        out["etapa"], out["acta"] = "Cancelado", "No aplica"
+    elif st == "unsuccessful":
+        out["etapa"], out["acta"] = "Desierto", "No aplica"
+    elif premios:
+        out["etapa"] = "Adjudicado (sin contrato publicado)"
+        out["acta"] = "Todavía no: no hay contrato publicado."
+    elif st in ("active", "planning", "planned"):
+        out["etapa"], out["acta"] = "En curso (sin adjudicar)", "Todavía no"
+    elif st == "complete":
+        out["etapa"] = "Cerrado sin adjudicación publicada"
+        out["acta"] = SIN_ACTA_EN_DATOS
+    else:
+        out["etapa"] = st or "Sin estado"
+        out["acta"] = SIN_ACTA_EN_DATOS
+    return out
+
+
+def relacion(proc: dict, d: "DatosConvenio") -> str:
+    """Por qué se relaciona: lo que dicen sus documentos y lo que dice el SERCOP."""
+    if proc.get("nivel") == DEL_CONVENIO:
+        de = d.origen.get(next((c for c in d.codigos if clave_codigo(c) == clave_codigo(proc["codigo"])), ""), "")
+        return f"Mismo código que en sus documentos ({de or 'Excel/Word'})."
+    if not proc.get("obra"):
+        return "No se parece a ninguna obra de sus documentos; salió por la búsqueda."
+    de = d.origen.get(proc["obra"], "")
+    txt = (f"En sus documentos{f' ({de})' if de else ''}: «{proc['obra']}». "
+           f"En el SERCOP: «{proc.get('objeto') or proc['descripcion']}».")
+    if proc.get("coinciden"):
+        txt += " Coinciden: " + ", ".join(w.lower() for w in proc["coinciden"]) + "."
+    return txt
 
 
 def buscarProcesos(d: DatosConvenio, carpeta_cache: str | Path, abrir=urllib.request.urlopen,
@@ -609,6 +741,19 @@ def buscarProcesos(d: DatosConvenio, carpeta_cache: str | Path, abrir=urllib.req
                     en_excel="Sí" if proc["codigo"] and clave_codigo(proc["codigo"]) in codigos_conv else "No")
         procesos.append(proc)
     procesos.sort(key=lambda p: (ORDEN_NIVEL[p["nivel"]], -p["puntos"], p["fecha"]))
+
+    # estado de cada uno (adjudicado, contrato, terminado): la ficha completa del proceso
+    fallas = 0                                # si el portal no da fichas, no se insiste
+    for i, proc in enumerate(procesos, 1):
+        proc["relacion"] = relacion(proc, d)
+        rel = None
+        if proc["ocid"] and i <= MAX_ESTADOS and fallas < 3 and not (detenido or cli.sin_conexion or detener()):
+            avance(f"Revisando el estado de cada proceso: {i} de {min(len(procesos), MAX_ESTADOS)}")
+            rr = cli.pedir({"ocid": proc["ocid"]}, renovar=True, detener=detener, endpoint="record")
+            detenido = detenido or (isinstance(rr, dict) and rr.get("_error") == "detenido")
+            rel = None if (isinstance(rr, dict) and "_error" in rr) else _release(rr)
+            fallas = 0 if rel else fallas + 1
+        proc.update(estado_de(rel, proc["estado"]))
     hallados = {clave_codigo(p["codigo"]) for p in procesos if p["codigo"]}
     no_hallados = [c for c in d.codigos if clave_codigo(c) not in hallados]
     return {"procesos": procesos, "no_hallados": no_hallados, "consultas": len(qs),
@@ -628,14 +773,16 @@ def guardarExcel(d: DatosConvenio, r: dict, carpeta: str | Path) -> Path:
     ws.title = "PROCESOS SERCOP"
     azul = PatternFill("solid", fgColor="1F4E78")
     colores = {DEL_CONVENIO: "C6EFCE", MUY_PROBABLE: "E2EFDA", POSIBLE: "FFF2CC", POCO: "EDEDED"}
-    cab = [("Qué tan seguro", 22), ("Código", 26), ("Objeto (título)", 60), ("Descripción", 50),
-           ("Fecha", 11), ("Monto (USD)", 14), ("Comprador", 40), ("Proveedor", 30), ("Tipo", 22),
-           ("Estado", 16), ("¿Está en su Excel?", 12), ("Se parece a la obra", 50), ("Cómo se encontró", 30),
-           ("Nota", 40)]
+    cab = [("Qué tan seguro", 22), ("Código", 26), ("Objeto en el SERCOP", 60),
+           ("Por qué se relaciona con el convenio", 70), ("Etapa en el SERCOP", 24), ("¿Adjudicado?", 40),
+           ("¿Contrato?", 40), ("¿Acta de entrega-recepción?", 45), ("Fecha", 11), ("Monto (USD)", 14),
+           ("Comprador", 40), ("Proveedor", 30), ("Tipo", 22), ("¿Está en su Excel?", 12),
+           ("Cómo se encontró", 30), ("Nota", 40)]
     ws.append([f"PROCESOS DEL SERCOP - CONVENIO {d.convenio or ''}".strip()])
     ws.append([f"Parroquia {PARROQUIAS.get(d.parroquia, d.parroquia) or '¿?'}, años {d.desde} a {d.hasta}. "
                "Datos públicos del portal de compras (datos abiertos). Verde = mismo código que su Excel o "
-               "Word; amarillo = posible; gris = poco probable."])
+               "Word; amarillo = posible; gris = poco probable. Los datos abiertos no traen los documentos: "
+               "el acta se confirma en el portal con el código."])
     ws["A1"].font = Font(bold=True, size=12)
     ws.append([])
     ws.append([c for c, _ in cab])
@@ -645,13 +792,14 @@ def guardarExcel(d: DatosConvenio, r: dict, carpeta: str | Path) -> Path:
         c.font, c.fill = Font(bold=True, color="FFFFFF"), azul
         c.alignment = Alignment(wrap_text=True, vertical="center")
     for p in r["procesos"]:
-        ws.append([p["nivel"], p["codigo"] or p["ocid"], p["titulo"], p["descripcion"], p["fecha"], p["monto"],
-                   p["comprador"], p["proveedor"], p["tipo"], p["estado"], p["en_excel"], p["obra"],
-                   p["palabra"], p["nota"]])
+        ws.append([p["nivel"], p["codigo"] or p["ocid"], p.get("objeto") or p["descripcion"],
+                   p.get("relacion", ""), p.get("etapa", ""), p.get("adjudicado", ""), p.get("contrato", ""),
+                   p.get("acta", ""), p["fecha"], p["monto"], p["comprador"], p["proveedor"], p["tipo"],
+                   p["en_excel"], p["palabra"], p["nota"]])
         fila = ws.max_row
         ws.cell(fila, 1).fill = PatternFill("solid", fgColor=colores[p["nivel"]])
-        ws.cell(fila, 6).number_format = '#,##0.00'
-        for j in (3, 4, 12, 14):
+        ws.cell(fila, 10).number_format = '#,##0.00'
+        for j in (3, 4, 6, 7, 8, 16):
             ws.cell(fila, j).alignment = Alignment(wrap_text=True, vertical="top")
     ws.freeze_panes = "C5"
     ws.auto_filter.ref = f"A4:{get_column_letter(len(cab))}{max(ws.max_row, 4)}"
