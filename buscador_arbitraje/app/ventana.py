@@ -10,10 +10,9 @@ from PySide6.QtWidgets import (QDialog, QDoubleSpinBox, QHBoxLayout, QLabel, QPu
 
 from piezas import rutas
 from piezas import ventana_qt as vq
-from piezas.caducidad import Caducidad
 from piezas.diagnostico import Diagnostico
 
-from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, lectores, nucleo  # noqa: F401
+from . import EXE, NOMBRE, VERSION, lectores, nucleo  # noqa: F401
 
 rutas.NOMBRE = NOMBRE
 
@@ -223,12 +222,10 @@ def diagnostico(silencioso: bool) -> int:
                                                             tmp / "p.xlsx").exists())
     from . import grabador
     dg.prueba("Armar envío del grabador", lambda: len(grabador.armar_envio(
-        eventos or [], [], dt.datetime(2030, 12, 31, tzinfo=dt.timezone.utc), "PC")["eventos"]) == 6)
+        eventos or [], [], dt.datetime(2030, 12, 31, tzinfo=dt.timezone.utc), "PC")["eventos"]) == len(eventos or []) > 0)
     dg.prueba("Carpeta de trabajo", lambda: str(rutas.carpeta_trabajo()))
-    dg.prueba("Fecha de caducidad", lambda: ULTIMO_DIA)
     return dg.terminar(silencioso)
 
 
 def main() -> int:
-    return vq.arrancar(Ventana, diagnostico=diagnostico, nombre=NOMBRE,
-                       caducidad=Caducidad(NOMBRE, ULTIMO_DIA))
+    return vq.arrancar(Ventana, diagnostico=diagnostico, nombre=NOMBRE)

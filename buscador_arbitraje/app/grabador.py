@@ -350,9 +350,7 @@ def main() -> int:
     from PySide6.QtWidgets import QApplication
 
     from piezas import cierre
-    from piezas.caducidad import Caducidad, detener_si_vencio
 
-    from . import ULTIMO_DIA
     rutas.NOMBRE = NOMBRE
     log_ = rutas.configurar_log("grabador.log")
     try:
@@ -361,7 +359,6 @@ def main() -> int:
             cierre.salida_final(0)
     except Exception:  # noqa: BLE001 - nunca impedir que el grabador arranque
         log_.exception("buscar versión nueva al abrir")
-    detener_si_vencio(Caducidad(NOMBRE, ULTIMO_DIA))
     candado = QLockFile(str(rutas.carpeta_datos() / "grabador.lock"))
     if not candado.tryLock(100):
         cierre.salida_final(0)                       # ya hay un grabador trabajando
