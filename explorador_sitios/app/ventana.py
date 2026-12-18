@@ -363,7 +363,7 @@ class Ventana(vq.VentanaBase):
                   f"Sin acceso o muy grandes: {r['problemas']} (hoja «No descargado», en amarillo).",
                   f"Faltan por revisar: {r['pendiente']}" + (" → use «Continuar donde quedó»." if r["pendiente"] else "."),
                   "Árbol de pantallas (qué es trámite, reporte o solo para ver): hoja «Árbol» del mapa "
-                  "y ARBOL_DE_PANTALLAS.txt.",
+                  "y ARBOL_DE_PANTALLAS.html (ábralo con doble clic: se ve en el navegador).",
                   f"Carpeta: {r['carpeta']}"]
         self.escribir("\n".join(lineas))
         self.aviso("\n".join(lineas))
@@ -560,7 +560,7 @@ def diagnostico(silencioso: bool) -> int:
                   and f"{r['bien']} guardados")
         dg.prueba("Buscar dentro de un PDF", lambda: bool(nucleo.buscar(r["carpeta"], "cedula RUC")))
         dg.prueba("Mapa en Excel", lambda: (r["carpeta"] / "MAPA_DEL_SITIO.xlsx").exists())
-        dg.prueba("Árbol de pantallas", lambda: (r["carpeta"] / "ARBOL_DE_PANTALLAS.txt").exists())
+        dg.prueba("Árbol de pantallas", lambda: (r["carpeta"] / "ARBOL_DE_PANTALLAS.html").exists())
         dg.prueba("Nunca abre Eliminar ni Cerrar sesión", lambda: _probar_sesion(url))
         dg.prueba("Navegador interno (menús con JavaScript)", lambda: _probar_navegador(url))
         dg.prueba("Entrada con dos paneles (SmartGob)", lambda: _probar_dos_paneles(url))

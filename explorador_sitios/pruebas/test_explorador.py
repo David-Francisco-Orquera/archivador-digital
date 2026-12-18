@@ -302,6 +302,10 @@ def test_arbol_de_pantallas(tmp_path):
     txt = r["arbol"].read_text(encoding="utf-8")
     assert "    - Solicitudes [TRÁMITE] — se puede: Iniciar Solicitud" in txt and "Salir" not in txt
     assert "## Árbol de pantallas" in r["resumen"].read_text(encoding="utf-8")
+    pagina = r["arbol_html"].read_text(encoding="utf-8")
+    assert pagina.startswith("<!DOCTYPE html>") and '"nombre": "Solicitudes"' in pagina and "%DATOS%" not in pagina
+    ramas = arbol.anidar(a)
+    assert [h["nombre"] for h in ramas[0]["hijos"]] == ["Presupuesto", "Proveedores", "Pagos"]
     from openpyxl import load_workbook
     wb = load_workbook(r["excel"])
     assert wb.sheetnames[0] == "Árbol"

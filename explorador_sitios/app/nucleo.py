@@ -598,7 +598,12 @@ def exportar(carpeta: Path, idx: Indice | None = None) -> dict:
     md.write_text(texto_para_claude(filas, aj, carpeta, campos), encoding="utf-8")
     txt = carpeta / "ARBOL_DE_PANTALLAS.txt"
     txt.write_text(_encabezado_arbol(arbol) + arbol_mod.texto(arbol, limite=100000), encoding="utf-8")
-    return {"excel": xlsx, "resumen": md, "arbol": txt}
+    pagina = carpeta / "ARBOL_DE_PANTALLAS.html"          # el mismo árbol para abrirlo en el navegador
+    titulo = web.anfitrion(aj.get("inicio", "")) or carpeta.name
+    if aj.get("panel"):
+        titulo = f"{aj['panel']} ({titulo})"
+    pagina.write_text(arbol_mod.html(arbol, titulo, f"{dt.datetime.now():%d/%m/%Y %H:%M}"), encoding="utf-8")
+    return {"excel": xlsx, "resumen": md, "arbol": txt, "arbol_html": pagina}
 
 
 def _encabezado_arbol(arbol: list[dict]) -> str:
