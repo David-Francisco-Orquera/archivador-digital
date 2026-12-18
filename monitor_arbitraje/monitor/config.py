@@ -11,6 +11,11 @@ from . import CARPETA
 # Minutos respecto a la hora de inicio en que se toma una "foto" de las cuotas.
 # Medio tiempo en fútbol: empieza más o menos en el minuto 46-52 de reloj y dura 15 minutos,
 # así que las fotos de 50 y 57 minutos caen casi siempre dentro del descanso.
+# Casas de The Odds API que NO son de licencia de un solo país europeo (FR, IT, DE, SE, NL, UK) y que suelen
+# aceptar jugadores de Latinoamérica. David confirma cuáles le sirven desde Ecuador y ajusta config.json.
+CASAS_ECUADOR = ["onexbet", "pinnacle", "betonlineag", "mybookieag", "everygame", "gtbets", "betanysports",
+                 "marathonbet", "coolbet", "betsson"]
+
 MOMENTOS = {"previa_24h": -1440, "previa_1h": -60, "inicio": -3, "medio_tiempo_1": 50, "medio_tiempo_2": 57}
 
 
@@ -27,7 +32,7 @@ class Config:
                                                       "soccer_uefa_champs_league"])
     regiones: list[str] = field(default_factory=lambda: ["eu"])
     mercados: list[str] = field(default_factory=lambda: ["h2h"])
-    casas_permitidas: list[str] = field(default_factory=list)     # vacío = todas
+    casas_permitidas: list[str] = field(default_factory=lambda: list(CASAS_ECUADOR))   # vacío = todas
     momentos: dict[str, int] = field(default_factory=lambda: dict(MOMENTOS))
     tolerancia_min: int = 4             # si la foto se atrasa más que esto, se salta (salvo previa_24h)
     creditos_reserva: int = 25          # no gasta los últimos créditos del mes

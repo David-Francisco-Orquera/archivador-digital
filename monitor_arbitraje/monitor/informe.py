@@ -98,7 +98,8 @@ def guardar(res: list[Resultado], lecturas: list, ruta: Path, huecos: list | Non
     partidos = []
     for r in res:
         p = r.partido
-        txt = "SUREBET" if r.surebets else (f"no ({r.mejor_pct:.2f} %)" if r.mejor_suma else "no (faltan cuotas)")
+        txt = "SUREBET" if r.surebets else ("no (con los montos redondeados no gana)" if r.sin_ganancia else
+                                            f"no ({r.mejor_pct:.2f} %)" if r.mejor_suma else "no (faltan cuotas)")
         partidos.append([hora_ec(r.momento), r.fase, r.minuto, f"{p.local} vs {p.visita}", p.liga, hora_ec(p.inicio),
                          len(p.eventos), r.mejor_mercado, round(r.mejor_suma, 4) if r.mejor_suma else "", txt])
     lec = [[hora_ec(fecha(x["momento"])), x["liga"], x["motivo"], x["partidos"], x["costo"], x["restantes"],

@@ -57,6 +57,7 @@ class Resultado:
     surebets: list[Arbitraje]
     mejor_mercado: str = ""
     mejor_suma: float = 0.0          # la más baja; < 1 = surebet
+    sin_ganancia: int = 0            # surebets que con los montos redondeados ya no ganan (se descartan)
 
     @property
     def mejor_pct(self) -> float:
@@ -109,6 +110,8 @@ def analizar(partidos: list[Partido], momento: dt.datetime, monto: float = 100.0
         p = Partido(p.id, p.liga, p.local, p.visita, p.inicio, g.eventos)
         f, minuto = fase(momento, p.inicio)
         arbs = buscar_arbitrajes(g.eventos, monto=monto, ahora=SIEMPRE)
+        perdidas = [a for a in arbs if a.ganancia <= 0]   # David: si al redondear no queda ganancia, no sirve
+        arbs = [a for a in arbs if a.ganancia > 0]
         if extra:
             arbs = [a for a in arbs if any(x.casa in propias for x in a.apuestas)]
         for a in arbs:
@@ -122,5 +125,5 @@ def analizar(partidos: list[Partido], momento: dt.datetime, monto: float = 100.0
                 aviso = "cuotas de distinta hora: " + ", ".join(viejas) + " de diferencia; puede que no coincidieran"
                 a.revisar = "; ".join(x for x in (a.revisar, aviso) if x)
         mm, ms = mejor_suma(g.eventos, g.girados)
-        resultados.append(Resultado(p, momento, f, minuto, arbs, mm, ms))
+        resultados.append(Resultado(p, momento, f, minuto, arbs, mm, ms, len(perdidas)))
     return resultados

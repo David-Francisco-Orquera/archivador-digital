@@ -45,6 +45,7 @@ class ApiFalsa:
 
 
 def monitor(tmp_path, odds, **kw):
+    kw.setdefault("casas_permitidas", [])
     cfg = Config(clave_odds_api="x", ligas=["liga_ficticia"], datos=tmp_path, avisar_al_momento=False, **kw)
     return Monitor(cfg, Base(tmp_path / "c.sqlite"), ApiFalsa(odds))
 
@@ -222,3 +223,22 @@ def test_comandos_de_telegram(tmp_path):
     assert "todavía no" in m.responder("/grabador")
     assert "/estado" in m.responder("hola")
     assert "Monitor de arbitraje" in m.responder("/informe@MiBot")
+
+
+def test_surebet_que_con_redondeo_no_gana_se_descarta():
+    # 1/2.04 + 1/1.97 = 0.998: gana 0.2 % en teoría, pero con montos redondeados a $1 ya no
+    salidas = lambda c1, c2: {"key": c1[0].lower(), "title": c1[0], "last_update": iso(INICIO), "markets": [
+        {"key": "h2h", "outcomes": [{"name": "Equipo Ficticio A", "price": c1[1]}, {"name": "Equipo Ficticio B",
+                                                                                 "price": c2}]}]}
+    ps = oddsapi.convertir(respuesta(salidas(("CasaUno", 2.04), 1.5), salidas(("CasaDos", 1.5), 1.97)), "l")
+    r = analisis.analizar(ps, INICIO)[0]
+    assert r.mejor_suma < 1 and not r.surebets and r.sin_ganancia == 1
+
+
+def test_por_defecto_solo_casas_que_aceptan_ecuador():
+    from monitor.config import Config
+    c = Config()
+    assert "pinnacle" in c.casas_permitidas and "winamax_fr" not in c.casas_permitidas
+    ps = oddsapi.convertir(respuesta(dict(casa("Pinnacle", 2, 3, 4), key="pinnacle"),
+                                     dict(casa("Winamax (FR)", 2, 3, 4), key="winamax_fr")), "l", c.casas_permitidas)
+    assert [e.casa for e in ps[0].eventos] == ["Pinnacle"]
