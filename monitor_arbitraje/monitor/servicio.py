@@ -158,6 +158,52 @@ class Monitor:
         finally:
             b.cerrar()
 
+    # ------------------------------------------------------------ comandos de Telegram (bot propio)
+    def responder(self, texto: str) -> str:
+        orden = texto.split()[0].split("@")[0].lower() if texto.split() else ""
+        ahora = dt.datetime.now(UTC)
+        if orden == "/estado":
+            hoy = informe.dia_ecuador(ahora.astimezone(ECUADOR).date())
+            lecturas = self.base.lecturas(*hoy)
+            ult = self.base.valor("ultimo_envio_pc")
+            prox = self.base.programados(ahora, ahora + dt.timedelta(days=1))
+            return (f"Monitor de arbitraje: VIVO ({informe.hora_ec(ahora)})\n"
+                    f"Créditos que quedan: {self.creditos() if self.creditos() is not None else 'sin dato aún'}\n"
+                    f"Lecturas hoy: {sum(1 for x in lecturas if not informe.es_pc(x))} internacionales, "
+                    f"{sum(1 for x in lecturas if informe.es_pc(x))} del grabador\n"
+                    f"Partidos en las próximas 24 h: {len(prox)}\n"
+                    f"Último envío del grabador: {informe.hora_ec(fecha(ult)) if ult else 'ninguno'}")
+        if orden == "/informe":
+            return self.enviar_informe(ahora.astimezone(ECUADOR).date())
+        if orden == "/ayer":
+            return self.enviar_informe((ahora.astimezone(ECUADOR) - dt.timedelta(days=1)).date())
+        if orden == "/grabador":
+            ult = self.base.valor("ultimo_envio_pc")
+            if not ult:
+                return "El grabador de la PC todavía no ha mandado nada."
+            hace = int((ahora - fecha(ult)).total_seconds() // 60)
+            return (f"Último envío del grabador: {informe.hora_ec(fecha(ult))} (hace {hace} min). "
+                    + ("Está mandando bien." if hace <= 25 else "Parece apagado o sin internet."))
+        return ("Comandos: /estado (si está vivo y créditos), /informe (el de hoy), /ayer (el de ayer), "
+                "/grabador (si la PC de Ecuador está mandando)")
+
+    def escuchar_telegram(self) -> None:
+        b = Base(self.cfg.datos / "cuotas.sqlite")      # hilo propio: su propia conexión
+        m = Monitor(self.cfg, b, self.api)
+        desde = int(b.valor("telegram_offset") or 0)
+        while True:
+            textos, desde = telegram.leer_comandos(self.cfg.telegram_token, self.cfg.telegram_chat, desde)
+            b.poner("telegram_offset", desde)
+            for t in textos:
+                try:
+                    r = m.responder(t)
+                    if t.split()[0].lower() not in ("/informe", "/ayer"):   # esos ya se mandan solos
+                        telegram.enviar(self.cfg.telegram_token, self.cfg.telegram_chat, r)
+                except Exception:  # noqa: BLE001
+                    log.exception("Comando de Telegram")
+            if not textos:
+                time.sleep(1)
+
     def correr(self) -> None:
         log.info("Monitor de arbitraje arrancó. Ligas: %s", ", ".join(self.cfg.ligas))
         if self.cfg.grabador_token:
@@ -166,6 +212,10 @@ class Monitor:
                          al_recibir=self._al_recibir).arrancar()
             except OSError:
                 log.exception("No pude abrir el receptor del grabador")
+        if self.cfg.telegram_comandos and self.cfg.telegram_token and self.cfg.telegram_chat:
+            import threading
+            threading.Thread(target=self.escuchar_telegram, daemon=True, name="telegram").start()
+            log.info("Comandos de Telegram activados")
         while True:
             try:
                 self.paso()

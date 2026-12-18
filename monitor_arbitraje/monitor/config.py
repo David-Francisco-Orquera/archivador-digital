@@ -19,6 +19,8 @@ class Config:
     clave_odds_api: str = ""
     telegram_token: str = ""
     telegram_chat: str = ""
+    telegram_comandos: bool = False     # True solo si el monitor tiene su PROPIO bot (si no, le quita los
+                                        # mensajes al bot de inversiones)
     grabador_token: str = ""            # clave que usa el grabador de la PC para mandar cuotas (en .env)
     puerto_receptor: int = 8091
     ligas: list[str] = field(default_factory=lambda: ["soccer_epl", "soccer_spain_la_liga",
@@ -65,5 +67,6 @@ def cargar(carpeta: Path = CARPETA) -> Config:
     c.telegram_token = env.get("TELEGRAM_TOKEN", c.telegram_token)
     c.telegram_chat = env.get("TELEGRAM_CHAT", c.telegram_chat)
     c.grabador_token = env.get("GRABADOR_TOKEN", c.grabador_token)
+    c.telegram_comandos = env.get("TELEGRAM_COMANDOS", "").strip().lower() in ("si", "sí", "1", "true")
     c.datos.mkdir(parents=True, exist_ok=True)
     return c

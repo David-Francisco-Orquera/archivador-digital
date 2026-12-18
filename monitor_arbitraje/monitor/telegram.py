@@ -38,3 +38,21 @@ def enviar_archivo(token: str, chat: str, ruta: Path, texto: str = "") -> bool:
     partes.append(f"--{limite}--\r\n".encode())
     return _post(f"https://api.telegram.org/bot{token}/sendDocument", b"".join(partes),
                  f"multipart/form-data; boundary={limite}")
+
+
+def leer_comandos(token: str, chat: str, desde: int, espera: int = 25) -> tuple[list[str], int]:
+    """Mensajes nuevos de ESE chat (los demás se ignoran). Devuelve (textos, siguiente offset).
+    OJO: solo un programa puede leer los mensajes de un bot; por eso esto se usa solo con un bot propio."""
+    url = f"https://api.telegram.org/bot{token}/getUpdates?timeout={espera}&offset={desde}"
+    try:
+        with urllib.request.urlopen(url, timeout=espera + 10) as r:
+            datos = json.loads(r.read().decode("utf-8"))
+    except Exception:  # noqa: BLE001
+        return [], desde
+    textos, siguiente = [], desde
+    for u in datos.get("result") or []:
+        siguiente = max(siguiente, int(u.get("update_id", 0)) + 1)
+        m = u.get("message") or {}
+        if str((m.get("chat") or {}).get("id")) == str(chat) and m.get("text"):
+            textos.append(m["text"].strip())
+    return textos, siguiente

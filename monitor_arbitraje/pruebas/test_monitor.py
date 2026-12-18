@@ -213,3 +213,12 @@ def test_huecos_del_grabador(tmp_path):
         == [(20, 200)]
     texto = informe.resumen([], lecturas, "t", h)
     assert "sin datos" in texto
+
+
+def test_comandos_de_telegram(tmp_path):
+    m = monitor(tmp_path, respuesta(casa("CasaUno", 2, 3, 4)))
+    m.base.poner("restantes", 321)
+    assert "VIVO" in m.responder("/estado") and "321" in m.responder("/estado")
+    assert "todavía no" in m.responder("/grabador")
+    assert "/estado" in m.responder("hola")
+    assert "Monitor de arbitraje" in m.responder("/informe@MiBot")
