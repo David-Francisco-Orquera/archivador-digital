@@ -1145,3 +1145,26 @@ def test_reparar_totales_escritos_a_mano(tmp_path):
     assert a["G5"].tipo == "decidir" and "60" in a["G5"].motivo and a["G5"].despues == "=SUM(G3:G4)"
     assert a["E6"].despues == "=E5" and a["G6"].despues == "=G5"
     assert "I4" not in a                                             # ya era fórmula
+
+
+def test_total_general_que_deja_obras_sueltas_afuera(tmp_path):
+    from app import lectura, reparar
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "PRUEBA"
+    ws.append(["PRESUPUESTO PARTICIPATIVO"])
+    ws.append(["OBRAS"])
+    ws.append(["No.", "Barrio", "Obra", "SECTOR", 2025, "OBSERVACIONES", 2026, "OBSERVACIONES", "TOTAL"])
+    ws.append([1, "BARRIO UNO", "Casa comunal", "X", 100, None, 50, None, "=E4+G4"])
+    ws.append([2, "BARRIO DOS", "Cancha", "X", 200, None, 0, None, "=E5+G5"])
+    ws.append(["TOTAL OBRAS", None, None, None, 300, None, "=SUM(G4:G5)"])          # escrito en E: se corrige
+    ws.append([3, "PARROQUIA", "10% grupos prioritarios", "SOCIAL", 30, None, 0, None, "=E7+G7"])   # obra suelta
+    ws.append(["PLANIFICACIÓN", None, None, "SECTOR", 2025, "OBSERVACIÓN", 2026, "OBSERVACIONES"])
+    ws.append([4, "SAN GERÓNIMO", "Terreno", "PLANIF", 0, None, 0, None, "=E9+G9"])  # suelta, en 0
+    ws.append([None, None, "TOTAL GENERAL", None, "=E6", None, "=G6+G7+G9"])
+    wb.save(tmp_path / "m.xlsx")
+    obras, _ = lectura.leer_parroquias(tmp_path / "m.xlsx")
+    a = {x.celda: x for x in reparar.diagnosticar(tmp_path / "m.xlsx", obras)}
+    assert a["E10"].tipo == "decidir" and a["E10"].despues == "=E6+E7+E9" and "30.00" in a["E10"].motivo
+    assert "G10" not in a                                     # ya suma todo
+    assert a["E6"].tipo == "auto" and a["E6"].despues == "=SUM(E4:E5)"

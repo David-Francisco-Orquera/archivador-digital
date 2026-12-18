@@ -23,6 +23,7 @@ from .lectura import norm
 
 _REF = re.compile(r"(?<![A-Z0-9_$!])\$?([A-Z]{1,3})\$?(\d+)(?![\d(])")
 _SUMA = re.compile(r"^=\s*SUM\(\s*\$?([A-Z]{1,3})\$?(\d+)\s*:\s*\$?([A-Z]{1,3})\$?(\d+)\s*\)\s*$", re.I)
+_SUMA_EN = re.compile(r"SUM\(\s*\$?([A-Z]{1,3})\$?(\d+)\s*:\s*\$?([A-Z]{1,3})\$?(\d+)\s*\)")
 _TERMINOS = re.compile(r"^=\s*([A-Z]{1,3}\d+|#REF!)(\s*\+\s*([A-Z]{1,3}\d+|#REF!))*\s*$")
 HOJA_CAMBIOS = "CAMBIOS MATRIZ PP"
 
@@ -279,25 +280,87 @@ def _totales_escritos(ws, wv, obras, nuevo) -> None:
             refs = [f"{get_column_letter(c)}{o.fila}" for c in sorted(o.col_valor.values())]
             proponer(ws.cell(o.fila, ct), "=" + "+".join(refs), refs)
     cols = sorted(set(cols_valor) | {c for c in col_tot.values() if c})
+    seccion = {o.fila: o.seccion for o in obras}
     totales = _filas_total(ws)
-    previo, secciones = 0, []
+    de_total: dict[int, list[int]] = {}               # fila de total de sección -> sus obras
+    previo, partes, inicio_general = 0, [], 0          # partes: filas que debe sumar el TOTAL GENERAL (totales de sección y obras sueltas)
     for t in sorted(totales):
         general = "GENERAL" in totales[t] or "PARROQUIAL" in totales[t]
+        entre = [r for r in filas_obra if previo < r < t]
         if general:
-            if secciones:
+            partes += [r for r in entre if r not in partes]                 # obras sueltas justo antes del total
+            if partes:
                 for c in cols:
-                    le = get_column_letter(c)
-                    refs = [f"{le}{s}" for s in secciones]
-                    proponer(ws.cell(t, c), "=" + "+".join(refs), refs)
-            secciones = []
+                    _total_general(ws, wv, ws.cell(t, c), [r for r in filas_obra if inicio_general < r < t],
+                                   sorted(set(partes)), de_total, proponer, nuevo)
+            partes, inicio_general = [], t
         else:
-            mias = [r for r in filas_obra if previo < r < t]
+            # la sección del total = las obras seguidas de la MISMA sección que la última obra antes del total
+            mias = []
+            for r in reversed(entre):
+                if mias and seccion.get(r) != seccion.get(mias[-1]):
+                    break
+                mias.append(r)
+            mias.reverse()
             if mias:
-                secciones.append(t)
+                de_total[t] = mias
+                partes += [r for r in entre if r < mias[0]]                  # obras sueltas antes de la sección
+                partes.append(t)
                 for c in cols:
                     le = get_column_letter(c)
                     proponer(ws.cell(t, c), f"=SUM({le}{mias[0]}:{le}{mias[-1]})", [f"{le}{r}" for r in mias])
+            else:
+                partes.append(t)
         previo = t
+
+
+def _cubre(ws, formula: str, col: str, de_total: dict, nivel: int = 0) -> set[int]:
+    """Filas (de la columna col) que suma una fórmula, entrando en los subtotales que nombra. Un total de sección
+    cubre TODAS las obras de su sección (de_total), aunque hoy esté escrito o le falte alguna: eso se corrige aparte."""
+    filas: set[int] = set()
+    for m in _SUMA_EN.finditer(formula.upper()):
+        if m.group(1) == col and m.group(3) == col:
+            filas |= set(range(int(m.group(2)), int(m.group(4)) + 1))
+    sin_rangos = _SUMA_EN.sub("", formula.upper())
+    for m in _REF.finditer(sin_rangos):
+        if m.group(1) != col:
+            continue
+        r = int(m.group(2))
+        filas.add(r)
+        v = ws[f"{col}{r}"].value
+        if r in de_total:
+            filas |= set(de_total[r])
+        elif nivel < 2 and _es_formula(v):
+            filas |= _cubre(ws, v, col, de_total, nivel + 1)
+    return filas
+
+
+def _total_general(ws, wv, celda, entre_obras, partes, de_total, proponer, nuevo) -> None:
+    """TOTAL GENERAL: debe sumar TODAS las obras de la hoja (por sus subtotales o directo).
+    Escrito a mano -> fórmula (totales de sección + obras sueltas). Fórmula que deja obras afuera -> se le agregan."""
+    le = celda.column_letter
+    if not _es_formula(celda.value):
+        refs = [f"{le}{r}" for r in partes]
+        proponer(celda, "=" + "+".join(refs), refs)
+        return
+    cubiertas = _cubre(ws, celda.value, le, de_total)
+    faltan = [f"{le}{r}" for r in entre_obras if r not in cubiertas]
+    if not faltan:
+        return
+    formula = celda.value + "+" + "+".join(faltan)
+    if any(_es_formula(ws[x].value) and wv[x].value is None for x in faltan):
+        dinero = None
+    else:
+        dinero = round(sum(_num(wv[x].value) or 0 for x in faltan), 2)
+    if dinero == 0:
+        nuevo(tipo="auto", hoja=ws.title, celda=celda.coordinate, antes=celda.value, despues=formula,
+              motivo=f"El TOTAL GENERAL no sumaba {', '.join(faltan)} (hoy en 0, el total no cambia; si algún día "
+                     "tienen valor, ya se sumará).")
+    else:
+        nuevo(tipo="decidir", hoja=ws.title, celda=celda.coordinate, antes=celda.value, despues=formula,
+              motivo=f"El TOTAL GENERAL no suma {', '.join(faltan)}"
+                     + (f", que tienen ${dinero:,.2f}" if dinero is not None else "")
+                     + ". Recomendado: agregarlas.", opciones=("sugerencia", "dejar"))
 
 
 def reparar(ruta, destino, arreglos: list[Arreglo], decisiones: dict | None = None) -> tuple[Path, list[dict]]:
