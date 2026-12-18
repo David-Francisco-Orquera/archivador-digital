@@ -303,3 +303,22 @@ def test_respuesta_que_no_es_json(tmp_path):
     r = cli.pedir({"year": 2021, "search": "X", "page": 1}, renovar=False)
     assert r == {"_error": "sin respuesta"} and cli.llegaron
     assert any("mantenimiento" in t for t in cli.detalles)
+
+
+@pytest.mark.skipif(__import__("os").name != "nt", reason="curl y PowerShell de Windows")
+def test_caminos_de_windows_de_verdad():
+    """En la PC de prueba (Windows): curl.exe y PowerShell traen una página real con su código HTTP."""
+    for fn in (S._curl, S._powershell):
+        codigo, cuerpo = fn("https://api.github.com/zen")
+        assert codigo == 200 and cuerpo.strip(), fn.__name__
+        codigo, _ = fn("https://api.github.com/esto-no-existe-404")
+        assert codigo == 404, fn.__name__
+    # el portal del SERCOP desde la PC de prueba (fuera de Ecuador puede no contestar): solo se informa
+    url = S.BASE + "search_ocds?year=2021&search=ADOQUINADO&buyer=IBARRA&page=1"
+    for nombre, fn in (("Python", S.Cliente(__import__("tempfile").mkdtemp(), externos=[])._urllib),
+                       ("curl", S._curl), ("PowerShell", S._powershell)):
+        try:
+            codigo, cuerpo = fn(url)
+            __import__("warnings").warn(f"SERCOP por {nombre}: HTTP {codigo}, {len(cuerpo)} bytes, {cuerpo[:80]!r}")
+        except Exception as e:  # noqa: BLE001
+            __import__("warnings").warn(f"SERCOP por {nombre}: {S._texto_error(e)}")
