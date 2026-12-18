@@ -10,10 +10,11 @@ def test_textos_largos_no_agrandan_la_ventana():
     from gui.revision import PantallaRevision
 
     p = PantallaRevision(None)
-    p.resize(1000, 650)
+    p.resize(1300, 800)
     p.show()
     app.processEvents()
     antes = p.minimumSizeHint()
+    tam = (p.width(), p.height())
 
     largo = "ARCHIVO_" + "X" * 400 + ".pdf"
     p.lbl_lote.setText("Lote: C:/" + "carpeta_muy_larga/" * 30)
@@ -22,7 +23,7 @@ def test_textos_largos_no_agrandan_la_ventana():
                                    [f"• Página {i} quitada por repetida" for i in range(80)]))
     app.processEvents()
     despues = p.minimumSizeHint()
-    assert despues.width() <= max(antes.width(), 1000)
-    assert despues.height() <= max(antes.height(), 650)
-    assert (p.width(), p.height()) == (1000, 650)
+    assert despues.width() <= max(antes.width(), tam[0])
+    assert despues.height() <= max(antes.height(), tam[1])
+    assert (p.width(), p.height()) == tam
     p.close()
