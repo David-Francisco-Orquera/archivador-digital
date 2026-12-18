@@ -4,7 +4,11 @@
 (`app/excel3.py`): cada obra se busca en todo lo bajado de SmartGob (contrato/convenio/proceso escrito en la matriz;
 si no, barrio + nombre en la certificación). La fila se quita SOLO si está TODO pagado (último año de cada
 contrato: pagado = comprometido; nada solo certificado; sin valor en la matriz en un año más nuevo). Hojas extra:
-QUITADAS (pagadas) y ESTADO DE PAGO. El detalle PAGOS PP SmartGob de abajo se sigue armando al lado.
+QUITADAS (pagadas) y ESTADO DE PAGO.
+3.27: años CERRADOS (2023, 2024) en PDF «Auxiliar presupuestario de gastos por compromiso» (`app/auxiliar_pdf.py`,
+pago neto: retenciones ≤15 % se toman como pagadas; texto en caché en SmartGob\\pdf leidos). SmartGob solo para 2025-2026.
+Dos reportes del mismo año y partida que no coinciden → hoja REVISAR. Contrato con LIQUIDACIÓN y todo lo planillado
+pagado = pagado. El detalle PAGOS PP SmartGob de abajo se sigue armando al lado.
 
 Estado (3.4): ya funciona con el reporte real de SmartGob «Reporte auxiliar presupuestario de egresos por
 certificación y por compromiso» (`app/smartgob.py` lo baja, `app/pagos_smartgob.py` lo lee y arma el Excel

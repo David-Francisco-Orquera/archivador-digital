@@ -187,7 +187,8 @@ class Ventana(vq.VentanaBase):
         b_csv.clicked.connect(lambda: self.elegir("sercop"))
         self.tarjetas["smartgob"].boton.clicked.connect(self.traer_smartgob)
         b_sg = self.tarjetas["smartgob"].agregar_boton("Usar archivos...")
-        b_sg.setToolTip("Si ya bajó usted el Excel del reporte desde SmartGob")
+        b_sg.setToolTip("Agrega reportes que ya tiene: Excel de SmartGob o el PDF «Auxiliar presupuestario de gastos "
+                        "por compromiso» de años cerrados (2023, 2024). Se suman a los que ya bajó")
         b_sg.clicked.connect(lambda: self.elegir("smartgob"))
         b_us = self.tarjetas["smartgob"].agregar_boton("Mi usuario...")
         b_us.setToolTip("Guarda su usuario y clave de SmartGob solo en esta computadora (cifrados con Windows)")
@@ -419,11 +420,12 @@ class Ventana(vq.VentanaBase):
                 return
             self.aj["fi"] = r
         elif clave == "smartgob":
-            r, _ = QFileDialog.getOpenFileNames(self, "Elegir los Excel del reporte de SmartGob",
-                                                str(smartgob.carpeta()), "Excel (*.xlsx *.xls)")
+            r, _ = QFileDialog.getOpenFileNames(self, "Agregar reportes: Excel de SmartGob o PDF de años cerrados",
+                                                str(smartgob.carpeta()), "Excel o PDF (*.xlsx *.xls *.pdf)")
             if not r:
                 return
-            self.aj["smartgob"] = r
+            # se AGREGAN a los que ya tiene (los bajados de SmartGob y los PDF de 2023, 2024...)
+            self.aj["smartgob"] = sorted({str(x) for x in self._ruta("smartgob") if Path(x).exists()} | set(r))
             self.campos[clave].setText(self._texto_ruta(clave))
             guardar_ajustes(self.aj)
             return self.refrescar_tarjetas()

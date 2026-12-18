@@ -241,7 +241,12 @@ _CABECERAS = {"FECHA": "fecha", "CODIGO DE DOCUMENTO": "doc", "INFORMACION PLANI
 
 
 def leer_reporte(ruta, filas: list[list] | None = None) -> Reporte:
-    """Lee un reporte. `filas` permite pasar las filas ya leídas (pruebas)."""
+    """Lee un reporte. `filas` permite pasar las filas ya leídas (pruebas). Un PDF es el auxiliar de un año cerrado
+    (2023, 2024): lo lee auxiliar_pdf."""
+    if filas is None:
+        from . import auxiliar_pdf
+        if auxiliar_pdf.es_pdf(ruta):
+            return auxiliar_pdf.leer(ruta)
     filas = filas if filas is not None else filas_de_xlsx(ruta)
     rep = Reporte(Path(ruta))
     col: dict[str, int] = {}
@@ -385,6 +390,24 @@ def _comprobar(rep: Reporte) -> None:
                                   f"el reporte dice $ {tot[k]:,.2f}")
 
 
+def _coinciden(viejo: Reporte, nuevo: Reporte, partida: str) -> None:
+    """Dos reportes del mismo año y partida (p. ej. el auxiliar que le dieron y el que bajó el programa) deben decir
+    lo mismo; si no, se avisa (vale el más nuevo)."""
+    def tot(r):
+        cs = [c for c in r.compromisos if _codigo(c.partida) == partida]
+        return [round(sum(getattr(c, k) for c in cs), 2) for k in ("comprometido", "devengado", "pagado")]
+    a, b = tot(viejo), tot(nuevo)
+    if a == [0.0, 0.0, 0.0] or b == [0.0, 0.0, 0.0]:
+        return
+    dif = [n for n, x, y in zip(("comprometido", "devengado", "pagado"), a, b) if abs(x - y) > 1]
+    if dif:
+        nuevo.avisos.append(f"{nuevo.anio} {nuevo.parroquia_de.get(partida, partida)}: «{viejo.ruta.name}» y "
+                            f"«{nuevo.ruta.name}» NO coinciden en " + ", ".join(
+                                f"{n} ($ {x:,.2f} / $ {y:,.2f})" for n, x, y in
+                                zip(("comprometido", "devengado", "pagado"), a, b) if n in dif)
+                            + f". Se usó «{nuevo.ruta.name}» (el más nuevo).")
+
+
 def leer_varios(archivos) -> list[Reporte]:
     """Lee varios reportes. Si dos traen el mismo año y la misma partida, vale el más nuevo."""
     reps = []
@@ -402,6 +425,9 @@ def leer_varios(archivos) -> list[Reporte]:
     duenio: dict[tuple, Reporte] = {}
     for r in reps:
         for p in r.parroquia_de:
+            antes = duenio.get((r.anio, p))
+            if antes is not None:
+                _coinciden(antes, r, p)
             duenio[(r.anio, p)] = r
     for r in reps:
         r.compromisos = [c for c in r.compromisos if duenio.get((r.anio, _codigo(c.partida))) is r]

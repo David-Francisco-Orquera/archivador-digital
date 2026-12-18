@@ -1042,3 +1042,79 @@ def test_servidor_entrega_pagos_y_avisa_si_cambian(datos, tmp_path):
         assert b"vistaPagos" in urllib.request.urlopen(base + "/app.js", timeout=10).read()
     finally:
         s.apagar()
+
+
+# ------------------------------------------------------------------ años cerrados en PDF (David 18/12)
+_PDF_2023 = """GOBIERNO AUTONOMO SAN MIGUEL DE IBARRA
+AUXILIAR PRESUPUESTARIO DE GASTOS POR COMPROMISO
+Período: 01/01/2023 al 31/12/2023
+Fecha Concepto Referencia Reformas Codificado Compromiso Compromiso Devengado Devengado Pago Pago Saldo por
+Período Acumulado Período Acumulado Período Acumulado Devengar
+Denominación: 00.00.F211.312.730605.099.10.A13|PRESUPUESTO PARTICIPATIVO PARROQUIA PRUEBA NORTE Asignación inicial: 1,000.00
+28/02/2023 SERVICIO DE RENTAS INTERNAS DEL ECUADOR.- LIQUIDACION DE C EGRESO/2023/1006 0.00 9,000.00 0.00 0.00 0.00 0.00 20.00 20.00 0.00
+OBLIGACIONES TRIBUTARIAS
+COMPROMISO-000035
+16/01/2023 CONTRATO NO. DA-UEC-2099-001 CONSTRUCCIÓN DE CASA TR-000136 0.00 9,000.00 3,000.00 3,000.00 0.00 0.00 0.00 20.00 3,000.00
+COMUNAL BARRIO UNO
+10/03/2023 CONTRATO NO. DA-UEC-2099-001 PLANILLA 7 COMP_FACT/2023/0690 0.00 9,000.00 0.00 3,000.00 2,500.00 2,500.00 0.00 20.00 500.00
+06/03/2026 15:51 Página: 1/ 2 CYEPEZ
+GOBIERNO AUTONOMO SAN MIGUEL DE IBARRA
+13/03/2023 CONTRATO NO. DA-UEC-2099-001 PAGO PLANILLA 7 Y C EGRESO/2023/0607 0.00 9,000.00 0.00 3,000.00 0.00 2,500.00 2,400.00 2,420.00 500.00
+LIQUIDACIÓN DEL CONTRATO
+COMPROMISO-000052
+18/01/2023 CUBIERTA DE CANCHA BARRIO TRES TR-000190 0.00 9,000.00 500.00 3,500.00 0.00 2,500.00 0.00 2,420.00 1,000.00
+06/03/2023 CUBIERTA DE CANCHA BARRIO TRES PLANILLA 1 COMP_FACT/2023/0666 0.00 9,000.00 0.00 3,500.00 300.00 2,800.00 0.00 2,420.00 700.00
+07/03/2023 CUBIERTA DE CANCHA BARRIO TRES PLANILLA 1 C EGRESO/2023/0540 0.00 9,000.00 0.00 3,500.00 0.00 2,800.00 290.00 2,710.00 700.00
+06/03/2026 15:51 Página: 2/ 2 CYEPEZ""".splitlines()
+
+
+def test_auxiliar_pdf_de_anios_cerrados(tmp_path):
+    from app import auxiliar_pdf as A
+    rep = A.leer(tmp_path / "Auxiliar Gastos 2023.pdf", _PDF_2023)
+    assert (rep.anio, rep.desde, rep.hasta) == (2023, "2023-01-01", "2023-12-31")
+    assert rep.avisos == []                                    # cuadra con los acumulados de la partida
+    casa, cancha = rep.compromisos
+    assert casa.parroquia == "PRUEBA NORTE" and casa.contrato == "DA-UEC-2099-001"
+    assert casa.compromiso == "000035-2023" and "COMUNAL BARRIO UNO" in casa.descripcion
+    assert (casa.comprometido, casa.devengado, casa.pagado) == (3000.0, 2500.0, 2500.0)   # 100 de retenciones
+    assert any(m["doc"] == "RETENCIONES" and m["pagado"] == 100.0 for m in casa.movimientos)
+    assert "LIQUIDACIÓN" in casa.movimientos[-2]["descripcion"]      # el concepto sigue en la línea de abajo
+    assert (cancha.comprometido, cancha.devengado, cancha.pagado) == (500.0, 300.0, 300.0)
+
+
+def test_excel3_usa_pdf_y_contrato_liquidado_cuenta_como_pagado(tmp_path, datos):
+    from app import excel3, nucleo
+    from app import pagos_smartgob as P
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
+    pdf = tmp_path / "Auxiliar Gastos 2023.pdf"
+    pdf.write_bytes(b"%PDF-1.4 ficticio")
+    import app.auxiliar_pdf as A
+    orig = A.lineas
+    A.lineas = lambda ruta: _PDF_2023
+    try:
+        rep25 = _reporte_obras(tmp_path / "aux 2025.xlsx", 2025, [
+            ("0000001", "AH/ 001 CASA COMUNAL", "PAGO.- CONTRATO NO. DA-UEC-2099-001", 3000.0, 3000.0)])
+        reps = P.leer_varios([str(pdf), rep25])
+        assert {r.anio for r in reps} == {2023, 2025}
+        estados = {e.obra.numero: e for e in excel3.evaluar_todas(p, [str(pdf), rep25])}
+    finally:
+        A.lineas = orig
+    assert estados["1"].estado == excel3.PAGADA                   # 2025 todo pagado (y 2023 liquidado)
+    assert estados["3"].estado == excel3.FALTA                    # cancha: 200 sin planillar, sin liquidación
+    c = next(c for r in reps for c in r.compromisos if c.contrato == "DA-UEC-2099-001" and c.anio == 2023)
+    assert excel3._liquidado([c])
+
+
+def test_dos_reportes_del_mismo_anio_que_no_coinciden_se_avisan(tmp_path):
+    from app import pagos_smartgob as P
+    a = _reporte_obras(tmp_path / "a 2025.xlsx", 2025, [("0000001", "AH/ 001 X", "CONTRATO NO. DA-UEC-2099-001",
+                                                           100.0, 100.0)])
+    b = _reporte_obras(tmp_path / "b 2025.xlsx", 2025, [("0000001", "AH/ 001 X", "CONTRATO NO. DA-UEC-2099-001",
+                                                           100.0, 60.0)])
+    import os
+    os.utime(b, (os.path.getmtime(a) + 10, os.path.getmtime(a) + 10))
+    reps = P.leer_varios([a, b])
+    avisos = [x for r in reps for x in r.avisos]
+    assert any("NO coinciden" in x and "pagado" in x for x in avisos)
+    c = P.leer_varios([a, a])
+    assert not [x for r in c for x in r.avisos]

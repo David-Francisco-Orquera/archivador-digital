@@ -78,6 +78,15 @@ def _grupos(lista) -> dict:
     return g
 
 
+def _liquidado(del_anio) -> bool:
+    """Todo lo planillado está pagado y hay planilla o ajuste de LIQUIDACIÓN: el saldo que queda del compromiso no se
+    paga (se libera), así que el contrato está cerrado."""
+    if any(c.sin_pagar > PS.TOL for c in del_anio):
+        return False
+    textos = [m.get("descripcion", "") for c in del_anio for m in c.movimientos] + [c.descripcion for c in del_anio]
+    return any("LIQUIDACI" in L.norm(t) for t in textos)
+
+
 def evaluar(o, compromisos: list, p=None) -> EstadoObra:
     e = EstadoObra(o)
     codigos = _codigos_de(p, o) if p is not None else set()
@@ -90,7 +99,7 @@ def evaluar(o, compromisos: list, p=None) -> EstadoObra:
         e.detalle = "No aparece en lo bajado de SmartGob" + (f" (buscado: {', '.join(sorted(codigos))})" if codigos else "")
         return e
     e.compromisos = hallados
-    pendientes, ultimo_anio = [], 0
+    pendientes, liquidados, ultimo_anio = [], [], 0
     for clave, lista in sorted(_grupos(hallados).items()):
         anio = max(c.anio for c in lista)
         ultimo_anio = max(ultimo_anio, anio)
@@ -106,7 +115,10 @@ def evaluar(o, compromisos: list, p=None) -> EstadoObra:
         elif comp <= PS.TOL:
             pendientes.append(f"{clave}: compromiso en cero en {anio}")
         elif pag < comp - PS.TOL:
-            pendientes.append(f"{clave}: pagado $ {pag:,.2f} de $ {comp:,.2f} en {anio}, faltan $ {comp - pag:,.2f}")
+            if _liquidado(del_anio):
+                liquidados.append(f"{clave} liquidado en {anio} (saldo de $ {comp - pag:,.2f} sin planillar)")
+            else:
+                pendientes.append(f"{clave}: pagado $ {pag:,.2f} de $ {comp:,.2f} en {anio}, faltan $ {comp - pag:,.2f}")
     anios_matriz = [a for a, v in (o.valores or {}).items() if (L.num(v) or 0) > 0]
     if not pendientes and anios_matriz and max(anios_matriz) > ultimo_anio:
         pendientes.append(f"la matriz tiene valor en {max(anios_matriz)} y en SmartGob lo pagado llega hasta {ultimo_anio}")
@@ -116,12 +128,14 @@ def evaluar(o, compromisos: list, p=None) -> EstadoObra:
     else:
         e.estado = PAGADA
         e.detalle = (f"Todo pagado: $ {e.pagado:,.2f} de $ {e.comprometido:,.2f} comprometido "
-                     f"({', '.join(sorted(_grupos(hallados)))})")
+                     f"({', '.join(sorted(_grupos(hallados)))})" + (f"; {'; '.join(liquidados)}" if liquidados else ""))
     return e
 
 
-def evaluar_todas(p, archivos) -> list[EstadoObra]:
+def evaluar_todas(p, archivos, avisos: list | None = None) -> list[EstadoObra]:
     reps = PS.leer_varios(archivos)
+    if avisos is not None:
+        avisos += [a for r in reps for a in r.avisos]
     compromisos = [c for r in reps for c in r.compromisos]
     if not compromisos:
         raise RuntimeError("En los Excel de SmartGob no encontré certificaciones ni compromisos. Deben ser el «Reporte "
@@ -135,7 +149,8 @@ def armar(p, archivos, destino) -> Path:
     if not archivos:
         raise RuntimeError("Primero traiga de SmartGob el reporte o elija los Excel que ya bajó.")
     from piezas import excel_filas
-    estados = evaluar_todas(p, archivos)
+    avisos: list[str] = []
+    estados = evaluar_todas(p, archivos, avisos)
     wb = openpyxl.load_workbook(p.ruta_parroquias)          # con fórmulas y formato: copia fiel
     por_hoja: dict[str, list[int]] = {}
     for e in estados:
@@ -145,6 +160,12 @@ def armar(p, archivos, destino) -> Path:
         excel_filas.borrar_filas(wb, wb[hoja], filas)
     _hoja_quitadas(wb, [e for e in estados if e.estado == PAGADA])
     _hoja_estado(wb, estados)
+    if avisos:
+        ws = wb.create_sheet("REVISAR")
+        F._titulo(ws, "Para revisar", "Reportes que no cuadran con sus propios totales o que no coinciden entre sí.", 1)
+        for i, a in enumerate(avisos, 4):
+            F._celda(ws, i, 1, a, fondo=F.REVISAR[1], letra=F.REVISAR[2])
+        ws.column_dimensions["A"].width = 130
     destino = Path(destino)
     destino.mkdir(parents=True, exist_ok=True)
     from .nucleo import nombre_base
