@@ -808,3 +808,79 @@ def test_smartgob_excel_sin_movimientos_cuenta_como_bajado(tmp_path):
     (tmp_path / "Partidas 2025.json").write_text(json.dumps(["P9"]), encoding="utf-8")
     r = S.ya_bajado(tmp_path, "2025")
     assert r["completo"] and r["ultima"] == 3 and r["archivos"] == []
+
+
+# ------------------------------------------------------------------ Excel 3: obra por obra (David 18/12)
+def _reporte_obras(ruta, anio, items):
+    """items: (certificación, información planificación, descripción del compromiso, monto, pagado)."""
+    cab = [None, "Fecha", None, "Código de Documento", "Información Planificación", None, None, "Beneficiario",
+           None, None, "RUC/CI Beneficiario", None, "Descripción", None, None, "Partida", None, None, None, None,
+           "Asignación Inicial", "Asignación Codificada", "Certificado", None, "Compromiso", "Devengado", "Pagado",
+           "Saldo Certificado", "Saldo Devengado"]
+
+    def fila(doc, plan="", desc="", cert=0.0, cmp_=0.0, dev=0.0, pag=0.0):
+        r = [None] * len(cab)
+        r[1], r[3], r[4], r[7], r[10], r[12] = f"{anio}-03-01", doc, plan, "CONTRATISTA", "0999999999001", desc
+        r[22], r[24], r[25], r[26] = cert, cmp_, dev, pag
+        return r
+
+    def marca(t):
+        r = [None] * len(cab)
+        r[1] = t
+        return r
+    filas = [[None] * 6 + ["REPORTE AUXILIAR PRESUPUESTARIO DE EGRESOS POR CERTIFICACIÓN Y POR COMPROMISO"],
+             [None] * 8 + ["Desde:", f"{anio}/01/01", None, "Hasta:", None, f"{anio}/12/15"],
+             [None, "Partida: ", None, None, "F211.312.000.730605.901 - PRESUPUESTO PARTICIPATIVO PARROQUIA PRUEBA "
+              "NORTE"], cab]
+    tot = [0.0, 0.0, 0.0, 0.0]
+    for k, (cert, plan, desc, monto, pag) in enumerate(items, 1):
+        filas += [marca(f"CERTIFICACIÓN: {cert}-{anio}"), fila(f"{cert}-{anio}", plan, cert=monto),
+                  marca(f"COMPROMISO: {k:07d}-{anio}"), fila(f"{k:07d}-{anio}", plan, desc, cmp_=monto)]
+        if pag:
+            filas += [fila(f"001-001-{k:09d}\nCP:{cert}-{anio}\nCMP:{k:07d}-{anio}", desc="PLANILLA", dev=pag),
+                      fila(f"CE{k:08d}\nCP:{cert}-{anio}\nCMP:{k:07d}-{anio}", desc="PAGO PLANILLA", pag=pag)]
+        tot = [tot[0] + monto, tot[1] + monto, tot[2] + pag, tot[3] + pag]
+    filas.append(marca("Total por PARTIDA:"))
+    filas[-1][22], filas[-1][24], filas[-1][25], filas[-1][26] = tot
+    wb = openpyxl.Workbook()
+    for r in filas:
+        wb.active.append(r)
+    wb.save(ruta)
+    return str(ruta)
+
+
+def test_excel3_quita_solo_obras_todo_pagadas_y_no_rompe_totales(tmp_path, datos):
+    from app import excel3, nucleo
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
+    rep = _reporte_obras(tmp_path / "aux 2025.xlsx", 2025, [
+        ("0000001", "AH/ 001 CASA COMUNAL", "PAGO.- CONTRATO NO. DA-UEC-2099-001", 3000.0, 3000.0),   # obra 1: pagada
+        ("0000002", "AH/ 002 CUBIERTA DE CANCHA BARRIO TRES", "CUBIERTA", 500.0, 300.0)])         # obra 3: falta
+    estados = {e.obra.numero: e for e in excel3.evaluar_todas(p, [rep])}
+    assert estados["1"].estado == excel3.PAGADA and estados["1"].como == "contrato escrito en la matriz"
+    assert estados["3"].estado == excel3.FALTA and estados["3"].como == "barrio y nombre de la obra"
+    assert "faltan $ 200.00" in estados["3"].detalle
+    assert estados["2"].estado == excel3.NO_ESTA
+
+    ruta = excel3.armar(p, [rep], tmp_path / "Exportados")
+    original = openpyxl.load_workbook(datos["parroquias"])
+    wb = openpyxl.load_workbook(ruta)
+    assert wb.sheetnames == original.sheetnames + ["QUITADAS (pagadas)", "ESTADO DE PAGO"]
+    ws = wb["PRUEBA NORTE"]
+    assert [ws.cell(r, 2).value for r in (5, 6)] == ["BARRIO DOS", "BARRIO TRES"]   # la obra 1 se quitó
+    assert ws["K5"].value == "=E5+G5+I5"                                              # fórmulas corridas
+    assert ws["E7"].value == "=SUM(E5:E6)"                                            # total sin la obra pagada
+    assert ws["A2"].value == original["PRUEBA NORTE"]["A2"].value
+    assert ws.cell(5, 1).font.b == original["PRUEBA NORTE"].cell(6, 1).font.b
+    q = wb["QUITADAS (pagadas)"]
+    textos = [c.value for f in q.iter_rows() for c in f]
+    assert "Construcción de casa comunal" in textos and "Cubierta de cancha" not in textos
+    assert openpyxl.load_workbook(datos["parroquias"])["PRUEBA NORTE"]["B5"].value == "BARRIO UNO"  # original igual
+
+
+def test_excel3_valor_en_anio_mas_nuevo_no_se_quita(tmp_path, datos):
+    from app import excel3, nucleo
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
+    rep = _reporte_obras(tmp_path / "aux 2024.xlsx", 2024, [
+        ("0000001", "AH/ 001 CASA COMUNAL", "PAGO.- CONTRATO NO. DA-UEC-2099-001", 1000.0, 1000.0)])
+    e = next(x for x in excel3.evaluar_todas(p, [rep]) if x.obra.numero == "1")
+    assert e.estado == excel3.FALTA and "2025" in e.detalle          # la matriz tiene valor en 2025

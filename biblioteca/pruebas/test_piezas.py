@@ -521,3 +521,39 @@ def test_cdp_pestanas_sin_abrir_y_filtra_paginas(monkeypatch, tmp_path):
     monkeypatch.setattr(cdp, "http_json", lambda url: [{"id": "1", "type": "page", "url": "https://a"},
                                                        {"id": "2", "type": "service_worker", "url": "https://b"}])
     assert [p["id"] for p in nav.pestanas()] == ["1"]
+
+
+def test_borrar_filas_no_rompe_formulas_ni_combinadas(tmp_path):
+    import openpyxl
+    from openpyxl.workbook.defined_name import DefinedName
+    from piezas import excel_filas
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "PRUEBA NORTE"
+    ws.merge_cells("A1:E1")
+    ws["A1"] = "TITULO"
+    for r, v in zip(range(2, 7), (10, 20, 30, 40, 50)):
+        ws.cell(r, 1, f"obra {r}")
+        ws.cell(r, 2, v)
+        ws.cell(r, 3, f"=B{r}*2")
+        ws.row_dimensions[r].height = 10 + r
+    ws["B7"] = "=SUM(B2:B6)"
+    ws["B8"] = "=$B$3+B5"
+    ws.merge_cells("D5:E6")
+    otra = wb.create_sheet("RESUMEN")
+    otra["A1"] = "='PRUEBA NORTE'!B7+SUM('PRUEBA NORTE'!B2:B6)"
+    otra["A2"] = "=B7"                                     # B7 de RESUMEN: no se toca
+    wb.defined_names["TOTALES"] = DefinedName("TOTALES", attr_text="'PRUEBA NORTE'!$B$2:$B$6")
+
+    assert excel_filas.borrar_filas(wb, ws, [3, 4]) == 2
+    assert [ws.cell(r, 1).value for r in range(2, 5)] == ["obra 2", "obra 5", "obra 6"]
+    assert ws["C3"].value == "=B3*2"                       # la fórmula de la fila 5 subió a la 3
+    assert ws["B5"].value == "=SUM(B2:B4)"                 # el total se achicó
+    assert ws["B6"].value == "=#REF!+B3"                   # B3 se quitó (como Excel)
+    assert otra["A1"].value == "='PRUEBA NORTE'!B5+SUM('PRUEBA NORTE'!B2:B4)"
+    assert otra["A2"].value == "=B7"
+    assert wb.defined_names["TOTALES"].attr_text == "'PRUEBA NORTE'!$B$2:$B$4"
+    assert sorted(str(r) for r in ws.merged_cells.ranges) == ["A1:E1", "D3:E4"]
+    assert ws.row_dimensions[3].height == 15 and ws.row_dimensions[4].height == 16
+    wb.save(tmp_path / "x.xlsx")
+    openpyxl.load_workbook(tmp_path / "x.xlsx")

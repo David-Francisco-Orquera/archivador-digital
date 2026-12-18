@@ -25,6 +25,7 @@ código hasta que se decida pasarlos a la biblioteca.
 | `leer_documentos.py` | Texto de Word (tablas, cuadros de texto, encabezado), PDF con texto y PDF escaneado (OCR solo en las hojas que se piden); buscar archivos en carpetas | Base de convenios | Base de convenios |
 | `plantilla_word.py` | Llenar plantillas Word con `{{CAMPO}}` (aunque Word parta el campo), avisar campos sin llenar, juntar varios Word en uno para imprimir | Generador de invitaciones | Invitaciones |
 | `excel.py` | Excel con el formato de la casa (encabezado azul, filtros, fila fija, celdas amarillas = revisar, azules = corregido) y leer tablas con títulos arriba | Base de convenios, Registro de Personas | Base de convenios, Registro, Invitaciones |
+| `excel_filas.py` | Quitar filas de una hoja **sin romper el libro** (como Excel): corre fórmulas de todo el libro (los SUM se achican, lo quitado queda #REF!), nombres definidos, celdas combinadas, altos de fila, filtro y validaciones | Matriz PP 3.23 (Excel 3) | Matriz PP |
 | `textos.py` | Cédula de Ecuador (dígito verificador), celular, comparar sin tildes, nombres parecidos, parroquias de Ibarra, barrios, fecha larga en español, Señor./Señora., unir calles | Registro de Personas, Invitaciones | Registro, Invitaciones |
 | `letras.py` | Números y dólares en letras (léxico del convenio), formato 397.850,74, fecha de comparecencia | Generador de convenios | Generador |
 | `licencia.py` | Bloqueo por días con clave (30 días libres por PC, luego clave; la clave nunca se guarda, solo su huella) | Generador de convenios | Generador |

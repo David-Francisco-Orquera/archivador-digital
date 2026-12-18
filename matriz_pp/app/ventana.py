@@ -20,7 +20,7 @@ from piezas import ventana_qt as vq
 from piezas.caducidad import Caducidad
 from piezas.diagnostico import Diagnostico
 
-from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, ficticio, fuentes, novedades, nucleo, pagos_smartgob, pantalla, sercop, servidor, smartgob, vista_excel  # noqa: F401
+from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, excel3, ficticio, fuentes, novedades, nucleo, pagos_smartgob, pantalla, sercop, servidor, smartgob, vista_excel  # noqa: F401
 
 rutas.NOMBRE = NOMBRE
 FILTRO_XLSX = "Excel (*.xlsx *.xlsm)"
@@ -191,8 +191,9 @@ class Ventana(vq.VentanaBase):
         b_us = self.tarjetas["smartgob"].agregar_boton("Mi usuario...")
         b_us.setToolTip("Guarda su usuario y clave de SmartGob solo en esta computadora (cifrados con Windows)")
         b_us.clicked.connect(self.usuario_smartgob)
-        self.b_pagos = self.tarjetas["smartgob"].agregar_boton("Excel de pagos")
-        self.b_pagos.setToolTip("Arma el Excel: una pestaña por parroquia y el cuadro de arrastres 2020 a 2026")
+        self.b_pagos = self.tarjetas["smartgob"].agregar_boton("Excel 3 (por pagar)")
+        self.b_pagos.setToolTip("Copia fiel de su matriz: busca cada obra en SmartGob y quita solo las filas que ya "
+                                "están TODO pagadas. También arma el detalle de pagos y arrastres 2020 a 2026")
         self.b_pagos.clicked.connect(self.excel_pagos)
         lp.addLayout(grilla)
 
@@ -896,18 +897,26 @@ class Ventana(vq.VentanaBase):
             txt += "\n\nFaltó:\n- " + "\n- ".join(f[:10]) + (f"\n... y {len(f) - 10} más." if len(f) > 10 else "")
             txt += "\n\nVuelva a pulsar «Traer de SmartGob...»: sigue solo con lo que falta."
         if res["archivos"]:
-            txt += "\n\nAhora pulse «Excel de pagos» para armar el cuadro por parroquia y los arrastres."
+            txt += "\n\nAhora pulse «Excel 3 (por pagar)»: revisa obra por obra y quita las que ya están pagadas."
         self.aviso(txt)
 
     def excel_pagos(self):
         sg = self._ruta("smartgob")
         if not sg:
             return self.aviso("Primero traiga de SmartGob el reporte (recuadro 5) o elija los Excel que ya bajó.")
+        if not self.proy:
+            return self.aviso("Primero elija la matriz de parroquias (recuadro 1) y pulse «Ver mi tablero»: "
+                              "el Excel 3 es una copia de esa matriz.")
         destino = rutas.carpeta_trabajo() / "Exportados"
+        proy = self.proy
+        def trabajo(t):
+            ruta = excel3.armar(proy, sg, destino)
+            pagos_smartgob.armar_excel(sg, destino, proy)        # el detalle de pagos y arrastres, al lado
+            return ruta
         def listo(ruta):
-            self.estado.setText(f"Excel de pagos: {Path(ruta).name}")
+            self.estado.setText(f"Excel 3: {Path(ruta).name} (el detalle de pagos quedó en la misma carpeta)")
             self._abrir_archivo(ruta)
-        self.en_segundo_plano(lambda t: pagos_smartgob.armar_excel(sg, destino, self.proy), al_terminar=listo)
+        self.en_segundo_plano(trabajo, al_terminar=listo)
 
     def exportar(self):
         if not self.proy:
