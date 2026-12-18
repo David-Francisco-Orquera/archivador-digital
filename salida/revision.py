@@ -216,19 +216,59 @@ class LoteRevision:
         i = self.indice(doc_id)
         if i + 1 >= len(self.documentos):
             raise ErrorRevision("No hay un documento siguiente para unir.")
-        d, sig = self.documentos[i], self.documentos[i + 1]
-        if d["pdf_buscable"] != sig["pdf_buscable"]:
-            raise ErrorRevision("Solo se pueden unir documentos que vienen del mismo PDF de origen.")
-        self._registrar("unir", d, None, f"{d['paginas']} + {sig['paginas']}", sig["archivo"])
-        # se respeta el orden que ya tenian las paginas (pudo ordenarse por numeracion)
-        d["paginas_lista"] = d["paginas_lista"] + [p for p in sig["paginas_lista"]
-                                                   if p not in d["paginas_lista"]]
-        self._borrarArchivo(sig)
-        del self.documentos[i + 1]
+        return self.unirCon(doc_id, self.documentos[i + 1]["id"])
+
+    def unirCon(self, doc_id: str, otro_id: str) -> dict:
+        """Une `otro` al final de `doc`, esté donde esté en la lista y venga del PDF que
+        venga (David 2026-12-18). Del mismo PDF se juntan las hojas; de otro PDF quedan
+        como «anexos» del documento y se pueden volver a separar."""
+        if doc_id == otro_id:
+            raise ErrorRevision("Elija otro documento para unir.")
+        d, otro = self.doc(doc_id), self.doc(otro_id)
+        self._registrar("unir", d, None, f"{d['paginas']} + {otro['paginas']}", otro["archivo"])
+        if d["pdf_buscable"] == otro["pdf_buscable"]:
+            # se respeta el orden que ya tenian las paginas (pudo ordenarse por numeracion)
+            d["paginas_lista"] = d["paginas_lista"] + [p for p in otro["paginas_lista"]
+                                                       if p not in d["paginas_lista"]]
+        else:
+            d.setdefault("anexos", []).append({
+                k: otro[k] for k in ("pdf_buscable", "pdf_origen", "paginas_lista",
+                                     "tipo", "numero", "fecha")})
+        for a in otro.get("anexos", []):
+            if a["pdf_buscable"] == d["pdf_buscable"]:
+                d["paginas_lista"] += [p for p in a["paginas_lista"] if p not in d["paginas_lista"]]
+            else:
+                d.setdefault("anexos", []).append(a)
+        self._borrarArchivo(otro)
+        del self.documentos[self.indice(otro_id)]
         self._marcarPendienteSiOk(d, "documento unido: confirme los datos")
         self._regenerar(d)
         self.guardar()
         return d
+
+    def separarAnexos(self, doc_id: str) -> list[dict]:
+        """Deshace lo unido de otros PDF: cada parte vuelve a ser un documento pendiente,
+        justo después de este."""
+        i = self.indice(doc_id)
+        d = self.documentos[i]
+        anexos = d.pop("anexos", [])
+        if not anexos:
+            raise ErrorRevision("Este documento no tiene páginas unidas de otro PDF.")
+        self._registrar("separar", d, None, d["paginas"], f"{len(anexos)} parte(s)")
+        nuevos = []
+        for a in anexos:
+            n = self._docNuevoDesdePaginas(a, a["paginas_lista"])
+            n.update(tipo=a.get("tipo") or n["tipo"], numero=a.get("numero") or n["numero"],
+                     fecha=a.get("fecha") or n["fecha"])
+            n["motivos"] = ["documento separado de una unión: confirme los datos"]
+            nuevos.append(n)
+        self._marcarPendienteSiOk(d, "se separó lo unido de otro PDF: confirme los datos")
+        self._regenerar(d)
+        for k, n in enumerate(nuevos, start=1):
+            self.documentos.insert(i + k, n)
+            self._regenerar(n)
+        self.guardar()
+        return nuevos
 
     def dividir(self, doc_id: str, pagina: int) -> tuple[dict, dict]:
         """La pagina indicada (0-based del origen) pasa a ser la primera de un
@@ -330,10 +370,12 @@ class LoteRevision:
         i = self.indice(doc_id)
         d = self.documentos[i]
         self._registrar("quitar_documento", d, None, d["paginas"], motivo)
-        for p in d["paginas_lista"]:
-            self.quitadas.append({"id": self._nuevoId(), "pdf_origen": d["pdf_origen"],
-                                  "pdf_buscable": d["pdf_buscable"], "pagina": p, "igual_a": p, "similitud": 0, "confianza": "manual",
-                                  "estado": "quitada", "motivo": motivo})
+        for parte in [d] + d.get("anexos", []):
+            for p in parte["paginas_lista"]:
+                self.quitadas.append({"id": self._nuevoId(), "pdf_origen": parte["pdf_origen"],
+                                      "pdf_buscable": parte["pdf_buscable"], "pagina": p, "igual_a": p,
+                                      "similitud": 0, "confianza": "manual",
+                                      "estado": "quitada", "motivo": motivo})
         self._borrarArchivo(d)
         del self.documentos[i]
         self.guardar()
@@ -407,11 +449,18 @@ class LoteRevision:
         sub = CARPETA_OK if d["estado"] in ("OK", "revisado") else CARPETA_REVISION
         destino = nombreUnico(self.carpeta / sub, construirNombreArchivo(meta)[:-4], ".pdf")
         doc = fitz.open(str(self.rutaBuscable(d)))
+        otros = [(fitz.open(str(self.rutaBuscable(a))), a["paginas_lista"])
+                 for a in d.get("anexos", [])]
         try:
-            exportarDocumento(doc, d["paginas_lista"], destino, meta, d["pdf_origen"])
+            exportarDocumento(doc, d["paginas_lista"], destino, meta, d["pdf_origen"], otros)
         finally:
             doc.close()
-        d.update(archivo=destino.name, carpeta=sub, paginas=textoPaginas(d["paginas_lista"]))
+            for o, _ in otros:
+                o.close()
+        paginas = textoPaginas(d["paginas_lista"])
+        for a in d.get("anexos", []):
+            paginas += f" + {a['pdf_origen']} ({textoPaginas(a['paginas_lista'])})"
+        d.update(archivo=destino.name, carpeta=sub, paginas=paginas)
 
     def _registrar(self, accion: str, d: dict, campo, anterior, nuevo) -> None:
         texto = self.textoPagina(d, d["paginas_lista"][0]) if d.get("paginas_lista") else ""

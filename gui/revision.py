@@ -153,7 +153,11 @@ class PantallaRevision(QWidget):
         vd.addWidget(self.lbl_info)
         g_acc = QGroupBox("Separación de documentos")
         va = QVBoxLayout(g_acc)
-        self.b_unir = _boton("Unir con el documento siguiente")
+        self.b_unir = _boton("Unir con otro documento…")
+        self.b_unir.setToolTip("Elija cualquier documento de la lista (aunque esté lejos o venga de "
+                               "otro PDF): sus páginas pasan al final de este.")
+        self.b_separar = _boton("Separar lo unido de otro PDF")
+        self.b_separar.clicked.connect(lambda: self._operar("separar"))
         self.b_dividir = _boton("Dividir: la página elegida empieza otro documento")
         self.b_anterior = _boton("Pasar la página elegida al documento anterior")
         self.b_siguiente = _boton("Pasar la página elegida al documento siguiente")
@@ -163,7 +167,8 @@ class PantallaRevision(QWidget):
         self.b_anterior.clicked.connect(lambda: self._operar("anterior"))
         self.b_siguiente.clicked.connect(lambda: self._operar("siguiente"))
         self.b_pdf.clicked.connect(self._abrirPdf)
-        for b in (self.b_unir, self.b_dividir, self.b_anterior, self.b_siguiente, self.b_pdf):
+        for b in (self.b_unir, self.b_separar, self.b_dividir, self.b_anterior, self.b_siguiente,
+                  self.b_pdf):
             va.addWidget(b)
         vd.addWidget(g_acc)
         g_orden = QGroupBox("Orden y páginas repetidas")
@@ -362,12 +367,22 @@ class PantallaRevision(QWidget):
             item = QListWidgetItem(_imagenPagina(pdf, p, 22), f"pág. {p + 1}")
             item.setData(Qt.UserRole, p)
             self.miniaturas.addItem(item)
+        for k, a in enumerate(d.get("anexos", [])):   # unido de otro PDF: va al final
+            for p in a["paginas_lista"]:
+                item = QListWidgetItem(_imagenPagina(self._pdf(a), p, 22), f"unida · pág. {p + 1}")
+                item.setData(Qt.UserRole, None)
+                item.setData(Qt.UserRole + 1, (k, p))
+                item.setToolTip(f"Viene de {a['pdf_origen']}, página {p + 1}")
+                self.miniaturas.addItem(item)
         self.miniaturas.setCurrentRow(0)
         self.e_tipo.setCurrentText(d["tipo"])
         self.e_numero.setText("" if d["numero"] == "SIN_NUMERO" else d["numero"])
         self.e_fecha.setText("" if d["fecha"] == "SIN_FECHA" else d["fecha"])
         partes = [f"<b>Estado:</b> {d['estado']} &nbsp; <b>Confianza:</b> {d['confianza']}",
                   f"<b>Origen:</b> {d['pdf_origen']}, páginas {d['paginas']}"]
+        for a in d.get("anexos", []):
+            partes.append(f"<b>Unido con:</b> {a['pdf_origen']}, páginas "
+                          f"{', '.join(str(p + 1) for p in a['paginas_lista'])}")
         if d["motivos"]:
             partes.append("<b>Por qué revisar:</b><br>• " + "<br>• ".join(d["motivos"]))
         if d.get("notas"):
@@ -388,8 +403,13 @@ class PantallaRevision(QWidget):
         if fila < 0 or not self._doc_id:
             return
         d = self.lote.doc(self._doc_id)
-        pagina = self.miniaturas.item(fila).data(Qt.UserRole)
-        imagen = _imagenPagina(self._pdf(d), pagina, 110)
+        item = self.miniaturas.item(fila)
+        pagina = item.data(Qt.UserRole)
+        if pagina is None:   # hoja unida de otro PDF
+            k, p = item.data(Qt.UserRole + 1)
+            imagen = _imagenPagina(self._pdf(d["anexos"][k]), p, 110)
+        else:
+            imagen = _imagenPagina(self._pdf(d), pagina, 110)
         ancho = self.desplazable.viewport().width() - 12
         if ancho > 150:  # la pagina entra a lo ancho; se desplaza hacia abajo
             imagen = imagen.scaledToWidth(ancho, Qt.SmoothTransformation)
@@ -400,7 +420,7 @@ class PantallaRevision(QWidget):
         return item.data(Qt.UserRole) if item else None
 
     def _habilitar(self, si: bool):
-        for w in (self.b_guardar, self.b_unir, self.b_dividir, self.b_anterior, self.b_siguiente,
+        for w in (self.b_guardar, self.b_unir, self.b_separar, self.b_dividir, self.b_anterior, self.b_siguiente,
                   self.b_pdf, self.e_tipo, self.e_numero, self.e_fecha, self.b_antes,
                   self.b_despues, self.b_quitar, self.b_restaurar, self.b_quitar_doc):
             w.setEnabled(si)
@@ -449,12 +469,22 @@ class PantallaRevision(QWidget):
         if not self._doc_id:
             return
         pagina = self._paginaElegida()
+        if pagina is None and self.miniaturas.currentItem() is not None and accion in (
+                "dividir", "anterior", "siguiente", "antes", "despues", "quitar"):
+            QMessageBox.information(
+                self, "Página unida", "Esa página viene de otro PDF que uniste a este documento. "
+                "Para cambiarla, use «Separar lo unido de otro PDF».")
+            return
         if accion == "unir":
-            if QMessageBox.question(self, "Unir", "¿Unir este documento con el siguiente de la lista?") \
-                    != QMessageBox.Yes:
-                return
-            self._ejecutar(self.lote.unirConSiguiente, self._doc_id,
-                           mensaje="Documentos unidos. Revise y guarde los datos.")
+            otro = self._elegirParaUnir()
+            if otro:
+                self._ejecutar(self.lote.unirCon, self._doc_id, otro,
+                               mensaje="Documentos unidos. Revise y guarde los datos.")
+        elif accion == "separar":
+            res = self._ejecutar(self.lote.separarAnexos, self._doc_id,
+                                 mensaje="Separado: lo unido vuelve a ser otro documento (pendiente).")
+            if res:
+                self._mostrarDocumento(self._doc_id)
         elif accion == "dividir":
             res = self._ejecutar(self.lote.dividir, self._doc_id, pagina,
                                  mensaje="Documento dividido. El nuevo documento queda pendiente.")
@@ -504,6 +534,28 @@ class PantallaRevision(QWidget):
                 return
             self._doc_id = None
             self._ejecutar(self.lote.quitarDocumento, d["id"], mensaje="Documento quitado.")
+
+    def _elegirParaUnir(self) -> str | None:
+        """Lista de todos los documentos del lote para elegir cuál se une a este; viene
+        marcado el siguiente (lo de siempre), pero se puede elegir cualquiera."""
+        docs = self.lote.documentos
+        i = self.lote.indice(self._doc_id)
+        opciones, ids = [], []
+        for n, x in enumerate(docs, start=1):
+            if x["id"] == self._doc_id:
+                continue
+            otro = "" if x["pdf_buscable"] == docs[i]["pdf_buscable"] else "  [otro PDF]"
+            opciones.append(f"{n}. {x['tipo']} {x['numero']} — {x['fecha']} — {x['archivo']}{otro}")
+            ids.append(x["id"])
+        if not ids:
+            QMessageBox.information(self, "Unir", "No hay otro documento en el lote.")
+            return None
+        pre = min(i, len(ids) - 1)   # el siguiente de la lista
+        elegida, ok = QInputDialog.getItem(
+            self, "Unir con otro documento",
+            "Documento que se une al final de este (sus páginas pasan a este):",
+            opciones, pre, False)
+        return ids[opciones.index(elegida)] if ok and elegida else None
 
     def _abrirPdf(self):
         if self._doc_id:

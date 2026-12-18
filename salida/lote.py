@@ -136,12 +136,16 @@ def crearCarpetaLote(nombre: str | None, config: dict) -> Path:
 
 
 def exportarDocumento(doc_buscable: "fitz.Document", paginas: list[int], destino: Path,
-                      metadatos: dict, pdf_origen: str) -> None:
-    """Copia las paginas (0-based) del PDF buscable a un PDF nuevo."""
+                      metadatos: dict, pdf_origen: str, extras=()) -> None:
+    """Copia las paginas (0-based) del PDF buscable a un PDF nuevo. `extras`: pares
+    (otro PDF buscable, paginas) que van despues, para un documento unido con otro PDF."""
     nuevo = fitz.open()
     try:
         for i in paginas:
             nuevo.insert_pdf(doc_buscable, from_page=i, to_page=i)
+        for otro, pags in extras:
+            for i in pags:
+                nuevo.insert_pdf(otro, from_page=i, to_page=i)
         tipo = metadatos["tipo"]["valor"] or "Otro"
         numero = metadatos["numero"]["valor"] or "SIN_NUMERO"
         fecha = metadatos["fecha"]["valor"] or "SIN_FECHA"
