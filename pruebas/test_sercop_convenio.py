@@ -1,0 +1,232 @@
+"""Buscar en el SERCOP los procesos de UN convenio (salida/sercop_convenio.py). Datos FICTICIOS:
+el portal se reemplaza por respuestas inventadas, no se consulta internet."""
+from __future__ import annotations
+
+import datetime as dt
+import io
+import json
+import urllib.parse
+
+import docx
+import openpyxl
+import pytest
+
+import salida.sercop_convenio as S
+
+HOY = dt.date(2026, 12, 18)
+
+MAESTRO = {
+    "convenio": "33-PSM-2020", "modalidad": "A", "beneficiario": "GAD Parroquial Rural de Ambuquí",
+    "objeto": "Transferir los recursos del Presupuesto Participativo 2020 para la ejecución de obras",
+    "suscripcion": dt.date(2020, 8, 24),
+    "procesos": [{"codigo": "MCO-GADAMB-2021-004", "fecha": dt.date(2021, 3, 2),
+                  "objeto": "CONSTRUCCIÓN DE ADOQUINADO DE LA CALLE PRINCIPAL DE LA COMUNIDAD CHOTA"}],
+    "linea": [{"fecha": dt.date(2021, 11, 5), "evento": "Acta de recepción definitiva"}],
+    "observaciones": [],
+}
+
+
+def _word(ruta, parrafos):
+    d = docx.Document()
+    for p in parrafos:
+        d.add_paragraph(p)
+    d.save(str(ruta))
+    return ruta
+
+
+@pytest.fixture
+def archivos(tmp_path, monkeypatch):
+    excel = tmp_path / "33-PSM-2020_REGISTRO-MAESTRO.xlsx"
+    excel.write_bytes(b"")
+    monkeypatch.setattr(S, "_leerExcel", lambda ruta: dict(MAESTRO))
+    word = _word(tmp_path / "33-PSM-2020_INFORME-TECNICO.docx", [
+        "INFORME TÉCNICO ECONÓMICO DEL CONVENIO 33-PSM-2020",
+        "El GAD Parroquial ejecutó la CONSTRUCCIÓN DE CUBIERTA METÁLICA PARA LA CANCHA DE USO MÚLTIPLE "
+        "DEL BARRIO EL JUNCAL, según el proceso CDC-GADAMB-001-2021.",
+    ])
+    return excel, word
+
+
+def test_datos_del_convenio(archivos):
+    excel, word = archivos
+    d = S.datosDelConvenio(excel, word, hoy=HOY)
+    assert d.convenio == "33-PSM-2020"
+    assert d.parroquia == "AMBUQUI"
+    assert d.desde == 2020 and d.hasta == 2022      # año del convenio, hasta un año después de lo último
+    assert d.codigos == ["MCO-GADAMB-2021-004", "CDC-GADAMB-001-2021"]
+    # la obra del Word sin código también da palabras
+    assert any("CUBIERTA" in o.upper() for o in d.obras)
+    assert "CUBIERTA" in d.palabras and "ADOQUINADO" in d.palabras
+    assert "AMBUQUI" not in d.palabras and "PARROQUIAL" not in d.palabras
+    assert d.palabras[0] == "PRESUPUESTO PARTICIPATIVO"
+    assert not d.avisos
+
+
+def test_solo_word(tmp_path):
+    word = _word(tmp_path / "i.docx", ["Convenio Nro. 12-PSM-2021 con el GAD Parroquial Rural de Angochagua",
+                                       "MEJORAMIENTO DE LA CASA COMUNAL DE ZULETA"])
+    d = S.datosDelConvenio(None, word, hoy=HOY)
+    assert d.convenio == "12-PSM-2021" and d.parroquia == "ANGOCHAGUA" and d.desde == 2021
+    assert "COMUNAL" in d.palabras
+
+
+def test_consultas_pocas_y_dirigidas(archivos):
+    d = S.datosDelConvenio(*archivos, hoy=HOY)
+    qs = S.consultas(d)
+    compradores = {q["params"].get("buyer") for q in qs}
+    assert compradores <= {None, "AMBUQUI", "AMBUQUÍ", "IBARRA"}
+    assert {q["params"]["year"] for q in qs} == {2020, 2021, 2022}
+    # el código se busca solo, en su año y sin comprador
+    assert {"year": 2021, "search": "MCO-GADAMB-2021-004", "page": 1} in [q["params"] for q in qs]
+    assert len(qs) < 120
+
+
+class _Respuesta(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.close()
+
+
+def _portal(registro):
+    """Portal inventado: contesta según lo que se busca."""
+    def abrir(req, timeout=20):
+        q = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(req.full_url).query))
+        registro.append(q)
+        datos = []
+        if q.get("search") == "MCO-GADAMB-2021-004":
+            datos = [{"ocid": "ocds-x-MCO-GADAMB-2021-004-1", "title": "MCO-GADAMB-2021-004",
+                      "description": "CONSTRUCCION DE ADOQUINADO CALLE PRINCIPAL CHOTA", "date": "2021-03-02",
+                      "amount": 150000, "buyerName": "GOBIERNO AUTONOMO DESCENTRALIZADO PARROQUIAL RURAL DE AMBUQUI",
+                      "single_provider": "CONSTRUCTORA X"}]
+        elif q.get("buyer") == "AMBUQUI" and q.get("search") == "CUBIERTA" and q.get("year") == "2021":
+            datos = [{"ocid": "ocds-x-CDC-GADAMB-002-2021-9", "title": "CDC-GADAMB-002-2021",
+                      "description": "CONSTRUCCION DE CUBIERTA METALICA CANCHA USO MULTIPLE EL JUNCAL",
+                      "date": "2021-06-10", "amount": 60000,
+                      "buyerName": "GOBIERNO AUTONOMO DESCENTRALIZADO PARROQUIAL RURAL DE AMBUQUI"},
+                     {"ocid": "ocds-x-SIE-GADAMB-2021-1", "title": "SIE-GADAMB-2021-001",
+                      "description": "ADQUISICION DE UTILES DE OFICINA", "date": "2021-01-10", "amount": 900,
+                      "buyerName": "GOBIERNO AUTONOMO DESCENTRALIZADO PARROQUIAL RURAL DE AMBUQUI"}]
+        elif q.get("search") == "ADOQUINADO" and q.get("buyer") == "AMBUQUI":
+            datos = [{"ocid": "ocds-y-1", "title": "MCO-GADPX-2021-003",
+                      "description": "ADOQUINADO DE LA CALLE CHOTA", "date": "2021-02-01",
+                      "buyerName": "GAD MUNICIPAL DE OTRO CANTON"}]
+        return _Respuesta(json.dumps({"data": datos, "pages": 1}).encode())
+    return abrir
+
+
+def test_buscar_y_guardar(archivos, tmp_path):
+    d = S.datosDelConvenio(*archivos, hoy=HOY)
+    pedidos: list[dict] = []
+    S.ESPERA = 0
+    r = S.buscarProcesos(d, tmp_path / "cache", abrir=_portal(pedidos), hoy=HOY)
+    niveles = {p["codigo"]: p["nivel"] for p in r["procesos"]}
+    assert niveles["MCO-GADAMB-2021-004"] == S.DEL_CONVENIO
+    assert niveles["CDC-GADAMB-002-2021"] in (S.MUY_PROBABLE, S.POSIBLE)   # no está en su Excel pero se parece
+    assert niveles.get("SIE-GADAMB-2021-001") == S.POCO                  # mismo GAD, otra cosa
+    assert "MCO-GADPX-2021-003" not in niveles                           # otro comprador
+    assert r["procesos"][0]["codigo"] == "MCO-GADAMB-2021-004"
+    assert r["no_hallados"] == ["CDC-GADAMB-001-2021"]
+    hecho = len(pedidos)
+    assert hecho == r["a_internet"]
+
+    ruta = S.guardarExcel(d, r, tmp_path)
+    wb = openpyxl.load_workbook(ruta)
+    assert wb.sheetnames == ["PROCESOS SERCOP", "NO ENCONTRADOS", "CÓMO SE BUSCÓ"]
+    ws = wb["PROCESOS SERCOP"]
+    assert ws["A5"].value == S.DEL_CONVENIO and ws["B5"].value == "MCO-GADAMB-2021-004"
+    assert wb["NO ENCONTRADOS"]["A3"].value == "CDC-GADAMB-001-2021"
+
+    # segunda vez: todo sale de lo guardado, no se pide nada a internet
+    r2 = S.buscarProcesos(d, tmp_path / "cache", abrir=_portal(pedidos), hoy=HOY)
+    assert len(pedidos) == hecho and r2["a_internet"] == 0
+    assert len(r2["procesos"]) == len(r["procesos"])
+
+
+def test_detener(archivos, tmp_path):
+    d = S.datosDelConvenio(*archivos, hoy=HOY)
+    S.ESPERA = 0
+    pedidos: list[dict] = []
+    r = S.buscarProcesos(d, tmp_path / "c", abrir=_portal(pedidos), detener=lambda: len(pedidos) >= 3, hoy=HOY)
+    assert r["detenido"] and len(pedidos) == 3
+
+
+def test_parroquia_con_nombre_repetido():
+    d = S.DatosConvenio(convenio="5-PSM-2021", parroquia="SALINAS", desde=2021, hasta=2021,
+                        codigos=["MCO-GADPRS-2021-001"], obras=["CONSTRUCCION DE ACERAS Y BORDILLOS TAPIAPAMBA"],
+                        palabras=["ACERAS"])
+    sal_ibarra = "GAD PARROQUIAL RURAL DE SALINAS"
+    sal_otro = "GAD PARROQUIAL SALINAS DE GUARANDA"
+    respuestas = {"MCO-GADPRS-2021-001": [{"ocid": "a", "title": "MCO-GADPRS-2021-001", "buyerName": sal_ibarra}],
+                  "ACERAS": [{"ocid": "b", "title": "COTO-GADPRS-2021-002", "description": "ACERAS Y BORDILLOS TAPIAPAMBA",
+                              "buyerName": sal_ibarra},
+                             {"ocid": "c", "title": "MCO-GADPSG-2021-005", "description": "ACERAS Y BORDILLOS CENTRO",
+                              "buyerName": sal_otro}]}
+
+    def abrir(req, timeout=20):
+        q = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(req.full_url).query))
+        return _Respuesta(json.dumps({"data": respuestas.get(q["search"], [])}).encode())
+    import tempfile
+    S.ESPERA = 0
+    with tempfile.TemporaryDirectory() as t:
+        r = S.buscarProcesos(d, t, abrir=abrir, hoy=HOY)
+    cods = [p["codigo"] for p in r["procesos"]]
+    assert "COTO-GADPRS-2021-002" in cods          # mismo comprador que el código del convenio
+    assert "MCO-GADPSG-2021-005" not in cods       # la otra Salinas queda fuera
+
+
+def test_con_el_excel_que_arma_el_programa(tmp_path):
+    """El Excel REGISTRO MAESTRO real del programa (no uno inventado) se lee igual."""
+    from pruebas.test_maestro_cierre import CONVENIO, OBRA
+    from pruebas.test_paquete_cierre import _pdf
+    from salida.maestro_cierre import crearMaestro
+    from salida.paquete_cierre import armarPaquete
+    c = tmp_path / "33-PSM-2020"
+    _pdf(c / "carpeta.pdf", CONVENIO + [OBRA])
+    excel = crearMaestro(armarPaquete([c], {}), tmp_path / "33-PSM-2020_REGISTRO-MAESTRO.xlsx")
+    d = S.datosDelConvenio(excel, None, hoy=HOY)
+    assert d.convenio == "33-PSM-2020" and d.parroquia == "AMBUQUI" and d.desde == 2020
+    assert "MCO-GADAMB-2021-004" in d.codigos
+
+
+def test_pantalla(archivos, tmp_path, monkeypatch):
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    import gui.sercop as gs
+    monkeypatch.setattr(gs, "guardar_json", lambda *a, **k: None)
+    monkeypatch.setattr(gs, "leer_json", lambda *a, **k: {})
+    excel, word = archivos
+    p = gs.PantallaSercop()
+    p.e_excel.setText(str(excel))
+    p.e_word.setText(str(word))
+    p._leerDatos()
+    assert p.s_desde.value() == 2020 and p.e_parroquia.text() == "Ambuquí"
+    lineas = p.t_palabras.toPlainText().splitlines()
+    assert lineas[0] == "MCO-GADAMB-2021-004" and "CUBIERTA" in lineas
+    # lo que usted cambia no se pisa al volver a mirar los mismos documentos
+    p.t_palabras.setPlainText("MCO-GADAMB-2021-004\nCubierta")
+    p._leerDatos()
+    d = p._datosEditados()
+    assert d.codigos == ["MCO-GADAMB-2021-004"] and d.palabras == ["CUBIERTA"] and d.parroquia == "AMBUQUI"
+
+    # la búsqueda corre aparte y deja el Excel
+    S.ESPERA = 0
+    pedidos: list[dict] = []
+    real = S.buscarProcesos
+    monkeypatch.setattr(gs.S, "buscarProcesos", lambda d, c, **k: real(d, tmp_path / "cache",
+                                                                       abrir=_portal(pedidos), **k))
+    p._buscar()
+    p.hilo.wait(20000)
+    for _ in range(50):
+        app.processEvents()
+        if p.ultimo:
+            break
+    assert p.ultimo and p.ultimo["excel"].is_file()
+    assert p.tabla.rowCount() >= 1 and p.tabla.item(0, 1).text() == "MCO-GADAMB-2021-004"
+    assert p.b_excel.isEnabled() and not p.ocupado()
+    p.close()
+    p.deleteLater()
+    app.processEvents()
