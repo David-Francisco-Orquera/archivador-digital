@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from gui.herramientas_comun import carpeta_datos, guardar_json, leer_json, ponerTexto, rutaPaso
+from gui.herramientas_comun import carpeta_datos, guardar_json, leer_json, log_error, ponerTexto, rutaPaso
 from salida import sercop_convenio as S
 
 PREFS = "buscar_sercop.json"
@@ -45,7 +45,11 @@ class _Trabajo(QObject):
         try:
             r = S.buscarProcesos(self.datos, Path(carpeta_datos()) / "sercop", avance=self.avance.emit,
                                  detener=self.parar.is_set)
-            r["excel"] = S.guardarExcel(self.datos, r, self.carpeta_salida)
+            for t in r.get("detalle_errores", []):
+                log_error(f"SERCOP ({self.datos.convenio}): {t}")
+            # sin conexión no se deja un Excel con «0 procesos» que parezca un resultado
+            r["excel"] = (None if r.get("sin_conexion") and not r["procesos"]
+                          else S.guardarExcel(self.datos, r, self.carpeta_salida))
             self.terminado.emit(r)
         except Exception as e:  # se muestra al usuario
             self.fallo.emit(str(e) or type(e).__name__)
@@ -221,6 +225,9 @@ class PantallaSercop(QWidget):
         self.b_detener.setEnabled(True)
         self.b_excel.setEnabled(False)
         self.tabla.setRowCount(0)
+        self.ultimo = None
+        self.lbl.setStyleSheet("")
+        self.lbl.setText("Conectando con el portal del SERCOP…")
         self.hilo = QThread(self)
         self.trabajo = _Trabajo(d, Path(ex or wd).parent)
         self.trabajo.moveToThread(self.hilo)
@@ -248,6 +255,21 @@ class PantallaSercop(QWidget):
         self.b_buscar.setEnabled(True)
         self.b_detener.setEnabled(False)
         self.ultimo = r
+        if r.get("sin_conexion"):
+            detalle = "\n".join(r.get("detalle_errores", [])[:4])
+            self.lbl.setStyleSheet("color:#C62828; font-weight:bold;")
+            self.lbl.setText("No se pudo conectar con el portal del SERCOP, así que todavía no se sabe qué "
+                             "procesos hay. Revise el internet y vuelva a buscar.")
+            QMessageBox.warning(self, "Sin conexión con el SERCOP",
+                                "El programa no pudo llegar al portal de compras públicas por ningún camino "
+                                "(Python, curl y PowerShell de Windows). No es que no haya procesos: no hubo "
+                                "respuesta.\n\nPruebe abrir datosabiertos.compraspublicas.gob.ec en el "
+                                "navegador. Si allí abre y aquí no, mande a Claude el archivo "
+                                "logs\\herramientas_errores.log.\n\nDetalle:\n" + detalle)
+            if not r["procesos"]:
+                return
+        else:
+            self.lbl.setStyleSheet("")
         cuenta = {n: sum(1 for p in r["procesos"] if p["nivel"] == n) for n in S.ORDEN_NIVEL}
         texto = (f"{len(r['procesos'])} proceso(s): {cuenta[S.DEL_CONVENIO]} con el mismo código del convenio, "
                  f"{cuenta[S.MUY_PROBABLE]} muy probables, {cuenta[S.POSIBLE]} posibles y "
@@ -259,7 +281,11 @@ class PantallaSercop(QWidget):
         elif r["errores"]:
             texto += (f" {r['errores']} consulta(s) sin respuesta del portal: vuelva a buscar más tarde "
                       "(lo ya consultado no se repite).")
-        self.lbl.setText(texto + f" Guardado en «{Path(r['excel']).name}».")
+        if r.get("excel"):
+            texto += f" Guardado en «{Path(r['excel']).name}»."
+        if r.get("sin_conexion"):
+            texto = self.lbl.text() + " Abajo, lo que ya estaba guardado de antes: " + texto
+        self.lbl.setText(texto)
         for p in r["procesos"]:
             i = self.tabla.rowCount()
             self.tabla.insertRow(i)
@@ -275,7 +301,7 @@ class PantallaSercop(QWidget):
                     fnt.setBold(True)
                     it.setFont(fnt)
                 self.tabla.setItem(i, c, it)
-        self.b_excel.setEnabled(True)
+        self.b_excel.setEnabled(bool(r.get("excel")))
 
     def _copiarCodigo(self, fila: int, _col: int):
         it = self.tabla.item(fila, 1)

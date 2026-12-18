@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import os
 import re
 import time
 import unicodedata
@@ -50,7 +51,10 @@ OBRA OBRAS S N SN NRO NO GAD GOBIERNO AUTONOMO DESCENTRALIZADO MUNICIPAL PROVINC
 PRESUPUESTO PARTICIPATIVO EJECUCION PROYECTO PROYECTOS TRABAJOS MISMO MISMA DICHO DICHA SEGUN
 OBJETO CONTRATO PROCESO PROCESOS ENTRE TOTAL VALOR MONTO AÑO ANO FISCAL ETAPA FASE PRIMERA
 SEGUNDA TERCERA DOS TRES TODO TODOS TODAS VARIOS VARIAS OTROS OTRAS DICHOS ESTE ESTA ESTOS ESTAS
-MEDIANTE TRAVES REALIZAR REALIZACION SAN SANTA""".split())
+MEDIANTE TRAVES REALIZAR REALIZACION SAN SANTA ASAMBLEA ASAMBLEAS CAMBIO CAMBIOS RESOLUCION SESION
+APROBACION APROBADO APROBADA PRIORIZACION PRIORIZADO PRIORIZADA MODIFICACION REFORMA SOLICITUD
+OFICIO MEMORANDO INFORME ACTA ACTAS PRESIDENTE PRESIDENTA VOCALES MORADORES CIUDADANIA""".split())
+_NUMERO = re.compile(r"\b(\d{1,3}\s*-\s*(?:PSM|DPCYG|GADPI-PS|GPI-PS|DPCG)\s*-\s*20\d\d)\b", re.I)
 # verbos de obra: las palabras que siguen son el nombre de una obra
 _OBRA = re.compile(r"\b(CONSTRUCCI[OÓ]N|ADOQUINAD[OA]|ADOQUINAMIENTO|MEJORAMIENTO|REHABILITACI[OÓ]N|"
                    r"AMPLIACI[OÓ]N|MANTENIMIENTO|READECUACI[OÓ]N|ADECUACI[OÓ]N|IMPLEMENTACI[OÓ]N|"
@@ -187,7 +191,7 @@ def datosDelConvenio(excel: str | Path | None, word: str | Path | None,
             tw = texto_word(word)
             textos.append(("Word", tw))
             if not d.convenio:
-                mc = re.search(r"\b(\d{1,3}\s*-\s*(?:PSM|DPCYG|GADPI-PS|GPI-PS|DPCG)\s*-\s*20\d\d)\b", tw, re.I)
+                mc = _NUMERO.search(tw)
                 if mc:
                     d.convenio = re.sub(r"\s", "", mc.group(1)).upper()
                     anios.append(_anio(d.convenio))
@@ -195,6 +199,36 @@ def datosDelConvenio(excel: str | Path | None, word: str | Path | None,
                 d.modalidad = "B"
         except Exception as e:  # noqa: BLE001
             d.avisos.append(f"No se pudo leer el Word ({type(e).__name__}: {e}).")
+
+    # el número del convenio también está en el nombre de la carpeta (78-PSM-2020_LA_CAROLINA) y puede
+    # aparecer otro en el Word: se busca desde el año más antiguo de todos
+    def numeros(t: str) -> list[str]:
+        return [re.sub(r"\s", "", m).upper() for m in _NUMERO.findall(t.replace("_", " "))]
+
+    def cabeza(n: str) -> str:
+        return n.split("-")[0].lstrip("0")
+    de_carpeta: list[str] = []
+    for ruta in (excel, word):
+        if ruta:
+            for parte in [Path(ruta).name] + [x.name for x in list(Path(ruta).parents)[:3]]:
+                de_carpeta += [n for n in numeros(parte) if n not in de_carpeta]
+    if not d.convenio and de_carpeta:
+        d.convenio = de_carpeta[0]
+    propios = {cabeza(n) for n in de_carpeta + ([d.convenio] if d.convenio else [])}
+    otros = list(de_carpeta)
+    for de, t in textos:                     # del Word, solo el mismo número (puede citar otros convenios)
+        if de == "Word":
+            otros += [n for n in numeros(t) if cabeza(n) in propios]
+    anios += [_anio(n) for n in otros]
+    if d.convenio:
+        mismo = sorted({n for n in otros if cabeza(n) == cabeza(d.convenio) and n != d.convenio.upper()})
+        ajeno = sorted({n for n in de_carpeta if cabeza(n) != cabeza(d.convenio)})
+        if mismo:
+            d.avisos.append(f"El Excel dice {d.convenio} y la carpeta o el Word dicen {', '.join(mismo)}: "
+                            "se busca desde el año más antiguo.")
+        if ajeno:
+            d.avisos.append(f"El Excel es del convenio {d.convenio} pero la carpeta es {', '.join(ajeno)}: "
+                            "revise que sea el Excel de este convenio.")
 
     # parroquia: primero el beneficiario, luego lo demás
     for _, t in textos:
@@ -243,53 +277,175 @@ def datosDelConvenio(excel: str | Path | None, word: str | Path | None,
 
 
 # ====================================================================== consultas al portal
+AGENTE = "GADM-Ibarra-MatrizPP/1.0"   # el mismo que usa la MatrizPP
+CORTE_SIN_CONEXION = 3               # si las primeras 3 consultas no llegan por ningún camino, se para
+
+
+def _sistema32(nombre: str) -> str | None:
+    if os.name != "nt":
+        return None
+    ruta = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / nombre
+    return str(ruta) if ruta.exists() else None
+
+
+def _curl(url: str, timeout: float = 25) -> tuple[int, bytes]:
+    """curl.exe de Windows (usa los certificados de Windows): (código HTTP, contenido)."""
+    from utilidades.sin_consola import ejecutar
+    exe = _sistema32("curl.exe")
+    if not exe:
+        raise OSError("no hay curl.exe en Windows")
+    r = ejecutar([exe, "-sS", "-L", "--max-time", str(int(timeout)), "-H", f"User-Agent: {AGENTE}",
+                  "-H", "Accept: application/json", "-w", "\n%{http_code}", url], timeout=timeout + 10)
+    if r.returncode != 0:
+        raise OSError("curl: " + (r.stderr or b"").decode("utf-8", "replace").strip()[:200])
+    cuerpo, _, codigo = (r.stdout or b"").rpartition(b"\n")
+    return int(codigo.strip() or 0), cuerpo
+
+
+_PS = ("$ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+       "try { [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12 } catch {}; "
+       "try { $r=Invoke-WebRequest -UseBasicParsing -TimeoutSec __T__ -Uri '__URL__' "
+       "-Headers @{'User-Agent'='__UA__'; 'Accept'='application/json'}; Write-Output '200'; Write-Output $r.Content } "
+       "catch { $c=0; try { $c=[int]$_.Exception.Response.StatusCode } catch {}; "
+       "if ($c -gt 0) { Write-Output $c } else { Write-Output ('ERR ' + $_.Exception.Message) } }")
+
+
+def _powershell(url: str, timeout: float = 25) -> tuple[int, bytes]:
+    """PowerShell de Windows (usa el proxy y los certificados de Windows, como el navegador)."""
+    from utilidades.sin_consola import ejecutar
+    exe = _sistema32(r"WindowsPowerShell\v1.0\powershell.exe")
+    if not exe:
+        raise OSError("no hay PowerShell en Windows")
+    orden = (_PS.replace("__T__", str(int(timeout))).replace("__URL__", url.replace("'", "''"))
+             .replace("__UA__", AGENTE))
+    r = ejecutar([exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", orden],
+                 timeout=timeout + 20)
+    salida = (r.stdout or b"").lstrip(b"\xef\xbb\xbf")
+    primera, _, resto = salida.partition(b"\n")
+    primera = primera.strip().decode("utf-8", "replace")
+    if primera.startswith("ERR"):
+        raise OSError("PowerShell: " + primera[4:204])
+    if not primera.isdigit():
+        raise OSError("PowerShell no respondió: " + (r.stderr or b"").decode("utf-8", "replace").strip()[:200])
+    return int(primera), resto
+
+
+def _texto_error(e: BaseException) -> str:
+    motivo = getattr(e, "reason", None)
+    if motivo is not None and not isinstance(e, urllib.error.HTTPError):
+        e = motivo if isinstance(motivo, BaseException) else e
+    txt = f"{type(e).__name__}: {e}"
+    if "CERTIFICATE" in txt.upper() or "SSL" in type(e).__name__.upper():
+        txt = "Certificado de seguridad del portal no reconocido (" + txt + ")"
+    return txt[:300]
+
+
 class Cliente:
-    def __init__(self, carpeta: Path, abrir=urllib.request.urlopen, ahora=time.time):
+    """Pide al portal por el camino que funcione en esa PC: Python (urllib); si no llega, curl.exe y
+    PowerShell de Windows, que usan el proxy y los certificados del sistema como el navegador. Nunca se
+    apaga la revisión del certificado. Se anota el error real de cada camino (para el usuario y el log)."""
+
+    def __init__(self, carpeta: Path, abrir=urllib.request.urlopen, ahora=time.time, externos=None):
         self.crudo = Path(carpeta) / "crudo"
         self.crudo.mkdir(parents=True, exist_ok=True)
-        self._abrir = abrir
         self._ahora = ahora
         self._ultimo = 0.0
-        self.errores: list[str] = []
+        self.errores: list[str] = []          # URLs que no se pudieron consultar
+        self.detalles: list[str] = []         # el error real de cada camino (sin repetir)
         self.consultas = 0
+        self.llegaron = 0                     # respuestas del portal (aunque sean 400/404)
+        self.sin_conexion = False
+        caminos = [("Python", self._urllib)]
+        caminos += list(externos) if externos is not None else (
+            [("curl de Windows", _curl), ("PowerShell de Windows", _powershell)] if os.name == "nt" else [])
+        self._caminos = caminos
+        self._abrir = abrir
+        self.camino = ""                      # el que funcionó la última vez
+
+    def _urllib(self, url: str, timeout: float = 20) -> tuple[int, bytes]:
+        req = urllib.request.Request(url, headers={"User-Agent": AGENTE, "Accept": "application/json"})
+        try:
+            with self._abrir(req, timeout=timeout) as r:
+                return int(getattr(r, "status", 200) or 200), r.read()
+        except urllib.error.HTTPError as e:
+            if e.code in (400, 404, 429):
+                if e.code == 429:
+                    self._reintentar = int(e.headers.get("Retry-After", "30") or 30)
+                return e.code, b""
+            raise
+
+    def _anotar(self, txt: str) -> None:
+        if txt not in self.detalles and len(self.detalles) < 12:
+            self.detalles.append(txt)
+
+    def _intentar(self, url: str) -> tuple[int, bytes] | None:
+        """Prueba los caminos, empezando por el que ya funcionó. None = ninguno llegó."""
+        orden = sorted(self._caminos, key=lambda c: c[0] != self.camino)
+        for nombre, fn in orden:
+            try:
+                codigo, cuerpo = fn(url)
+            except Exception as e:  # noqa: BLE001  red caída, certificado, proxy, portal que no contesta
+                self._anotar(f"{nombre}: {_texto_error(e)}")
+                continue
+            if codigo == 200 or codigo in (400, 404, 429):
+                self.camino = nombre
+                return codigo, cuerpo
+            self._anotar(f"{nombre}: el portal respondió HTTP {codigo}")
+        return None
 
     def pedir(self, params: dict, renovar: bool, detener=lambda: False) -> dict:
         nombre = re.sub(r"[^A-Za-z0-9_.-]", "_", "_".join(f"{k}-{v}" for k, v in sorted(params.items())))
-        archivo = self.crudo / f"{nombre[:180]}.json"
+        archivo = self.crudo / f"{nombre[:150]}.json"
         if archivo.exists() and not (renovar and self._ahora() - archivo.stat().st_mtime > 86400):
             try:
                 return json.loads(archivo.read_text(encoding="utf-8"))
-            except ValueError:
+            except (ValueError, OSError):
                 pass
         if detener():
             return {"_error": "detenido"}
+        if self.sin_conexion:
+            self.errores.append("")
+            return {"_error": "sin conexión"}
         url = BASE + "search_ocds?" + urllib.parse.urlencode(params)
-        for intento in range(3):
+        intentos = 3 if self.llegaron else (2 if not self.errores else 1)   # sin señal del portal: no insistir
+        for intento in range(intentos):
             espera = ESPERA - (time.time() - self._ultimo)
             if espera > 0:
                 time.sleep(espera)
             self._ultimo = time.time()
             self.consultas += 1
-            try:
-                req = urllib.request.Request(url, headers={"User-Agent": "Archivador/1.0"})
-                with self._abrir(req, timeout=20) as r:
-                    datos = json.loads(r.read().decode("utf-8"))
-                archivo.write_text(json.dumps(datos, ensure_ascii=False), encoding="utf-8")
-                return datos
-            except urllib.error.HTTPError as e:
-                if e.code == 429:
-                    for _ in range(int(e.headers.get("Retry-After", "30") or 30) * 4):
+            self._reintentar = 0
+            r = self._intentar(url)
+            if r is not None:
+                codigo, cuerpo = r
+                self.llegaron += 1
+                if codigo in (400, 404):
+                    return {"_error": codigo}
+                if codigo == 429:
+                    for _ in range((self._reintentar or 30) * 4):
                         if detener():
                             return {"_error": "detenido"}
                         time.sleep(0.25)
-                elif e.code in (400, 404):
-                    return {"_error": e.code}
-            except Exception:  # noqa: BLE001  red caída o portal que no contesta
+                    continue
+                try:
+                    datos = json.loads(cuerpo.decode("utf-8-sig"))
+                except ValueError:
+                    self._anotar("El portal respondió algo que no son datos: "
+                                 + cuerpo[:120].decode("utf-8", "replace").replace("\n", " "))
+                    continue
+                try:
+                    archivo.write_text(json.dumps(datos, ensure_ascii=False), encoding="utf-8")
+                except OSError as e:          # no se pudo guardar la copia: igual se usa lo que llegó
+                    self._anotar(f"No se pudo guardar la copia en {self.crudo} ({e})")
+                return datos
+            if intento + 1 < intentos:
                 for _ in range(8 * (intento + 1)):
                     if detener():
                         return {"_error": "detenido"}
                     time.sleep(0.25)
         self.errores.append(url)
+        if self.llegaron == 0 and len(self.errores) >= CORTE_SIN_CONEXION:
+            self.sin_conexion = True
         return {"_error": "sin respuesta"}
 
 
@@ -385,10 +541,11 @@ def _nivel(proc: dict, d: DatosConvenio, codigos_conv: set[str], compradores_ok:
 
 
 def buscarProcesos(d: DatosConvenio, carpeta_cache: str | Path, abrir=urllib.request.urlopen,
-                   avance=lambda t: None, detener=lambda: False, hoy: _dt.date | None = None) -> dict:
+                   avance=lambda t: None, detener=lambda: False, hoy: _dt.date | None = None,
+                   externos=None) -> dict:
     """Consulta el portal y devuelve los procesos ordenados del más seguro al menos seguro."""
     hoy = hoy or _dt.date.today()
-    cli = Cliente(Path(carpeta_cache), abrir)
+    cli = Cliente(Path(carpeta_cache), abrir, externos=externos)
     qs = consultas(d)
     encontrados: dict[str, dict] = {}
     detenido = False
@@ -402,6 +559,8 @@ def buscarProcesos(d: DatosConvenio, carpeta_cache: str | Path, abrir=urllib.req
         pagina, paginas = 1, 1
         while pagina <= min(paginas, MAX_PAGINAS):
             r = cli.pedir({**p, "page": pagina}, renovar=p["year"] == hoy.year, detener=detener)
+            if cli.sin_conexion:
+                break
             if isinstance(r, dict) and "_error" in r:
                 detenido = detenido or r["_error"] == "detenido"
                 break
@@ -420,7 +579,7 @@ def buscarProcesos(d: DatosConvenio, carpeta_cache: str | Path, abrir=urllib.req
             if not filas:
                 break
             pagina += 1
-        if detenido:
+        if detenido or cli.sin_conexion:
             break
 
     codigos_conv = {clave_codigo(c) for c in d.codigos}
@@ -453,7 +612,9 @@ def buscarProcesos(d: DatosConvenio, carpeta_cache: str | Path, abrir=urllib.req
     hallados = {clave_codigo(p["codigo"]) for p in procesos if p["codigo"]}
     no_hallados = [c for c in d.codigos if clave_codigo(c) not in hallados]
     return {"procesos": procesos, "no_hallados": no_hallados, "consultas": len(qs),
-            "a_internet": cli.consultas, "errores": len(cli.errores), "detenido": detenido}
+            "a_internet": cli.consultas, "errores": len(cli.errores), "detenido": detenido,
+            "sin_conexion": cli.sin_conexion, "detalle_errores": list(cli.detalles), "camino": cli.camino,
+            "llegaron": cli.llegaron}
 
 
 # ====================================================================== Excel
@@ -511,7 +672,11 @@ def guardarExcel(d: DatosConvenio, r: dict, carpeta: str | Path) -> Path:
              ("Años", f"{d.desde} a {d.hasta}"), ("Consultas", r["consultas"]),
              ("Pedidas a internet (lo demás ya estaba guardado)", r["a_internet"]),
              ("Consultas sin respuesta", r["errores"]),
-             ("Búsqueda completa", "No, se detuvo" if r["detenido"] else "Sí"),
+             ("Cómo se conectó al portal", r.get("camino") or ("todo estaba guardado" if not r["a_internet"]
+                                                               else "no se pudo conectar")),
+             *[("Error al conectar", t) for t in r.get("detalle_errores", [])],
+             ("Búsqueda completa", "No, se detuvo" if r["detenido"] else
+              ("No, no hubo conexión con el portal" if r.get("sin_conexion") else "Sí")),
              ("Fecha", _dt.datetime.now().strftime("%d/%m/%Y %H:%M"))]
     for f in filas:
         w3.append(list(f))

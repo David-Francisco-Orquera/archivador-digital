@@ -230,3 +230,95 @@ def test_pantalla(archivos, tmp_path, monkeypatch):
     p.close()
     p.deleteLater()
     app.processEvents()
+
+
+# ---------------------------------------------------------------- 2026-12-18: «0 procesos» sin conexión
+def test_anio_de_la_carpeta_si_el_excel_dice_otro(tmp_path, monkeypatch):
+    """Carpeta 78-PSM-2020_LA_CAROLINA con un Excel que dice 78-PSM-2022: se busca desde 2020."""
+    carpeta = tmp_path / "78-PSM-2020_LA_CAROLINA" / "PRODUCTOS"
+    carpeta.mkdir(parents=True)
+    excel = carpeta / "REGISTRO-MAESTRO.xlsx"
+    excel.write_bytes(b"")
+    m = dict(MAESTRO, convenio="78-PSM-2022", beneficiario="GAD Parroquial Rural La Carolina",
+             suscripcion=None, procesos=[], linea=[])
+    monkeypatch.setattr(S, "_leerExcel", lambda ruta: dict(m))
+    word = _word(carpeta / "INFORME.docx", ["Convenio 78-PSM-2020", "Ver también el convenio 12-PSM-2016."])
+    d = S.datosDelConvenio(excel, word, hoy=HOY)
+    assert d.desde == 2020                         # no 2016: el Word cita otro convenio
+    assert any("78-PSM-2020" in a for a in d.avisos)
+
+
+def test_palabras_de_relleno_fuera():
+    assert not ({"ASAMBLEA", "CAMBIO"} & S.fichas("CAMBIO DE OBRA APROBADO EN ASAMBLEA"))
+
+
+def test_si_python_no_llega_usa_otro_camino(archivos, tmp_path):
+    """En la PC de David Python no llegaba al portal: se prueba con curl/PowerShell de Windows."""
+    import urllib.error
+    d = S.datosDelConvenio(*archivos, hoy=HOY)
+    S.ESPERA = 0
+    portal = _portal([])
+    usados = []
+
+    def falla(req, timeout=20):
+        raise urllib.error.URLError(OSError("CERTIFICATE_VERIFY_FAILED"))
+
+    def otro(url, timeout=25):
+        usados.append(url)
+        with portal(urllib.request.Request(url)) as r:
+            return 200, r.read()
+    import urllib.request
+    r = S.buscarProcesos(d, tmp_path / "c", abrir=falla, hoy=HOY, externos=[("curl de prueba", otro)])
+    assert not r["sin_conexion"] and r["camino"] == "curl de prueba" and r["errores"] == 0
+    assert any(p["codigo"] == "MCO-GADAMB-2021-004" for p in r["procesos"])
+    assert any("Certificado" in t for t in r["detalle_errores"])
+
+
+def test_sin_conexion_no_dice_cero_procesos(archivos, tmp_path):
+    import urllib.error
+    d = S.datosDelConvenio(*archivos, hoy=HOY)
+    S.ESPERA = 0
+    pedidos = []
+
+    def falla(req, timeout=20):
+        pedidos.append(req.full_url)
+        raise urllib.error.URLError(TimeoutError("timed out"))
+
+    def http500(url, timeout=25):
+        return 500, b""
+    r = S.buscarProcesos(d, tmp_path / "c", abrir=falla, hoy=HOY, externos=[("PowerShell de prueba", http500)])
+    assert r["sin_conexion"] and not r["procesos"]
+    assert len(pedidos) <= 4                        # no se queda 10 minutos insistiendo
+    assert any("timed out" in t for t in r["detalle_errores"])
+    assert any("HTTP 500" in t for t in r["detalle_errores"])
+    ruta = S.guardarExcel(d, r, tmp_path)
+    hoja = openpyxl.load_workbook(ruta)["CÓMO SE BUSCÓ"]
+    valores = [str(c.value) for fila in hoja.iter_rows() for c in fila]
+    assert "no se pudo conectar" in valores and "No, no hubo conexión con el portal" in valores
+
+
+def test_respuesta_que_no_es_json(tmp_path):
+    S.ESPERA = 0
+    cli = S.Cliente(tmp_path, abrir=lambda req, timeout=20: _Respuesta(b"<html>mantenimiento</html>"), externos=[])
+    r = cli.pedir({"year": 2021, "search": "X", "page": 1}, renovar=False)
+    assert r == {"_error": "sin respuesta"} and cli.llegaron
+    assert any("mantenimiento" in t for t in cli.detalles)
+
+
+@pytest.mark.skipif(__import__("os").name != "nt", reason="curl y PowerShell de Windows")
+def test_caminos_de_windows_de_verdad():
+    """En la PC de prueba (Windows): curl.exe y PowerShell traen una página real con su código HTTP."""
+    for fn in (S._curl, S._powershell):
+        codigo, cuerpo = fn("https://api.github.com/zen")
+        assert codigo == 200 and cuerpo.strip(), fn.__name__
+        codigo, _ = fn("https://api.github.com/esto-no-existe-404")
+        assert codigo == 404, fn.__name__
+    # el portal del SERCOP desde la PC de prueba (fuera de Ecuador puede no contestar): solo se informa
+    url = S.BASE + "search_ocds?year=2021&search=ADOQUINADO&buyer=IBARRA&page=1"
+    for nombre, fn in (("Python", S.Cliente(__import__("tempfile").mkdtemp(), externos=[])._urllib),
+                       ("curl", S._curl), ("PowerShell", S._powershell)):
+        try:
+            codigo, cuerpo = fn(url)
+            __import__("warnings").warn(f"SERCOP por {nombre}: HTTP {codigo}, {len(cuerpo)} bytes, {cuerpo[:80]!r}")
+        except Exception as e:  # noqa: BLE001
+            __import__("warnings").warn(f"SERCOP por {nombre}: {S._texto_error(e)}")
