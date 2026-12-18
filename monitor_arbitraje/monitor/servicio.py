@@ -8,9 +8,9 @@ import time
 from app.nucleo import ECUADOR
 
 from . import agenda, informe, oddsapi, telegram
-from .analisis import analizar
 from .base import Base, fecha, iso
 from .config import Config
+from .receptor import Receptor
 
 UTC = dt.timezone.utc
 CADA_CALENDARIO = dt.timedelta(hours=3)   # la lista de partidos es gratis; se refresca cada 3 h
@@ -22,6 +22,7 @@ class Monitor:
         self.cfg = cfg
         self.base = base or Base(cfg.datos / "cuotas.sqlite")
         self.api = api
+        self.avisadas: dict[tuple, dt.datetime] = {}
 
     # ------------------------------------------------------------ créditos
     def creditos(self) -> int | None:
@@ -67,14 +68,39 @@ class Monitor:
         lid = self.base.guardar_lectura(ahora, liga, motivo, self.cfg.costo_lectura, r.restantes, partidos)
         self.base.marcar(citas)
         log.info("Lectura %s (%s): %s partidos, quedan %s créditos", lid, motivo, len(partidos), r.restantes)
-        if self.cfg.avisar_al_momento:
-            for res in analizar(partidos, ahora, self.cfg.monto, self.cfg.max_segundos_cuota):
-                for a in res.surebets:
-                    casas = ", ".join(f"{x.casa} {x.cuota:.2f} (${x.monto:g})" for x in a.apuestas)
-                    telegram.enviar(self.cfg.telegram_token, self.cfg.telegram_chat,
-                                    f"SUREBET {res.fase} {informe.hora_ec(ahora)}\n{res.partido.local} vs "
-                                    f"{res.partido.visita} · {a.mercado} · +{a.porcentaje:.2f} %\n{casas}"
-                                    + (f"\nRevisar: {a.revisar}" if a.revisar else ""))
+        self.avisar_surebets(lid)
+
+    def avisar_surebets(self, lectura_id: int) -> None:
+        """Telegram al momento con las surebets de una lectura (mezclada con casas de Ecuador si hay cerca)."""
+        if not self.cfg.avisar_al_momento:
+            return
+        lec = self.base.con.execute("SELECT * FROM lecturas WHERE id = ?", (lectura_id,)).fetchone()
+        if lec is None:
+            return
+        momento = fecha(lec["momento"])
+        pcs = [x for x in self.base.lecturas(momento - informe.VENTANA_PC, momento + informe.VENTANA_PC)
+               if informe.es_pc(x) and x["id"] != lectura_id]
+        if informe.es_pc(lec):
+            otras = [x for x in self.base.lecturas(momento - informe.VENTANA_PC, momento + dt.timedelta(seconds=1))
+                     if not informe.es_pc(x) and not x["error"]]
+            resultados = informe.analizar_lectura(self.base, lec, [], self.cfg.monto, self.cfg.max_segundos_cuota)
+            for o in otras:
+                resultados += informe.analizar_lectura(self.base, o, [lec], self.cfg.monto,
+                                                       self.cfg.max_segundos_cuota)
+        else:
+            resultados = informe.analizar_lectura(self.base, lec, pcs, self.cfg.monto, self.cfg.max_segundos_cuota)
+        ahora = dt.datetime.now(UTC)
+        for res in resultados:
+            for a in res.surebets:
+                k = (res.partido.local, res.partido.visita, a.mercado, tuple(sorted(x.casa for x in a.apuestas)))
+                if k in self.avisadas and ahora - self.avisadas[k] < dt.timedelta(minutes=30):
+                    continue
+                self.avisadas[k] = ahora
+                casas = ", ".join(f"{x.casa} {x.cuota:.2f} (${x.monto:g})" for x in a.apuestas)
+                telegram.enviar(self.cfg.telegram_token, self.cfg.telegram_chat,
+                                f"SUREBET {res.fase} {informe.hora_ec(momento)}\n{res.partido.local} vs "
+                                f"{res.partido.visita} · {a.mercado} · +{a.porcentaje:.2f} %\n{casas}"
+                                + (f"\nRevisar: {a.revisar}" if a.revisar else ""))
 
     def avisar_sin_creditos(self) -> None:
         mes = dt.datetime.now(UTC).strftime("%Y-%m")
@@ -97,10 +123,16 @@ class Monitor:
     def enviar_informe(self, dia: dt.date) -> str:
         desde, hasta = informe.dia_ecuador(dia)
         res, lecturas = informe.resultados(self.base, desde, hasta, self.cfg.monto, self.cfg.max_segundos_cuota)
+        huecos = None
+        if self.base.valor("ultimo_envio_pc"):          # hay grabador: se marcan sus ratos sin datos
+            fin = min(hasta, dt.datetime.now(UTC))
+            huecos = informe.huecos_pc(lecturas, desde, fin)
+            if not any(informe.es_pc(x) for x in lecturas) and fin > desde:
+                huecos = [("Grabador", desde, fin)]
         carpeta = self.cfg.datos / "informes"
         carpeta.mkdir(parents=True, exist_ok=True)
-        ruta = informe.guardar(res, lecturas, carpeta / f"arbitraje_{dia.isoformat()}.xlsx")
-        texto = informe.resumen(res, lecturas, f"Monitor de arbitraje · {dia.strftime('%d/%m/%Y')}") \
+        ruta = informe.guardar(res, lecturas, carpeta / f"arbitraje_{dia.isoformat()}.xlsx", huecos)
+        texto = informe.resumen(res, lecturas, f"Monitor de arbitraje · {dia.strftime('%d/%m/%Y')}", huecos) \
             + (f"\nCréditos que quedan: {self.creditos()}" if self.creditos() is not None else "")
         (carpeta / f"arbitraje_{dia.isoformat()}.txt").write_text(texto, encoding="utf-8")
         telegram.enviar(self.cfg.telegram_token, self.cfg.telegram_chat, texto)
@@ -117,8 +149,23 @@ class Monitor:
             self.base.marcar(perdidas)
         self.informe_diario(ahora)
 
+    def _al_recibir(self, lectura_id: int) -> None:
+        b = Base(self.cfg.datos / "cuotas.sqlite")      # otro hilo: su propia conexión
+        try:
+            m = Monitor(self.cfg, b, self.api)
+            m.avisadas = self.avisadas
+            m.avisar_surebets(lectura_id)
+        finally:
+            b.cerrar()
+
     def correr(self) -> None:
         log.info("Monitor de arbitraje arrancó. Ligas: %s", ", ".join(self.cfg.ligas))
+        if self.cfg.grabador_token:
+            try:
+                Receptor(self.cfg.datos / "cuotas.sqlite", self.cfg.grabador_token, self.cfg.puerto_receptor,
+                         al_recibir=self._al_recibir).arrancar()
+            except OSError:
+                log.exception("No pude abrir el receptor del grabador")
         while True:
             try:
                 self.paso()

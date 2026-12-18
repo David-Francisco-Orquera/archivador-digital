@@ -19,6 +19,8 @@ class Config:
     clave_odds_api: str = ""
     telegram_token: str = ""
     telegram_chat: str = ""
+    grabador_token: str = ""            # clave que usa el grabador de la PC para mandar cuotas (en .env)
+    puerto_receptor: int = 8091
     ligas: list[str] = field(default_factory=lambda: ["soccer_epl", "soccer_spain_la_liga",
                                                       "soccer_uefa_champs_league"])
     regiones: list[str] = field(default_factory=lambda: ["eu"])
@@ -62,5 +64,6 @@ def cargar(carpeta: Path = CARPETA) -> Config:
     c.clave_odds_api = env.get("ODDS_API_KEY", c.clave_odds_api)
     c.telegram_token = env.get("TELEGRAM_TOKEN", c.telegram_token)
     c.telegram_chat = env.get("TELEGRAM_CHAT", c.telegram_chat)
+    c.grabador_token = env.get("GRABADOR_TOKEN", c.grabador_token)
     c.datos.mkdir(parents=True, exist_ok=True)
     return c

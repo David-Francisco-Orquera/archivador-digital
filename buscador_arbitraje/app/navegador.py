@@ -201,12 +201,20 @@ class _Pagina(QWebEnginePage):
 
 
 class Navegador:
-    def __init__(self, pedir_persona=None, parar=lambda: False):
+    def __init__(self, pedir_persona=None, parar=lambda: False, guardar_en=None):
         """pedir_persona(page, casa, motivo) -> bool: muestra el navegador para que la persona confirme ella misma
-        (edad, términos) y devuelve True si dice que siga. parar() -> True si se cerró el programa."""
+        (edad, términos) y devuelve True si dice que siga. parar() -> True si se cerró el programa.
+        guardar_en: carpeta donde el navegador recuerda las cookies (el grabador: así la edad que la persona
+        confirmó una vez sigue confirmada). Sin ella no guarda nada en disco."""
         self.pedir_persona = pedir_persona
         self.parar = parar
-        self.perfil = QWebEngineProfile()          # sin nombre = no guarda nada en disco
+        if guardar_en:
+            self.perfil = QWebEngineProfile("grabador")
+            self.perfil.setPersistentStoragePath(str(guardar_en))
+            self.perfil.setCachePath(str(guardar_en))
+            self.perfil.setPersistentCookiesPolicy(QWebEngineProfile.PersistentCookiesPolicy.ForcePersistentCookies)
+        else:
+            self.perfil = QWebEngineProfile()      # sin nombre = no guarda nada en disco
         self.page = _Pagina(self.perfil)
         s = self.page.settings()
         for atributo, valor in ((QWebEngineSettings.WebAttribute.PdfViewerEnabled, False),

@@ -26,13 +26,13 @@ def leer_sin_navegador(t):
     return casas, *lectores.leer_todas(t, casas)
 
 
-def leer_con_navegador(nav, casa: dict, eventos: list) -> dict:
+def leer_con_navegador(nav, casa: dict, eventos: list, vivo: bool = False) -> dict:
     """Abre una casa con el navegador, entiende lo que cargó y devuelve su línea de estado."""
     r = nav.leer(casa)
     nombre = casa.get("casa", "")
     est = {"casa": nombre, "estado": r["estado"], "detalle": r.get("detalle", "")}
     if r["estado"] == "Abrió":
-        evs, _ = lectores.eventos_de_capturas(r["capturas"], nombre)
+        evs, _ = lectores.eventos_de_capturas(r["capturas"], nombre, vivo)
         if r["capturas"]:
             from . import navegador
             navegador.guardar_capturas(nombre, r["capturas"])
@@ -47,8 +47,35 @@ def leer_con_navegador(nav, casa: dict, eventos: list) -> dict:
             est.update(estado="Sin datos", detalle=("La página abrió, pero no cargó cuotas que el programa pueda ver. "
                                                     + est["detalle"]).strip())
         eventos += evs
-        lectores.recordar(nombre, evs, est)
+        if not vivo:
+            lectores.recordar(nombre, evs, est)
     return est
+
+
+def pedir_persona_dialogo(padre, page, casa: str, motivo: str) -> bool:
+    """Muestra el navegador para que la persona confirme ELLA MISMA (edad, términos). Devuelve si sigue."""
+    from PySide6.QtWebEngineWidgets import QWebEngineView
+    d = QDialog(padre)
+    d.setWindowTitle(f"{casa}: confirme usted en la página")
+    d.resize(1100, 750)
+    caja = QVBoxLayout(d)
+    caja.addWidget(QLabel(f"{casa} pide confirmar algo antes de mostrar sus cuotas (por ejemplo su edad). "
+                          "El programa no lo confirma por usted: si está de acuerdo, hágalo usted en la página "
+                          "y luego pulse «Listo, seguir». No inicie sesión ni apueste aquí."))
+    vista = QWebEngineView(d)
+    vista.setPage(page)
+    caja.addWidget(vista, 1)
+    fila = QHBoxLayout()
+    seguir, saltar = QPushButton("Listo, seguir"), QPushButton("Saltar esta casa")
+    seguir.clicked.connect(d.accept)
+    saltar.clicked.connect(d.reject)
+    fila.addStretch(1)
+    fila.addWidget(saltar)
+    fila.addWidget(seguir)
+    caja.addLayout(fila)
+    ok = d.exec() == QDialog.DialogCode.Accepted
+    d.deleteLater()
+    return ok
 
 
 class Ventana(vq.VentanaBase):
@@ -76,6 +103,8 @@ class Ventana(vq.VentanaBase):
                    tip="Carpeta para poner cuotas copiadas a mano en archivos .csv")
         self.boton("Casas...", lambda: self.abrir(lectores.archivo_casas().parent), fila,
                    tip="casas.json: qué casas se leen")
+        self.boton("Grabador 24/7...", self.configurar_grabador, fila,
+                   tip="Deja esta computadora grabando las cuotas de Ecuador y mandándolas a su servidor")
         fila.addStretch(1)
         self.cuerpo.addLayout(fila)
         aviso = QLabel(AVISO)
@@ -136,28 +165,14 @@ class Ventana(vq.VentanaBase):
 
     def pedir_persona(self, page, casa: str, motivo: str) -> bool:
         """Muestra el navegador para que la persona confirme ELLA MISMA (edad, términos). Devuelve si sigue."""
-        from PySide6.QtWebEngineWidgets import QWebEngineView
-        d = QDialog(self)
-        d.setWindowTitle(f"{casa}: confirme usted en la página")
-        d.resize(1100, 750)
-        caja = QVBoxLayout(d)
-        caja.addWidget(QLabel(f"{casa} pide confirmar algo antes de mostrar sus cuotas (por ejemplo su edad). "
-                              "El programa no lo confirma por usted: si está de acuerdo, hágalo usted en la página "
-                              "y luego pulse «Listo, seguir». No inicie sesión ni apueste aquí."))
-        vista = QWebEngineView(d)
-        vista.setPage(page)
-        caja.addWidget(vista, 1)
-        fila = QHBoxLayout()
-        seguir, saltar = QPushButton("Listo, seguir"), QPushButton("Saltar esta casa")
-        seguir.clicked.connect(d.accept)
-        saltar.clicked.connect(d.reject)
-        fila.addStretch(1)
-        fila.addWidget(saltar)
-        fila.addWidget(seguir)
-        caja.addLayout(fila)
-        ok = d.exec() == QDialog.DialogCode.Accepted
-        d.deleteLater()
-        return ok
+        return pedir_persona_dialogo(self, page, casa, motivo)
+
+    def configurar_grabador(self):
+        from . import grabador
+        if grabador.configurar(self):
+            grabador.lanzar_en_segundo_plano()
+            self.aviso("El grabador quedó trabajando en segundo plano (ícono junto al reloj de Windows). "
+                       "Arranca solo cada vez que se prende esta computadora. Puede cerrar esta ventana.")
 
     def mostrar(self, resultado):
         self.arbitrajes, self.estado_casas = resultado
@@ -206,6 +221,9 @@ def diagnostico(silencioso: bool) -> int:
                  {"id": 9, "typeId": 3, "price": 4}]}, "X")) == 1)
     dg.prueba("Guardar Excel", lambda: nucleo.guardar_excel(arbs or [], [{"casa": "Casa A", "estado": "Leída"}],
                                                             tmp / "p.xlsx").exists())
+    from . import grabador
+    dg.prueba("Armar envío del grabador", lambda: len(grabador.armar_envio(
+        eventos or [], [], dt.datetime(2030, 12, 31, tzinfo=dt.timezone.utc), "PC")["eventos"]) == 6)
     dg.prueba("Carpeta de trabajo", lambda: str(rutas.carpeta_trabajo()))
     dg.prueba("Fecha de caducidad", lambda: ULTIMO_DIA)
     return dg.terminar(silencioso)
