@@ -152,7 +152,10 @@ def armar(p, archivos, destino) -> Path:
     avisos: list[str] = []
     reps = PS.leer_varios(archivos)
     estados = evaluar_todas(p, archivos, avisos, reps)
-    wb = openpyxl.load_workbook(p.ruta_parroquias)          # con fórmulas y formato: copia fiel
+    copia = _con_totales_en_formula(p)
+    wb = openpyxl.load_workbook(copia)                        # con fórmulas y formato: copia fiel
+    import shutil
+    shutil.rmtree(copia.parent, ignore_errors=True)
     por_hoja: dict[str, list[int]] = {}
     for e in estados:
         if e.estado == PAGADA and e.obra.hoja in wb.sheetnames:
@@ -170,8 +173,7 @@ def armar(p, archivos, destino) -> Path:
         ws.column_dimensions["A"].width = 130
     destino = Path(destino)
     destino.mkdir(parents=True, exist_ok=True)
-    from .nucleo import nombre_base
-    ruta = destino / f"{nombre_base(p.ruta_parroquias)} - EXCEL 3 por pagar {dt.datetime.now():%Y-%m-%d %H%M}.xlsx"
+    ruta = destino / f"EXCEL 3 - OBRAS POR PAGAR {dt.datetime.now():%Y-%m-%d %H%M}.xlsx"   # que no se confunda (David)
     wb.save(ruta)
     try:
         from piezas import office
@@ -199,6 +201,20 @@ def _tabla(ws, fila: int, estados: list[EstadoObra]) -> None:
         for j, v in enumerate(vals, 1):
             F._celda(ws, i, j, v, fondo=fondo, formato=F.DINERO if j in (8, 9) else None)
     ws.auto_filter.ref = f"A{fila}:{openpyxl.utils.get_column_letter(len(COLS))}{max(fila, fila + len(estados))}"
+
+
+def _con_totales_en_formula(p) -> Path:
+    """Copia de la matriz donde TODOS los totales son fórmulas (David 18/12: «en algunas pestañas el total está
+    sumado y en otras solo escrito»). Así, al quitar las filas pagadas, los totales bajan solos. Se aplican los
+    arreglos seguros de «Reparar» y los totales escritos a mano pasan a fórmula; cada celda cambiada lleva su nota
+    y la hoja CAMBIOS MATRIZ PP dice qué decía antes. Lo demás que haya que decidir se deja como está."""
+    import tempfile
+    from . import reparar as R
+    arreglos = R.diagnosticar(p.ruta_parroquias, p.obras, "X")
+    decisiones = {a.id: "sugerencia" for a in arreglos if a.tipo == "decidir" and "ESCRITO a mano" in a.motivo}
+    destino = Path(tempfile.mkdtemp(prefix="excel3_")) / Path(p.ruta_parroquias).name
+    R.reparar(p.ruta_parroquias, destino, arreglos, decisiones)
+    return destino
 
 
 def _cuadros_resumen(wb, p, reps) -> None:

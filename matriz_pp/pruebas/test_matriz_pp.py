@@ -873,7 +873,11 @@ def test_excel3_quita_solo_obras_todo_pagadas_y_no_rompe_totales(tmp_path, datos
     ruta = excel3.armar(p, [rep], tmp_path / "Exportados")
     original = openpyxl.load_workbook(datos["parroquias"])
     wb = openpyxl.load_workbook(ruta)
-    assert wb.sheetnames == original.sheetnames + ["QUITADAS (pagadas)", "CUADROS RESUMEN", "ESTADO DE PAGO"]
+    assert ruta.name.startswith("EXCEL 3 - OBRAS POR PAGAR")
+    assert wb.sheetnames == original.sheetnames + ["CAMBIOS MATRIZ PP", "QUITADAS (pagadas)", "CUADROS RESUMEN",
+                                                   "ESTADO DE PAGO"]
+    assert wb["PRUEBA NORTE"]["E8"].value == "=E7"               # TOTAL GENERAL estaba escrito: ahora fórmula
+    assert "ESCRITO a mano" in wb["PRUEBA NORTE"]["E8"].comment.text
     textos_r = [c.value for f in wb["CUADROS RESUMEN"].iter_rows() for c in f]
     assert "PRUEBA NORTE" in textos_r and any(str(t).startswith("Por pagar al cierre") for t in textos_r)
     ws = wb["PRUEBA NORTE"]
@@ -1120,3 +1124,24 @@ def test_dos_reportes_del_mismo_anio_que_no_coinciden_se_avisan(tmp_path):
     assert any("NO coinciden" in x and "pagado" in x for x in avisos)
     c = P.leer_varios([a, a])
     assert not [x for r in c for x in r.avisos]
+
+
+def test_reparar_totales_escritos_a_mano(tmp_path):
+    from app import lectura, reparar
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "PRUEBA"
+    ws.append(["PRESUPUESTO PARTICIPATIVO"])
+    ws.append(["No.", "Barrio", "Obra", "SECTOR", 2025, "OBSERVACIONES", 2026, "OBSERVACIONES", "TOTAL"])
+    ws.append([1, "BARRIO UNO", "Casa comunal", "X", 100, None, 50, None, 150])      # total de fila escrito
+    ws.append([2, "BARRIO DOS", "Cancha", "X", 200, None, 0, None, "=E4+G4"])
+    ws.append(["TOTAL OBRAS", None, None, None, 300, None, 60, None, None])          # 60 no cuadra (50)
+    ws.append([None, None, "TOTAL GENERAL", None, 300, None, 50, None, None])
+    wb.save(tmp_path / "m.xlsx")
+    obras, _ = lectura.leer_parroquias(tmp_path / "m.xlsx")
+    a = {x.celda: x for x in reparar.diagnosticar(tmp_path / "m.xlsx", obras)}
+    assert a["I3"].tipo == "auto" and a["I3"].despues == "=E3+G3"
+    assert a["E5"].tipo == "auto" and a["E5"].despues == "=SUM(E3:E4)"
+    assert a["G5"].tipo == "decidir" and "60" in a["G5"].motivo and a["G5"].despues == "=SUM(G3:G4)"
+    assert a["E6"].despues == "=E5" and a["G6"].despues == "=G5"
+    assert "I4" not in a                                             # ya era fórmula

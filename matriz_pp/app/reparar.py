@@ -206,6 +206,13 @@ def diagnosticar(ruta, obras=(), prefijo: str = "A") -> list[Arreglo]:
                                       + (f"La celda vecina tiene la misma forma; lo más probable es {sug}."
                                          if sug else "No se puede deducir qué iba aquí.")),
                               opciones=("dejar", "sugerencia", "cero") if sug else ("dejar", "cero"))
+    # 5) totales escritos a mano (David 18/12: «en algunas pestañas el total está sumado y en otras solo escrito»)
+    por_hoja: dict[str, list] = {}
+    for o in obras:
+        por_hoja.setdefault(o.hoja, []).append(o)
+    for hoja, lista in por_hoja.items():
+        if hoja in wb.sheetnames:
+            _totales_escritos(wb[hoja], val[hoja], lista, nuevo)
     # 4) nombre de hoja mal escrito (comparado con los nombres de la hoja RESUMEN)
     nombres = set()
     for ws in val.worksheets:
@@ -222,6 +229,75 @@ def diagnosticar(ruta, obras=(), prefijo: str = "A") -> list[Arreglo]:
                       motivo=f"El nombre de la hoja está mal escrito; en el RESUMEN se llama «{n}».")
                 break
     return arreglos
+
+
+def _col_total(ws, fila: int, desde_col: int) -> int | None:
+    """Columna «TOTAL» de la cabecera más cercana arriba de la fila (a la derecha de los años)."""
+    for r in range(fila - 1, 0, -1):
+        for c in ws[r]:
+            if c.column > desde_col and isinstance(c.value, str) and norm(c.value) == "TOTAL":
+                return c.column
+    return None
+
+
+def _totales_escritos(ws, wv, obras, nuevo) -> None:
+    """Totales con el número escrito en vez de la fórmula: se proponen como fórmula (=SUM de las obras de la
+    sección, la suma de los totales de sección para el TOTAL GENERAL, y =E5+G5+I5 en la columna TOTAL de cada obra).
+    Si el número escrito es igual a lo que suman las filas, es «auto»; si no, se decide (recomendado: la fórmula)."""
+    def numero(c):
+        return _num(c.value) if not _es_formula(c.value) else None
+
+    def proponer(celda, formula, filas_suma):
+        escrito = numero(celda)
+        if escrito is None:
+            return
+        if any(_es_formula(ws[x].value) and wv[x].value is None for x in filas_suma):
+            nuevo(tipo="decidir", hoja=ws.title, celda=celda.coordinate, antes=str(celda.value), despues=formula,
+                  motivo=f"El total está ESCRITO a mano (${escrito:,.2f}). No pude comprobar si es igual a lo que suman "
+                         "las filas (el Excel no tiene los resultados guardados: ábralo y guárdelo en Excel). "
+                         "Recomendado: usar la fórmula.", opciones=("sugerencia", "dejar"))
+            return
+        suma = round(sum(_num(wv[x].value) or 0 for x in filas_suma), 2)
+        if abs(escrito - suma) < 0.01:
+            nuevo(tipo="auto", hoja=ws.title, celda=celda.coordinate, antes=str(celda.value), despues=formula,
+                  motivo=f"El total estaba ESCRITO a mano (${escrito:,.2f}); ahora es fórmula y da lo mismo. Así se "
+                         "actualiza solo si cambian las filas.")
+        else:
+            nuevo(tipo="decidir", hoja=ws.title, celda=celda.coordinate, antes=str(celda.value), despues=formula,
+                  motivo=f"El total está ESCRITO a mano (${escrito:,.2f}) pero las filas suman ${suma:,.2f} "
+                         f"(diferencia ${escrito - suma:,.2f}). Recomendado: usar la fórmula.",
+                  opciones=("sugerencia", "dejar"))
+
+    filas_obra = sorted({o.fila for o in obras})
+    cols_valor = sorted({c for o in obras for c in o.col_valor.values()})
+    if not filas_obra or not cols_valor:
+        return
+    col_tot: dict[int, int | None] = {}
+    for o in obras:                                   # columna TOTAL de cada obra
+        ct = col_tot.setdefault(o.fila, _col_total(ws, o.fila, max(o.col_valor.values())))
+        if ct and o.col_valor:
+            refs = [f"{get_column_letter(c)}{o.fila}" for c in sorted(o.col_valor.values())]
+            proponer(ws.cell(o.fila, ct), "=" + "+".join(refs), refs)
+    cols = sorted(set(cols_valor) | {c for c in col_tot.values() if c})
+    totales = _filas_total(ws)
+    previo, secciones = 0, []
+    for t in sorted(totales):
+        general = "GENERAL" in totales[t] or "PARROQUIAL" in totales[t]
+        if general:
+            if secciones:
+                for c in cols:
+                    le = get_column_letter(c)
+                    refs = [f"{le}{s}" for s in secciones]
+                    proponer(ws.cell(t, c), "=" + "+".join(refs), refs)
+            secciones = []
+        else:
+            mias = [r for r in filas_obra if previo < r < t]
+            if mias:
+                secciones.append(t)
+                for c in cols:
+                    le = get_column_letter(c)
+                    proponer(ws.cell(t, c), f"=SUM({le}{mias[0]}:{le}{mias[-1]})", [f"{le}{r}" for r in mias])
+        previo = t
 
 
 def reparar(ruta, destino, arreglos: list[Arreglo], decisiones: dict | None = None) -> tuple[Path, list[dict]]:
