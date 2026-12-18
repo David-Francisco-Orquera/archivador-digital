@@ -309,3 +309,52 @@ def test_arbol_de_pantallas(tmp_path):
     from openpyxl import load_workbook
     wb = load_workbook(r["excel"])
     assert wb.sheetnames[0] == "Árbol"
+
+
+def test_arbol_sigue_el_menu_del_sitio(tmp_path):
+    """Datos FICTICIOS con la forma de SmartGob: icono > grupo > opción > pantalla (no todo colgado del inicio)."""
+    from app import arbol, nucleo
+    c = tmp_path / "sitio"
+    c.mkdir()
+    idx = nucleo.Indice(c)
+    base = "https://s.example/adm/inicio"
+    pant = [   # (dirección, título, padre, camino del menú)
+        (base, "Inicio", "", []),
+        (base + "#menu=icono 1", "Pág Publicas", base, ["Pág Publicas"]),
+        (base + "#menu=icono 1 / Planificación > Reportes > Egresos", "Egresos (Reporte)", base,
+         ["Pág Publicas", "Planificación", "Reportes", "Egresos"]),
+        ("https://s.example/pla/certificaciones", "Certificaciones", base,
+         ["Pág Publicas", "Planificación", "Certificaciones"]),
+        ("https://s.example/mes/tickets", "Tickets", base, ["Pág Publicas", "Mesa de ayuda", "Tickets"]),
+        ("https://s.example/pla/certificaciones/detalle", "Detalle", "https://s.example/pla/certificaciones", []),
+    ]
+    for u, t, padre, ruta in pant:
+        idx.agregar(u, 0, padre)
+        idx.marcar(u, "bien", titulo=t, clase="pagina")
+        idx.poner_menu(u, ruta)
+    idx.agregar(base + "#menu=icono 2", 0, base)            # recorrido viejo: sin camino guardado
+    idx.marcar(base + "#menu=icono 2", "bien", titulo="icono 2", clase="pagina")
+    idx.confirmar()
+    a = arbol.armar(idx.filas(), [])
+    filas = [("  " * x["nivel"]) + x["nombre"] for x in a]
+    assert filas == ["Inicio", "  Pág Publicas", "    Planificación", "      Reportes", "        Egresos (Reporte)",
+                     "      Certificaciones", "        Detalle", "    Mesa de ayuda", "      Tickets", "  icono 2"]
+    grupo = next(x for x in a if x["nombre"] == "Planificación")
+    assert grupo["tipo"] == "Solo menú" and grupo["url"] == ""
+    assert next(x for x in a if x["nombre"] == "Tickets")["ruta"] == "Inicio > Pág Publicas > Mesa de ayuda > Tickets"
+    assert [h["nombre"] for h in arbol.anidar(a)[0]["hijos"][0]["hijos"]] == ["Planificación", "Mesa de ayuda"]
+    idx.cerrar()
+    # un índice de antes de la 3.6 (sin la columna del menú) se sigue abriendo
+    import sqlite3
+    v = tmp_path / "viejo"
+    v.mkdir()
+    db = sqlite3.connect(str(v / "indice.sqlite"))
+    db.execute("CREATE TABLE paginas (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT UNIQUE, estado TEXT, clase TEXT, "
+               "titulo TEXT, archivo TEXT, profundidad INTEGER, padre TEXT, texto_enlace TEXT, nota TEXT, fecha TEXT, "
+               "bytes INTEGER DEFAULT 0)")
+    db.execute("INSERT INTO paginas (url, estado, clase, titulo) VALUES ('https://s.example/x', 'bien', 'pagina', 'X')")
+    db.commit()
+    db.close()
+    viejo = nucleo.Indice(v)
+    assert viejo.filas()[0]["menu"] is None
+    viejo.cerrar()

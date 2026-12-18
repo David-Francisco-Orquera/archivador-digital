@@ -186,8 +186,30 @@ JS = r"""
      return true; });
    ic = ic.filter(function(e){ return !ic.some(function(o){ return o !== e && e.contains(o); }); });
    ic.sort(function(a, b){ return a.getBoundingClientRect().top - b.getBoundingClientRect().top; });
-   ic.forEach(function(e, n){ out.push({e: e, k: 'icono ' + (n + 1), t: 'icono ' + (n + 1), js: true, nav: true, href: '', c: 'ver'}); });
+   var tips = ic.map(tipFijo);                       // (un nombre que se repite es de la barra entera, no del icono)
+   ic.forEach(function(e, n){ var t = tips[n] && tips.indexOf(tips[n]) === tips.lastIndexOf(tips[n]) ? tips[n] : '';
+     out.push({e: e, k: 'icono ' + (n + 1), t: t || 'icono ' + (n + 1), js: true, nav: true, href: '', c: 'ver'}); });
    return out; }
+ // nombre de un icono sin letras: el que muestra al pasar el ratón (Pág Publicas, Configuración...)
+ var ATR_TIP = ['data-original-title', 'data-bs-original-title', 'data-tooltip', 'data-title', 'data-tip', 'data-hint',
+                'ptooltip', 'mattooltip', 'tooltip', 'title', 'aria-label', 'alt'];
+ function tipFijo(e){ for (var p = e, n = 0; p && n < 4 && p !== document.body; p = p.parentElement, n++) {
+     for (var i = 0; i < ATR_TIP.length; i++) { var v = (p.getAttribute && p.getAttribute(ATR_TIP[i]) || '').replace(/\s+/g, ' ').trim();
+       if (v && v.length <= 60) return v; } }
+   return ''; }
+ var SEL_TIP = '.ui-tooltip, .p-tooltip, [role=tooltip], .tooltip, .mat-tooltip, .mdc-tooltip, .tippy-box, [class*=tooltip], [class*=Tooltip]';
+ function tipsVisibles(){ return [].slice.call(document.querySelectorAll(SEL_TIP)).filter(vis).map(txt)
+     .filter(function(t){ return t && t.length <= 60; }); }
+ ex.pasar = function(k){ var l = lista(); ex.tipsAntes = tipsVisibles();
+   for (var i = 0; i < l.length; i++) if (l[i].k === k) { var e = l[i].e;
+     ['pointerover', 'pointerenter', 'mouseover', 'mouseenter', 'mousemove'].forEach(function(t){
+       try { e.dispatchEvent(new MouseEvent(t, {bubbles: t.indexOf('enter') < 0, cancelable: true, view: window})); } catch (x) {} });
+     ex.pasado = e; return true; } return false; };
+ ex.leerTip = function(){ var antes = ex.tipsAntes || [], t = tipsVisibles().filter(function(x){ return antes.indexOf(x) < 0; })[0] || '';
+   var e = ex.pasado; ex.pasado = null;
+   if (e) ['pointerout', 'pointerleave', 'mouseout', 'mouseleave'].forEach(function(n){
+     try { e.dispatchEvent(new MouseEvent(n, {bubbles: n.indexOf('leave') < 0, cancelable: true, view: window})); } catch (x) {} });
+   return t; };
  function pulsar(e){ try { ['mouseover', 'mousedown', 'mouseup', 'click'].forEach(function(t){
      e.dispatchEvent(new MouseEvent(t, {bubbles: true, cancelable: true, view: window})); }); } catch (x) { try { e.click(); } catch (y) {} } }
  ex.nvis = function(){ return [].slice.call(document.querySelectorAll('a')).filter(function(a){ return vis(a) && txt(a); }).length; };
@@ -344,6 +366,8 @@ class ExploradorNavegador(nucleo.Explorador):
         self.no_preguntar: dict[str, bool] = {}   # por tipo: True = sí a todos, False = no a todos
         self.entradas_aqui = 0
         self.ya_en = ""
+        self.nombres_icono: dict[str, str] = {}   # «icono 1» -> «Pág Publicas» (lo que dice al pasar el ratón)
+        self.nav_k: set[str] = set()              # clics que son del menú del sitio (no de una pantalla)
         self.pedir_confirmacion = getattr(self, "pedir_confirmacion", None)
 
     def poner_vista(self) -> None:
@@ -826,6 +850,39 @@ class ExploradorNavegador(nucleo.Explorador):
             self.quietud(6)
         return True
 
+    def nombrar_icono(self, it: dict) -> None:
+        """Un icono sin letras de la barra del menú: se le pone el nombre que muestra al pasar el ratón
+        (solo se pasa el ratón por encima, no se hace clic)."""
+        k = it["k"]
+        if not k.startswith("icono ") or k in self.nombres_icono:
+            return
+        nombre = it.get("t") if it.get("t") and it.get("t") != k else ""
+        if not nombre:
+            try:
+                if self.js(f"window.__ex.pasar({json.dumps(k)})"):
+                    self.dormir(0.7)
+                    nombre = str(self.js("window.__ex.leerTip()") or "").strip()
+            except Exception:  # noqa: BLE001
+                nombre = ""
+        self.nombres_icono[k] = nombre[:60] or k
+        if nombre:
+            self.anotar(f"ICONO {k} se llama «{nombre}»")
+
+    def ruta_menu(self, camino: list[str]) -> list[str]:
+        """El camino de clics en palabras del sitio: icono > grupo > opción (solo si empieza en el menú del sitio)."""
+        if not camino or camino[0] not in self.nav_k:
+            return []
+        ruta = []
+        for k in camino:
+            if k.startswith("icono "):
+                ruta.append(self.nombres_icono.get(k) or k)
+                continue
+            for parte in k.split(" > "):
+                parte = re.sub(r" #[0-9]+$", "", parte).strip()
+                if parte and (not ruta or ruta[-1] != parte):
+                    ruta.append(parte)
+        return ruta
+
     def capturar(self, base: str, camino: list[str], prof: int, padre: str, texto_enlace: str) -> None:
         d = self.js_json("window.__ex.estado()")
         if not d:
@@ -842,9 +899,11 @@ class ExploradorNavegador(nucleo.Explorador):
             return "dup"
         self.huellas.add(huella)
         self.visitados.add(clave)
-        titulo = (d.get("titulo") or "").strip() or (camino[-1] if camino else texto_enlace) or real
+        ruta = self.ruta_menu(camino)
+        paso = (ruta[-1] if ruta else re.sub(r" #[0-9]+$", "", camino[-1].split(" > ")[-1])) if camino else ""
+        titulo = (d.get("titulo") or "").strip() or paso or texto_enlace or real
         if camino:
-            titulo = f"{camino[-1]} ({titulo})" if d.get("titulo") else camino[-1]
+            titulo = f"{paso} ({titulo})" if d.get("titulo") else paso
         html = self._html()
         nombre = nucleo._archivo_pagina(clave)
         (self.carpeta / "paginas" / nombre).write_text(
@@ -852,8 +911,9 @@ class ExploradorNavegador(nucleo.Explorador):
         self.idx.agregar(clave, prof, padre, texto_enlace, "pagina")
         self.idx.guardar_texto(clave, titulo, d.get("texto", ""))
         self.idx.marcar(clave, "bien", titulo=titulo[:300], archivo=f"paginas/{nombre}",
-                        nota="Pantalla que aparece al hacer clic: " + " > ".join(camino) if camino and not cambio else "",
+                        nota="Pantalla que aparece al hacer clic: " + " > ".join(ruta or camino) if camino and not cambio else "",
                         bytes_=len(html), clase="pagina")
+        self.idx.poner_menu(clave, ruta)
         self.estados += 1
         self.guardar_campos(clave, titulo)
         limite = self.aj.profundidad
@@ -929,6 +989,9 @@ class ExploradorNavegador(nucleo.Explorador):
             self.visitados.add(vez)
             if it.get("href") and self.modulo(it["href"]) in self.mod_bloqueados:
                 continue
+            if it["nav"]:
+                self.nav_k.add(it["k"])
+                self.nombrar_icono(it)
             if it.get("c") == "confirmar" and not self.confirmar_clic(it["k"], base):
                 self.anotar(f"SIN PERMISO (no se hizo clic): {it['k']}")
                 continue
@@ -951,14 +1014,15 @@ class ExploradorNavegador(nucleo.Explorador):
             if self.con_sesion and self.sesion_perdida():            # el sitio pidió la clave con ese clic
                 self.anotar(f"SESIÓN PEDIDA con el clic en {it['k']}")
                 if self.entrar_aqui():                                # se entra ahí mismo; esa pantalla va a la lista
-                    self.a_la_lista(str(self.js("location.href") or ""), prof, base, it["t"])
+                    self.a_la_lista(str(self.js("location.href") or ""), prof, base, it["t"],
+                                    self.ruta_menu(camino + [it["k"]]))
                 elif despues:
                     self.fallo_modulo(despues)       # (al volver, si la pantalla de antes también pide clave, se entra)
                 if not self.abrir_camino(base, camino):
                     return
                 continue
             if despues and despues != antes:          # llevó a OTRA pantalla: va a la lista y se recorre aparte
-                self.a_la_lista(despues, prof, base, it["t"])
+                self.a_la_lista(despues, prof, base, it["t"], self.ruta_menu(camino + [it["k"]]))
                 if not self.abrir_camino(base, camino):
                     return
                 continue
@@ -968,13 +1032,14 @@ class ExploradorNavegador(nucleo.Explorador):
             if not self.abrir_camino(base, camino):              # volver a la pantalla de antes
                 return
 
-    def a_la_lista(self, url: str, prof: int, padre: str, texto: str) -> None:
+    def a_la_lista(self, url: str, prof: int, padre: str, texto: str, ruta: list[str] | None = None) -> None:
         url = web.normalizar(url)
         limite = self.aj.profundidad
         if not url or (limite and prof + 1 > limite) or not self.se_sigue(url, texto):
             return
         if self.idx.agregar(url, prof + 1, padre, texto[:200], "pagina"):
             self.anotar(f"LLEVA A {url}: queda en la lista para recorrerla")
+        self.idx.poner_menu(url, ruta or [])
         self.idx.confirmar()
 
     def confirmar_clic(self, k: str, base: str) -> bool:

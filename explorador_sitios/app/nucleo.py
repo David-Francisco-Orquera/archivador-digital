@@ -105,6 +105,10 @@ class Indice:
             self.db.execute("CREATE TABLE IF NOT EXISTS textos (url TEXT, titulo TEXT, texto TEXT)")
             self.fts = False
         self.db.execute("CREATE TABLE IF NOT EXISTS campos (url TEXT PRIMARY KEY, titulo TEXT, datos TEXT)")
+        try:            # (índices de antes de la 3.6: se les agrega el camino del menú)
+            self.db.execute("ALTER TABLE paginas ADD COLUMN menu TEXT")
+        except sqlite3.OperationalError:
+            pass
         self.db.commit()
 
     def cerrar(self):
@@ -117,6 +121,12 @@ class Indice:
         c = self.db.execute("INSERT OR IGNORE INTO paginas (url, estado, clase, profundidad, padre, texto_enlace) "
                             "VALUES (?, 'pendiente', ?, ?, ?, ?)", (url, clase, profundidad, padre, texto_enlace))
         return c.rowcount > 0
+
+    def poner_menu(self, url, ruta: list[str]) -> None:
+        """Camino del menú del sitio con el que se llegó a la pantalla (p. ej. icono > grupo > opción)."""
+        if ruta:
+            self.db.execute("UPDATE paginas SET menu=? WHERE url=? AND (menu IS NULL OR menu='')",
+                            (" > ".join(ruta), url))
 
     def siguiente(self):
         return self.db.execute("SELECT url, profundidad, clase, texto_enlace FROM paginas WHERE estado='pendiente' "
@@ -168,7 +178,7 @@ class Indice:
 
     def filas(self) -> list[dict]:
         cols = ["url", "estado", "clase", "titulo", "archivo", "profundidad", "padre", "texto_enlace", "nota",
-                "fecha", "bytes"]
+                "fecha", "bytes", "menu"]
         return [dict(zip(cols, f)) for f in self.db.execute(f"SELECT {', '.join(cols)} FROM paginas ORDER BY id")]
 
 
