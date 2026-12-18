@@ -777,7 +777,7 @@ def guardarExcel(d: DatosConvenio, r: dict, carpeta: str | Path) -> Path:
            ("Por qué se relaciona con el convenio", 70), ("Etapa en el SERCOP", 24), ("¿Adjudicado?", 40),
            ("¿Contrato?", 40), ("¿Acta de entrega-recepción?", 45), ("Fecha", 11), ("Monto (USD)", 14),
            ("Comprador", 40), ("Proveedor", 30), ("Tipo", 22), ("¿Está en su Excel?", 12),
-           ("Cómo se encontró", 30), ("Nota", 40)]
+           ("Cómo se encontró", 30), ("Nota", 40), ("PDF bajados que sirven (en 01_HABILITANTES)", 50)]
     ws.append([f"PROCESOS DEL SERCOP - CONVENIO {d.convenio or ''}".strip()])
     ws.append([f"Parroquia {PARROQUIAS.get(d.parroquia, d.parroquia) or '¿?'}, años {d.desde} a {d.hasta}. "
                "Datos públicos del portal de compras (datos abiertos). Verde = mismo código que su Excel o "
@@ -795,11 +795,11 @@ def guardarExcel(d: DatosConvenio, r: dict, carpeta: str | Path) -> Path:
         ws.append([p["nivel"], p["codigo"] or p["ocid"], p.get("objeto") or p["descripcion"],
                    p.get("relacion", ""), p.get("etapa", ""), p.get("adjudicado", ""), p.get("contrato", ""),
                    p.get("acta", ""), p["fecha"], p["monto"], p["comprador"], p["proveedor"], p["tipo"],
-                   p["en_excel"], p["palabra"], p["nota"]])
+                   p["en_excel"], p["palabra"], p["nota"], "\n".join(p.get("pdf_sirven") or [])])
         fila = ws.max_row
         ws.cell(fila, 1).fill = PatternFill("solid", fgColor=colores[p["nivel"]])
         ws.cell(fila, 10).number_format = '#,##0.00'
-        for j in (3, 4, 6, 7, 8, 16):
+        for j in (3, 4, 6, 7, 8, 16, 17):
             ws.cell(fila, j).alignment = Alignment(wrap_text=True, vertical="top")
     ws.freeze_panes = "C5"
     ws.auto_filter.ref = f"A4:{get_column_letter(len(cab))}{max(ws.max_row, 4)}"

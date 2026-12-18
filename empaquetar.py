@@ -25,11 +25,10 @@ DESTINO = RAIZ / "dist_usb"
 APP = DESTINO / "Archivador"
 
 # modulos que no usa el programa y solo agrandarian el paquete
-EXCLUIR = ["tkinter", "matplotlib", "pandas", "IPython", "pytest", "PyQt5", "PyQt6",
-           "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.Qt3DCore",
+# (QtWebEngine y QtNetwork SÍ van desde 2026-12-18: navegador para bajar los PDF del SERCOP)
+EXCLUIR = ["tkinter", "matplotlib", "pandas", "IPython", "pytest", "PyQt5", "PyQt6", "PySide6.Qt3DCore",
            "PySide6.QtQuick", "PySide6.QtQml", "PySide6.QtMultimedia", "PySide6.QtCharts",
-           "PySide6.QtDataVisualization", "PySide6.QtNetwork", "PySide6.QtSql",
-           "PySide6.QtPdf", "PySide6.QtSvg", "PySide6.QtOpenGL", "scipy", "pyflakes"]
+           "PySide6.QtDataVisualization", "PySide6.QtSql", "PySide6.QtOpenGL", "scipy", "pyflakes"]
 
 TESSDATA = ["spa.traineddata", "osd.traineddata", "eng.traineddata", "pdf.ttf"]
 
@@ -287,6 +286,8 @@ def main() -> int:
         "--paths", str(RAIZ),
         "--hidden-import", "main",
         "--hidden-import", "generador_convenios.conv.letras",   # monto en letras del informe de cierre
+        "--hidden-import", "PySide6.QtWebEngineWidgets",        # navegador de «Bajar PDF del proceso»
+        "--hidden-import", "PySide6.QtWebEngineCore",
     ]
     for m in EXCLUIR:
         args += ["--exclude-module", m]
