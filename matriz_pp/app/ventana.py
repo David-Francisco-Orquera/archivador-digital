@@ -115,6 +115,7 @@ class Ventana(vq.VentanaBase):
         self.servidor.estado.al_reparar = self._reparar_desde_tablero
         self.servidor.estado.preferencias = {"tema": self.tema, "ayudas": list(self.aj.get("ayudas_cerradas") or [])}
         self.servidor.estado.al_cambiar_preferencias = self._preferencias_desde_tablero
+        self.servidor.estado.archivos_pagos = self._archivos_smartgob
         self.puente = _Puente()
         self.puente.recargado.connect(self._al_recargar)
         self.puente.tema.connect(lambda t: self.poner_tema(t, desde_tablero=True))
@@ -497,6 +498,11 @@ class Ventana(vq.VentanaBase):
         self._abrir_al_cargar = True
         if not self.ocupado():
             self.cargar()
+
+    def _archivos_smartgob(self) -> list:
+        """Para el tablero (otro hilo): se lee de los ajustes, sin tocar la ventana."""
+        v = self.aj.get("smartgob") or []
+        return [str(x).strip() for x in (v if isinstance(v, list) else str(v).split(";")) if str(x).strip()]
 
     def _ruta(self, clave: str):
         t = self.campos[clave].text().strip()
@@ -891,7 +897,12 @@ class Ventana(vq.VentanaBase):
             guardar_ajustes(self.aj)
             self.campos["smartgob"].setText(self._texto_ruta("smartgob"))
         self.refrescar_tarjetas()
-        txt = f"Se bajaron {len(res['archivos'])} Excel de SmartGob." if res["archivos"] else "No se bajó ningún Excel."
+        txt = f"Hay {len(res['archivos'])} Excel de SmartGob listos." if res["archivos"] else "No se bajó ningún Excel."
+        vacios = Path(res.get("carpeta") or smartgob.carpeta()) / "sin datos"
+        n_vacios = len(list(vacios.glob("*.xls*"))) if vacios.is_dir() else 0
+        if n_vacios:
+            txt += (f"\n\n{n_vacios} Excel quedaron en la carpeta «sin datos»: SmartGob los entregó sin "
+                    "certificaciones ni compromisos.")
         if res["faltan"]:
             f = res["faltan"]
             txt += "\n\nFaltó:\n- " + "\n- ".join(f[:10]) + (f"\n... y {len(f) - 10} más." if len(f) > 10 else "")
@@ -904,15 +915,20 @@ class Ventana(vq.VentanaBase):
         sg = self._ruta("smartgob")
         if not sg:
             return self.aviso("Primero traiga de SmartGob el reporte (recuadro 5) o elija los Excel que ya bajó.")
-        if not self.proy:
-            return self.aviso("Primero elija la matriz de parroquias (recuadro 1) y pulse «Ver mi tablero»: "
-                              "el Excel 3 es una copia de esa matriz.")
         destino = rutas.carpeta_trabajo() / "Exportados"
+        par = self._ruta("parroquias")
+        if self.proy is None and not par:
+            return self.aviso("Primero elija la matriz de parroquias (recuadro 1): el Excel 3 es una copia de esa "
+                              "matriz, y el de pagos solo trae lo que cuadra con ella y con contratos y convenios.")
         proy = self.proy
+        con, sercop, fi = self._ruta("contratos"), self._ruta("sercop"), self._ruta("fi")
+
         def trabajo(t):
-            ruta = excel3.armar(proy, sg, destino)
-            pagos_smartgob.armar_excel(sg, destino, proy)        # el detalle de pagos y arrastres, al lado
+            p = proy or nucleo.cargar(None, par, con, sercop, fi)    # sin abrir el tablero: se leen sus Excel
+            ruta = excel3.armar(p, sg, destino)
+            pagos_smartgob.armar_excel(sg, destino, p)                # el detalle de pagos y arrastres, al lado
             return ruta
+
         def listo(ruta):
             self.estado.setText(f"Excel 3: {Path(ruta).name} (el detalle de pagos quedó en la misma carpeta)")
             self._abrir_archivo(ruta)

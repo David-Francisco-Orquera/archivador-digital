@@ -1,6 +1,6 @@
 # Tercera matriz: pagos de planillas (SmartGob)
 
-**Desde 3.23 (David 18/12): el Excel 3 es una COPIA FIEL de la matriz de parroquias (Excel 1)**, obra por obra
+**Desde 3.26 (David 18/12): el Excel 3 es una COPIA FIEL de la matriz de parroquias (Excel 1)**, obra por obra
 (`app/excel3.py`): cada obra se busca en todo lo bajado de SmartGob (contrato/convenio/proceso escrito en la matriz;
 si no, barrio + nombre en la certificación). La fila se quita SOLO si está TODO pagado (último año de cada
 contrato: pagado = comprometido; nada solo certificado; sin valor en la matriz en un año más nuevo). Hojas extra:

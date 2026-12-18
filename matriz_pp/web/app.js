@@ -95,6 +95,7 @@ const AYUDAS = {
   alertas: "Aquí está lo que el programa encontró para revisar: <b>errores en las fórmulas</b>, diferencias entre el <b>FI y la matriz</b>, y procesos del <b>portal</b> que no están en ninguna matriz. Nada de esto cambia sus archivos.",
   hoja: "Esta es una hoja de su Excel que <b>no es de una parroquia</b> (por ejemplo la de pueblos y nacionalidades). Se muestra con los <b>mismos datos</b>, pero con el formato del tablero: dinero y porcentajes legibles, secciones marcadas y el <b>estado</b> de cada observación en color.",
   fi: "Aquí están las obras de cada <b>formato de inversión (FI)</b> repartidas por <b>área y responsable</b> (vialidad, infraestructura, EMAPA…). Se decide por lo que <b>dice la obra</b>, su sección y su contrato en la matriz, no por la columna que trae el FI. En <b>azul</b> las que el FI tenía en otra área; en <b>ámbar</b> las que conviene revisar. Si alguna está mal, <b>cámbiela en la lista</b>: el programa lo aprende para la próxima.",
+  pagos: "Aquí ve <b>cuánto se ha pagado de verdad</b> según SmartGob. El círculo dice, de cada $ 100 comprometidos, cuántos ya se pagaron. Verde = <b>pagado</b>, ámbar = <b>planilla presentada que falta pagar</b>, gris = <b>todavía sin planillar</b>. Se ve <b>un año a la vez</b> (arriba a la derecha). Toque una parroquia para ver sus contratos.",
   reparar: "El programa revisa las fórmulas y los totales de sus Excel. Lo seguro lo arregla solo; lo demás le pregunta. Al final crea una <b>copia reparada</b> y la usa. <b>Sus archivos originales nunca se tocan.</b>"
 };
 function ayuda(clave) {
@@ -280,6 +281,7 @@ function vistaTablero() {
       <div class="kpi anima" style="--i:4"><small><i class="punto c-pendiente"></i>Pendiente</small><b><span data-num="${pct(g.pendiente || 0, total)}">0</span> %</b><span>${corto(g.pendiente || 0)}</span></div>
       <div class="kpi anima" style="--i:5"><small><i class="punto" style="background:var(--revisar)"></i>Para revisar</small><b data-num="${revisar}">0</b><span>obra-año con algo raro</span></div>
     </div>
+    <div id="pg-tablero"></div>
     <div class="filtros buscar-todo"><input class="buscar" id="buscar-todo" placeholder="Buscar una obra, barrio, contrato o proceso en todas las parroquias" value="${esc(S.buscarTodo)}" aria-label="Buscar en todas las parroquias">
       <span class="sub" id="n-todo" style="margin:0"></span></div>
     <div id="resultados-todo" class="obras"></div>
@@ -317,6 +319,7 @@ function vistaTablero() {
   animarNumeros(v);
   v.querySelectorAll("[data-par]").forEach((b) => (b.onclick = () => (location.hash = "#/p/" + encodeURIComponent(b.dataset.par))));
   v.querySelectorAll("[data-hoja]").forEach((b) => (b.onclick = () => (location.hash = "#/hoja/" + encodeURIComponent(b.dataset.hoja))));
+  pintarPagosChicos();
 }
 
 function tarjetaObra(o, i = 0, conParroquia = false) {
@@ -357,12 +360,14 @@ function vistaParroquia(par, soloLista) {
       <div class="encabezado"><div><h1>${esc(par)}</h1><p class="sub">${(() => { const r = d.parroquias.find((x) => x.nombre === par), t = textoEjecutado(r, { g, total }); return `${todas.length} obras · ${dinero(total)} · <b>${t.num} % ${esc(t.lbl)}</b> · ${esc(t.nota)}`; })()}</p></div>
         <a class="boton" href="#/comparar/${encodeURIComponent(par)}">Ver junto al Excel →</a></div>
       <div class="tarjeta" style="margin-bottom:16px">${total ? barra(g, total) : ""}<div style="margin-top:10px">${leyenda()}</div></div>
+      <div id="pg-par" data-par="${esc(par)}"></div>
       <div class="filtros">${chipsAnio()}</div>
       <div class="filtros">${chipsGrupo()}<input class="buscar" placeholder="Buscar barrio, obra, contrato o proceso" value="${esc(S.buscar)}" aria-label="Buscar">
         <span id="n-obras" class="sub" style="margin:0">${obras.length} obras</span></div>
       <div class="obras" id="lista-obras">${lista()}</div>`;
   }
   enganchar(v, (suave) => vistaParroquia(par, suave === true));
+  if (!soloLista) pintarPagosChicos();
   v.querySelectorAll(".obra").forEach((b) => (b.onclick = () => {
     location.hash = "#/p/" + encodeURIComponent(par) + "?ficha=" + encodeURIComponent(b.dataset.id);
   }));
@@ -397,6 +402,7 @@ function abrirFicha(id) {
     ${conSercop ? `<div class="caja"><h4>Portal de Compras Públicas (SERCOP)</h4><dl class="dato">
       <dt>Descripción</dt><dd>${esc(conSercop.sercop_desc)}</dd><dt>Monto</dt><dd>${dinero(conSercop.sercop_monto)}</dd>
       <dt>Fecha</dt><dd>${esc(conSercop.sercop_fecha)}</dd><dt>Tipo</dt><dd>${esc(conSercop.sercop_tipo)}</dd></dl></div>` : ""}
+    ${cajaPagosObra(o.id)}
     <div class="fila-botones"><a class="boton primario" href="#/comparar/${encodeURIComponent(o.parroquia)}?fila=${o.fila}">Ver en el Excel</a>
       <button class="boton" data-cerrar>← Volver a la lista</button></div>`;
   const f = $("#ficha"); f.classList.add("abierta"); f.setAttribute("aria-hidden", "false");
@@ -654,6 +660,178 @@ async function vistaReparar(resultado) {
   };
 }
 
+/* ------------------------------------------------------------------ pagos (SmartGob) */
+/* Se lee aparte y solo al pedirlo: SmartGob son muchos Excel. Solo trae lo que cuadra con sus matrices.
+   Todo va POR AÑO: sumar años contaría dos veces lo que no se pagó y se volvió a comprometer. */
+async function cargarPagos() {
+  if (S.pagos && S.pagosVersion === S.version) return S.pagos;
+  if (!cargarPagos.en) cargarPagos.en = api("/api/pagos").then((d) => { S.pagos = d; S.pagosVersion = S.version; return d; })
+    .finally(() => { cargarPagos.en = null; });
+  return cargarPagos.en;
+}
+const anioPagos = () => {
+  const a = (S.pagos && S.pagos.anios) || [];
+  return a.includes(S.pagosAnio) ? S.pagosAnio : a[a.length - 1];
+};
+function sumaPagos(items) {
+  const s = { comprometido: 0, pagado: 0, en_tramite: 0, falta_planillar: 0, por_pagar: 0, viene: 0, n: 0 };
+  for (const x of items) {
+    if (x.solo_certificado) continue;
+    s.comprometido += x.comprometido; s.pagado += x.pagado; s.en_tramite += x.en_tramite;
+    s.falta_planillar += x.falta_planillar; s.por_pagar += x.por_pagar; s.n += 1;
+    if (x.viene_de) s.viene += x.pagado;
+  }
+  return s;
+}
+function estadoPago(x) {
+  if (x.solo_certificado) return ["Solo certificado", "pendiente"];
+  if (x.comprometido > 0.05 && x.pagado >= x.comprometido - 0.05) return ["Pagado", "ejecutado"];
+  if (x.en_tramite > 0.05) return ["Planilla por pagar", "revisar"];
+  if (x.pagado > 0.05) return ["Pagando", "en_marcha"];
+  if (x.comprometido <= 0.05) return ["Liberado", "pendiente"];
+  return ["Sin planillas aún", "pendiente"];
+}
+function barraPago(s, alto = "") {
+  const t = s.comprometido || 1, w = (v) => Math.max(0, (v / t) * 100);
+  return `<div class="pg-barra ${alto}" role="img" aria-label="Pagado ${pct(s.pagado, s.comprometido)} %">
+    <i class="pg-pagado" style="width:${w(s.pagado)}%" title="Pagado: ${dinero(s.pagado)}"></i>
+    <i class="pg-tramite" style="width:${w(s.en_tramite)}%" title="Planillas presentadas sin pagar: ${dinero(s.en_tramite)}"></i></div>`;
+}
+function dona(p, t) {
+  const r = 52, c = 2 * Math.PI * r, a = Math.min(1, p) * c, b = Math.min(1 - Math.min(1, p), t) * c;
+  return `<svg class="pg-dona" viewBox="0 0 128 128" aria-hidden="true">
+    <circle cx="64" cy="64" r="${r}" class="pg-dona-fondo"/>
+    <circle cx="64" cy="64" r="${r}" class="pg-dona-tramite" stroke-dasharray="${a + b} ${c}"/>
+    <circle cx="64" cy="64" r="${r}" class="pg-dona-pagado" stroke-dasharray="${a} ${c}"/></svg>`;
+}
+function textoAnio(y) {
+  const h = (S.pagos.hasta || {})[String(y)], ult = S.pagos.anios[S.pagos.anios.length - 1];
+  return y === ult && h ? `${y} (al ${h})` : String(y);
+}
+
+async function vistaPagos(parAbrir) {
+  const v = $("#vista");
+  if (!S.pagos || S.pagosVersion !== S.version) {
+    v.innerHTML = '<div class="vacio"><div class="girando"></div><p>Leyendo los pagos de SmartGob...</p></div>';
+    try { await cargarPagos(); } catch (e) { v.innerHTML = `<div class="vacio"><h2>No se pudieron leer los pagos</h2><p>${esc(e.message)}</p></div>`; return; }
+    if (rutaActual().vista !== "pagos") return;
+  }
+  const P = S.pagos;
+  if (!P.hay) {
+    const msg = { sin_archivos: "Todavía no hay pagos. En la ventana de Matriz PP, recuadro 5, pulse «Traer de SmartGob...». Cuando termine, esta página se llena sola.",
+      sin_matriz: "Primero elija la matriz de parroquias (recuadro 1).",
+      nada_cuadra: "Lo que trae SmartGob no cuadra con su matriz de parroquias ni con contratos y convenios (ni el contrato, ni la parroquia, ni el nombre de la obra)." }[P.motivo] || "";
+    v.innerHTML = `<div class="vacio"><h2>Pagos según SmartGob</h2><p>${esc(msg)}</p></div>`;
+    return;
+  }
+  if (parAbrir) S.pagosAbierta = parAbrir;
+  const y = anioPagos(), ult = P.anios[P.anios.length - 1];
+  const delAnio = P.items.filter((x) => x.anio === y);
+  const s = sumaPagos(delAnio);
+  const p = s.comprometido ? s.pagado / s.comprometido : 0, t = s.comprometido ? s.en_tramite / s.comprometido : 0;
+  const pars = [...new Set(P.items.map((x) => x.parroquia))].map((nombre) => ({ nombre, s: sumaPagos(delAnio.filter((x) => x.parroquia === nombre)) }))
+    .filter((r) => r.s.n).sort((a, b) => b.s.por_pagar - a.s.por_pagar);
+  const cierre = y === ult ? `si no se paga antes del 31 de diciembre, pasa a ${y + 1}` : `pasó a ${y + 1} (arrastre)`;
+  v.innerHTML = `${ayuda("pagos")}
+    <div class="encabezado"><div><h1>Pagos según SmartGob</h1>
+      <p class="sub">Solo lo que cuadra con su matriz de parroquias y con contratos y convenios.</p></div>
+      <div class="chips" role="group" aria-label="Año">${P.anios.map((a) => `<button class="chip ${a === y ? "activo" : ""}" data-panio="${a}">${a}</button>`).join("")}</div></div>
+    <div class="tarjeta pg-hero anima" style="--i:0">
+      <div class="pg-dona-caja">${dona(p, t)}<div class="pg-dona-num"><b><span data-num="${Math.round(p * 100)}">0</span> %</b><small>pagado</small></div></div>
+      <div class="pg-hero-texto">
+        <h2>De cada $ 100 comprometidos en ${esc(textoAnio(y))}, ya se pagaron $ ${Math.round(p * 100)}.</h2>
+        <div class="pg-tres">
+          <div><i class="punto pg-pagado"></i><small>Ya pagado</small><b>${corto(s.pagado)}</b></div>
+          <div><i class="punto pg-tramite"></i><small>Planillas por pagar</small><b>${corto(s.en_tramite)}</b></div>
+          <div><i class="punto pg-falta"></i><small>Falta planillar</small><b>${corto(s.falta_planillar)}</b></div>
+        </div>
+        ${barraPago(s, "grande")}
+        <p class="sub">Comprometido en total: <b>${dinero(s.comprometido)}</b> en ${s.n} contratos y convenios.</p>
+      </div></div>
+    <div class="pg-dos">
+      <div class="tarjeta anima" style="--i:1"><small class="sub">Queda por pagar</small><b class="pg-grande">${corto(s.por_pagar)}</b>
+        <p class="sub">${esc(cierre)}.</p></div>
+      <div class="tarjeta anima" style="--i:2"><small class="sub">Pagado de contratos de años anteriores</small><b class="pg-grande">${corto(s.viene)}</b>
+        <p class="sub">Parte de lo pagado en ${y} que venía pendiente de antes.</p></div>
+    </div>
+    <h2 class="titulo-seccion">Por parroquia <span class="sub">· primero las que tienen más por pagar · toque una para ver sus contratos</span></h2>
+    <div class="pg-lista">${pars.map((r, i) => `
+      <div class="pg-par anima ${S.pagosAbierta === r.nombre ? "abierta" : ""}" style="--i:${Math.min(i + 3, 20)}" data-ppar="${esc(r.nombre)}">
+        <button class="pg-fila" aria-expanded="${S.pagosAbierta === r.nombre}">
+          <span class="pg-nombre">${esc(r.nombre)}</span>
+          ${barraPago(r.s)}
+          <span class="pg-pct"><b>${pct(r.s.pagado, r.s.comprometido)} %</b> pagado</span>
+          <span class="pg-falta-txt">falta <b>${corto(r.s.por_pagar)}</b></span>
+          <span class="pg-flecha" aria-hidden="true">›</span>
+        </button>
+        <div class="pg-detalle">${S.pagosAbierta === r.nombre ? detallePagos(r.nombre, y) : ""}</div>
+      </div>`).join("")}</div>
+    <div class="leyenda" style="margin-top:14px"><span><i class="punto pg-pagado"></i>Pagado</span><span><i class="punto pg-tramite"></i>Planilla presentada, sin pagar</span>
+      <span><i class="punto pg-falta"></i>Comprometido, falta planillar</span></div>
+    ${P.no_cuadra.n ? `<p class="sub pg-nota">${P.no_cuadra.n} registros de SmartGob no cuadran con sus matrices y <b>no se cuentan</b> aquí. Están con su motivo en la hoja «NO CUADRA» del Excel de pagos.</p>` : ""}`;
+  animarNumeros(v);
+  v.querySelectorAll("[data-panio]").forEach((b) => (b.onclick = () => { S.pagosAnio = Number(b.dataset.panio); vistaPagos(); }));
+  v.querySelectorAll(".pg-par").forEach((caja) => (caja.querySelector(".pg-fila").onclick = () => {
+    const n = caja.dataset.ppar, abrir = S.pagosAbierta !== n;
+    v.querySelectorAll(".pg-par.abierta").forEach((o) => { o.classList.remove("abierta"); o.querySelector(".pg-fila").setAttribute("aria-expanded", "false"); });
+    S.pagosAbierta = abrir ? n : "";
+    if (abrir) { caja.querySelector(".pg-detalle").innerHTML = detallePagos(n, y); caja.classList.add("abierta");
+      caja.querySelector(".pg-fila").setAttribute("aria-expanded", "true"); engancharDetalle(caja); }
+  }));
+  v.querySelectorAll(".pg-par.abierta").forEach(engancharDetalle);
+  if (parAbrir) { const c = v.querySelector(".pg-par.abierta"); if (c) c.scrollIntoView({ block: "center" }); }
+}
+
+function detallePagos(par, y) {
+  const P = S.pagos, mias = P.items.filter((x) => x.parroquia === par);
+  const porAnio = P.anios.map((a) => ({ a, v: sumaPagos(mias.filter((x) => x.anio === a)).por_pagar }));
+  const max = Math.max(1, ...porAnio.map((r) => r.v));
+  const lista = mias.filter((x) => x.anio === y && !x.solo_certificado).sort((a, b) => b.por_pagar - a.por_pagar || b.comprometido - a.comprometido);
+  const fila = (x) => {
+    const [e, g] = estadoPago(x), id = (x.obras || [])[0];
+    return `<li class="pg-item"><div class="pg-item-txt">
+        ${id ? `<a href="#/p/${encodeURIComponent(par)}?ficha=${encodeURIComponent(id)}" class="pg-obra">${esc(x.obra)}</a>` : `<span class="pg-obra">${esc(x.obra)}</span>`}
+        <small>${esc(x.beneficiario || "—")}${x.contrato ? " · " + esc(x.contrato) : ""}${x.viene_de ? ` · <span class="etiqueta e-convenio">viene de ${esc(x.viene_de)}</span>` : ""}</small></div>
+      <div class="pg-item-num">${barraPago(x)}<small>${corto(x.pagado)} de ${corto(x.comprometido)}${x.planillas ? ` · ${x.planillas} planilla(s)` : ""}</small></div>
+      <span class="etiqueta e-${g}">${e}</span></li>`;
+  };
+  return `<div class="pg-det-caja">
+    <div class="pg-historia"><small class="sub">Lo que quedó por pagar al cierre de cada año</small>
+      <div class="pg-columnas">${porAnio.map((r) => `<div class="pg-col ${r.a === y ? "actual" : ""}" title="${r.a}: ${dinero(r.v)}">
+        <span class="pg-col-v">${r.v ? corto(r.v).replace("$ ", "") : "—"}</span><i style="height:${Math.max(3, (r.v / max) * 70)}px"></i><span>${r.a}</span></div>`).join("")}</div>
+      <small class="sub">Si la columna baja de un año a otro, se fue pagando lo pendiente.</small></div>
+    <div class="pg-contratos"><small class="sub">Contratos y convenios de ${y}${lista.length > 5 ? ` (los 5 con más por pagar de ${lista.length})` : ""}</small>
+      <ul>${lista.slice(0, 5).map(fila).join("")}</ul>
+      ${lista.length > 5 ? `<button class="boton chico" data-ver-todos>Ver los ${lista.length}</button><ul class="pg-resto" hidden>${lista.slice(5).map(fila).join("")}</ul>` : ""}
+      ${lista.length ? "" : '<p class="sub">Sin compromisos este año.</p>'}</div></div>`;
+}
+function engancharDetalle(caja) {
+  const b = caja.querySelector("[data-ver-todos]");
+  if (b) b.onclick = () => { caja.querySelector(".pg-resto").hidden = false; b.remove(); };
+}
+/* lo mismo, chiquito, dentro del tablero, de la parroquia y de la ficha de una obra */
+function resumenPagoParroquia(par) {
+  if (!S.pagos || !S.pagos.hay || S.pagosVersion !== S.version) return "";
+  const y = anioPagos(), s = sumaPagos(S.pagos.items.filter((x) => (par === null || x.parroquia === par) && x.anio === y));
+  if (!s.n) return "";
+  return `<a class="tarjeta pg-mini" href="#/pagos${par === null ? "" : "?par=" + encodeURIComponent(par)}"><div><small class="sub">Pagos ${esc(textoAnio(y))} según SmartGob${par === null ? " · todas las parroquias" : ""}</small>
+    <b>${pct(s.pagado, s.comprometido)} % pagado</b> <span class="sub">· falta ${corto(s.por_pagar)} de ${corto(s.comprometido)}</span></div>
+    ${barraPago(s)}<span class="pg-ver">Ver pagos →</span></a>`;
+}
+function pintarPagosChicos() {
+  const t = $("#pg-tablero"), pp = $("#pg-par");
+  if (t) t.innerHTML = resumenPagoParroquia(null);
+  if (pp) pp.innerHTML = resumenPagoParroquia(pp.dataset.par);
+}
+function cajaPagosObra(id) {
+  if (!S.pagos || !S.pagos.hay) return "";
+  const mias = S.pagos.items.filter((x) => (x.obras || []).includes(id) && !x.solo_certificado);
+  if (!mias.length) return "";
+  return `<div class="caja"><h4>Pagos en SmartGob</h4><table class="tabla"><thead><tr><th>Año</th><th>Contrato</th><th class="num">Pagado</th><th class="num">Comprometido</th><th>Estado</th></tr></thead><tbody>
+    ${mias.map((x) => { const [e, g] = estadoPago(x); return `<tr><td>${x.anio}</td><td>${esc(x.contrato || "—")}</td><td class="num">${dinero(x.pagado)}</td><td class="num">${dinero(x.comprometido)}</td><td><span class="etiqueta e-${g}">${e}</span></td></tr>`; }).join("")}
+    </tbody></table>${mias.some((x) => (x.obras || []).length > 1) ? '<p class="sub">Un mismo contrato puede cubrir varias obras: el valor es del contrato completo.</p>' : ""}</div>`;
+}
+
 /* ------------------------------------------------------------------ rutas y carga */
 function rutaActual() {
   const h = location.hash.replace(/^#/, "");
@@ -664,6 +842,7 @@ function rutaActual() {
   if (partes[0] === "p") return { vista: "parroquia", par: partes[1], ficha: q.get("ficha") };
   if (partes[0] === "comparar") return { vista: "comparar", par: partes[1], fila: Number(q.get("fila")) || null };
   if (partes[0] === "alertas") return { vista: "alertas" };
+  if (partes[0] === "pagos") return { vista: "pagos", par: q.get("par") };
   if (partes[0] === "fi") return { vista: "fi" };
   if (partes[0] === "reparar") return { vista: "reparar" };
   if (partes[0] === "hoja") return { vista: "hoja", hoja: partes[1] };
@@ -678,6 +857,7 @@ function mostrar() {
   if (r.vista === "parroquia") vistaParroquia(r.par);
   else if (r.vista === "comparar") vistaComparar(r.par, r.fila);
   else if (r.vista === "alertas") vistaAlertas();
+  else if (r.vista === "pagos") vistaPagos(r.par);
   else if (r.vista === "fi") vistaFI();
   else if (r.vista === "reparar") vistaReparar();
   else if (r.vista === "hoja") vistaHoja(r.hoja);
@@ -704,6 +884,7 @@ function nombreRuta(h) {
   if (p[0] === "p") return (q && q.includes("ficha=") ? "la ficha de la obra (" : "la parroquia ") + (p[1] || "") + (q && q.includes("ficha=") ? ")" : "");
   if (p[0] === "comparar") return "Programa y Excel" + (p[1] ? " · " + p[1] : "");
   if (p[0] === "alertas") return "Alertas";
+  if (p[0] === "pagos") return "Pagos";
   if (p[0] === "fi") return "Obras del FI";
   if (p[0] === "reparar") return "Reparar Excel";
   if (p[0] === "hoja") return "la hoja " + (p[1] || "");
@@ -740,6 +921,11 @@ async function cargar() {
       const n = S.datos.hallazgos.length + S.datos.no_en_matriz.filter((x) => x.pista).length;
       $("#n-alertas").textContent = n ? String(n) : "";
       mostrar();
+    }
+    if (e.cargado && e.pagos !== S.pagosFirma) {
+      const primera = S.pagosFirma === undefined;
+      S.pagosFirma = e.pagos; S.pagos = null;
+      cargarPagos().then(() => { if (rutaActual().vista === "pagos" && !primera) mostrar(); else pintarPagosChicos(); }).catch(() => {});
     }
   } catch (err) {
     if (!S.datos) $("#vista").innerHTML = `<div class="vacio"><h2>No hay conexión con el programa</h2><p>Abra Matriz PP y pulse «Ver mi tablero»: esta página se abre sola.<br>Si cerró el programa, esta página ya no se actualiza.</p></div>`;

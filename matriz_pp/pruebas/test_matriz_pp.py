@@ -670,13 +670,22 @@ def test_pagos_smartgob_lee_estado_real(tmp_path):
     assert sin_cmp.compromiso == "" and sin_cmp.estado[0].startswith("Solo certificado")
 
 
+def _proy_loma_verde(contrato="DA-UEC-2025-901", obra="Construcción de cancha ficticia", parroquia="LOMA VERDE"):
+    """Lo mínimo de las matrices 1 y 2 para cruzar con el reporte ficticio."""
+    from types import SimpleNamespace
+    o = SimpleNamespace(parroquia=parroquia, obra=obra)
+    return SimpleNamespace(obras=[o], filas=[{"parroquia": parroquia, "obra": obra, "contrato": contrato,
+                                              "convenio": ""}], ruta_contratos=None)
+
+
 def test_pagos_smartgob_excel_por_parroquia_y_arrastres(tmp_path):
     from app import pagos_smartgob as P
     a = _reporte_smartgob(tmp_path / "aux 2026.xlsx")
     b = _reporte_smartgob(tmp_path / "aux 2025.xlsx", anio=2025, hasta="2025/12/31")
-    ruta = P.armar_excel([str(a), str(b)], tmp_path / "Exportados")
+    ruta = P.armar_excel([str(a), str(b)], tmp_path / "Exportados", _proy_loma_verde())
     wb = openpyxl.load_workbook(ruta)
     assert wb.sheetnames[0] == "LOMA VERDE" and wb.sheetnames[-1] == "ARRASTRES"
+    assert "NO CUADRA" in wb.sheetnames            # el alcantarillado no está en la matriz
     ws = wb["ARRASTRES"]
     cab = [c.value for c in ws[5]]
     assert cab[0] == "Parroquia" and cab[1] == "2020" and cab[7].startswith("2026")
@@ -686,7 +695,7 @@ def test_pagos_smartgob_excel_por_parroquia_y_arrastres(tmp_path):
     with pytest.raises(RuntimeError, match="SmartGob"):
         otro = tmp_path / "otro.xlsx"
         openpyxl.Workbook().save(otro)
-        P.armar_excel([str(otro)], tmp_path / "Exportados")
+        P.armar_excel([str(otro)], tmp_path / "Exportados", _proy_loma_verde())
 
 
 # ------------------------------------------------------------------ novedades de las fuentes
@@ -884,3 +893,152 @@ def test_excel3_valor_en_anio_mas_nuevo_no_se_quita(tmp_path, datos):
         ("0000001", "AH/ 001 CASA COMUNAL", "PAGO.- CONTRATO NO. DA-UEC-2099-001", 1000.0, 1000.0)])
     e = next(x for x in excel3.evaluar_todas(p, [rep]) if x.obra.numero == "1")
     assert e.estado == excel3.FALTA and "2025" in e.detalle          # la matriz tiene valor en 2025
+
+
+def _hoja_dice_solo_a1(ruta):
+    """Como los Excel que entrega SmartGob: por dentro dicen que la hoja mide solo «A1»."""
+    import re
+    import zipfile
+    datos = {i.filename: zipfile.ZipFile(ruta).read(i.filename) for i in zipfile.ZipFile(ruta).infolist()}
+    with zipfile.ZipFile(ruta, "w") as z:
+        for nombre, d in datos.items():
+            if nombre.endswith("sheet1.xml"):
+                d = re.sub(rb'<dimension ref="[^"]*"/>', b'<dimension ref="A1"/>', d)
+            z.writestr(nombre, d)
+    return ruta
+
+
+def test_pagos_smartgob_lee_excel_que_dice_medir_solo_a1(tmp_path):
+    """David 17/12: con los Excel recién bajados salía «no encontré certificaciones ni compromisos»."""
+    from app import pagos_smartgob as P
+    from app import smartgob as S
+    ruta = _hoja_dice_solo_a1(_reporte_smartgob(tmp_path / "Auxiliares egresos PP 2025 parte 01.xlsx", 2025, "2025/12/31"))
+    rep = P.leer_reporte(ruta)
+    assert rep.anio == 2025 and len(rep.compromisos) == 2 and rep.avisos == []
+    assert S.sirve(ruta)
+    assert P.armar_excel([str(ruta)], tmp_path / "salida", _proy_loma_verde()).exists()
+
+
+def test_pagos_smartgob_lee_pagina_web_guardada_como_xls(tmp_path):
+    from app import pagos_smartgob as P
+    import openpyxl
+    origen = _reporte_smartgob(tmp_path / "x.xlsx")
+    filas = [list(r) for r in openpyxl.load_workbook(origen).active.iter_rows(values_only=True)]
+    html = "<html><body><table>" + "".join(
+        "<tr>" + "".join(f"<td>{'' if v is None else v}</td>" for v in f) + "</tr>" for f in filas) + "</table></body></html>"
+    ruta = tmp_path / "aux 2026.xls"
+    ruta.write_text(html, encoding="utf-8")
+    rep = P.leer_reporte(ruta)
+    assert len(rep.compromisos) == 2 and rep.compromisos[0].pagado == 4000.0
+
+
+def test_smartgob_excel_que_ahora_se_lee_sale_de_sin_datos(tmp_path):
+    """David 17/12: estaban todos en la carpeta y decía «no se bajó ningún Excel»."""
+    from app import smartgob as S
+    v = _reporte_smartgob(S.carpeta_sin_datos(tmp_path) / "Auxiliares egresos PP 2026 parte 01.xlsx")
+    v.with_suffix(".txt").write_text("P1", encoding="utf-8")
+    r = S.ya_bajado(tmp_path, "2026")
+    assert r["archivos"] == [tmp_path / v.name] and (tmp_path / v.name).exists() and not v.exists()
+    assert (tmp_path / "Auxiliares egresos PP 2026 parte 01.txt").exists()
+
+
+def test_pagos_smartgob_dice_por_que_no_leyo(tmp_path):
+    import pytest
+    from app import pagos_smartgob as P
+    malo = tmp_path / "malo.xlsx"
+    malo.write_bytes(b"no es un excel")
+    with pytest.raises(RuntimeError, match="no es un Excel"):
+        P.armar_excel([str(malo)], tmp_path / "salida", _proy_loma_verde())
+
+
+def test_pagos_smartgob_solo_trae_lo_que_cuadra_con_sus_matrices(tmp_path):
+    """David 17/12: los Excel están interconectados; el de pagos no coge información a lo loco."""
+    from app import pagos_smartgob as P
+    rep = P.leer_reporte(_reporte_smartgob(tmp_path / "aux 2026.xlsx"))
+    obra, sin_cmp = rep.compromisos
+    # contrato en su matriz y en esa parroquia: entra; la otra obra no está en la matriz: no cuadra
+    dentro, fuera = P.cruzar(rep.compromisos, P.matrices_de(_proy_loma_verde()))
+    assert [c for c, _o in dentro["LOMA VERDE"]] == [obra] and dentro["LOMA VERDE"][0][1] == ["Construcción de cancha ficticia"]
+    assert fuera[0][0] is sin_cmp and "no aparece en la matriz" in fuera[0][2]
+    # sin contrato, pero la obra se llama igual en la matriz: entra
+    dentro, fuera = P.cruzar([sin_cmp], P.matrices_de(_proy_loma_verde(obra="Alcantarillado ficticio del barrio")))
+    assert dentro and not fuera
+    # el contrato está en sus matrices pero en otra parroquia: no cuadra y dice dónde está
+    m = P.matrices_de(_proy_loma_verde())
+    m.codigos = {"OTRA": {"DA-UEC-2025-901"}}
+    _d, fuera = P.cruzar([obra], m)
+    assert "en OTRA, no en LOMA VERDE" in fuera[0][2]
+    # la parroquia no está en su matriz
+    _d, fuera = P.cruzar([obra], P.matrices_de(_proy_loma_verde(parroquia="CERRO ALTO")))
+    assert "parroquia no está" in fuera[0][2]
+    # nada cuadra: no arma un Excel con información suelta
+    with pytest.raises(RuntimeError, match="Nada de lo que trae SmartGob cuadra"):
+        P.armar_excel([str(rep.ruta)], tmp_path / "salida", _proy_loma_verde(contrato="DA-UEC-2099-999",
+                                                                              obra="Riego", parroquia="CERRO ALTO"))
+
+
+def test_pagos_smartgob_cruza_con_la_matriz_de_verdad(tmp_path, datos):
+    """Con las matrices ficticias completas (1 y 2) leídas por el programa."""
+    from app import nucleo
+    from app import pagos_smartgob as P
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
+    rep = _reporte_smartgob(tmp_path / "aux 2026.xlsx")
+    wb = openpyxl.load_workbook(rep)
+    for fila in wb.active.iter_rows():
+        for c in fila:
+            if isinstance(c.value, str):
+                c.value = c.value.replace("DA-UEC-2025-901", "DA-UEC-2099-001").replace("LOMA VERDE", "PRUEBA NORTE")
+    wb.save(rep)
+    out = openpyxl.load_workbook(P.armar_excel([str(rep)], tmp_path / "salida", p))
+    assert out.sheetnames[0] == "PRUEBA NORTE" and "NO CUADRA" in out.sheetnames
+
+
+def test_pagos_para_el_tablero_solo_lo_que_cuadra(tmp_path):
+    """La página «Pagos»: por año, solo lo que cuadra, partido en pagado + en trámite + falta planillar."""
+    from app import pagos_smartgob as P
+    proy = _proy_loma_verde()
+    proy.obras[0].id = "LOMAVERDE-F010"
+    a = _reporte_smartgob(tmp_path / "aux 2026.xlsx")
+    d = P.pagos_web(proy, [str(a)])
+    assert d["hay"] and d["anios"] == [2026] and d["hasta"] == {"2026": "2026-12-15"}
+    (x,) = d["items"]                                   # el alcantarillado (no cuadra) no viene
+    assert x["parroquia"] == "LOMA VERDE" and x["obras"] == ["LOMAVERDE-F010"] and x["viene_de"] == "2025"
+    assert (x["comprometido"], x["pagado"], x["en_tramite"], x["falta_planillar"]) == (10000.0, 4000.0, 2500.0, 3500.0)
+    assert x["pagado"] + x["en_tramite"] + x["falta_planillar"] == x["comprometido"]
+    assert d["no_cuadra"]["n"] == 1
+    assert P.pagos_web(proy, [])["motivo"] == "sin_archivos"
+    assert P.pagos_web(_proy_loma_verde(contrato="DA-UEC-2025-999", obra="Otra cosa"), [str(a)])["motivo"] == "nada_cuadra"
+
+
+def test_servidor_entrega_pagos_y_avisa_si_cambian(datos, tmp_path):
+    import urllib.request
+    from app import nucleo, servidor
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
+    rep = _reporte_smartgob(tmp_path / "aux 2026.xlsx")
+    wb = openpyxl.load_workbook(rep)
+    for fila in wb.active.iter_rows():
+        for c in fila:
+            if isinstance(c.value, str):
+                c.value = c.value.replace("DA-UEC-2025-901", "DA-UEC-2099-001").replace("LOMA VERDE", "PRUEBA NORTE")
+    wb.save(rep)
+    s = servidor.Servidor()
+    elegidos: list = []
+    s.estado.archivos_pagos = lambda: list(elegidos)
+    try:
+        base = f"http://127.0.0.1:{s.http.server_address[1]}"
+
+        def pedir(ruta):
+            req = urllib.request.Request(base + ruta, headers={"X-Clave": s.clave})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return json.loads(r.read())
+        s.estado.poner(p)
+        antes = pedir("/api/estado")["pagos"]
+        assert pedir("/api/pagos")["motivo"] == "sin_archivos"
+        elegidos.append(str(rep))
+        assert pedir("/api/estado")["pagos"] != antes          # la página sabe que debe volver a pedirlos
+        d = pedir("/api/pagos")
+        assert d["hay"] and {x["parroquia"] for x in d["items"]} == {"PRUEBA NORTE"}
+        assert all(x["obras"] for x in d["items"])               # enlazado con la obra de su matriz
+        assert b"vistaPagos" in urllib.request.urlopen(base + "/app.js", timeout=10).read()
+    finally:
+        s.apagar()

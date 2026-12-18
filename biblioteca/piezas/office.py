@@ -11,6 +11,7 @@ Uso:
         ...
     office.word_a_pdf("convenio.docx", "convenio.pdf")
     office.doc_a_docx("viejo.doc")                     # Word, si no LibreOffice; None si ninguno
+    office.xls_a_xlsx("viejo.xls")                     # Excel, si no LibreOffice; None si ninguno
     office.paginas_de_word("convenio.docx")            # cuántas hojas cuenta Word
     office.recalcular_excel("libro.xlsx")             # Excel (o LibreOffice) recalcula y guarda los totales
 """
@@ -178,6 +179,27 @@ def doc_a_docx(ruta: str | Path) -> Path | None:
     if destino.exists():
         return destino
     return _con_libreoffice(ruta, "docx", destino.parent)
+
+
+def xls_a_xlsx(ruta: str | Path) -> Path | None:
+    """Excel antiguo .xls (o una página web guardada como .xls) -> .xlsx en una carpeta temporal
+    (51 = xlOpenXMLWorkbook). Con Excel; si no hay, con LibreOffice; None si ninguno pudo."""
+    ruta = Path(ruta).resolve()
+    destino = Path(tempfile.mkdtemp(prefix="xls_")) / (ruta.stem + ".xlsx")
+    try:
+        with abrir_excel() as excel:
+            libro = excel.Workbooks.Open(str(ruta), 0, True)    # (ruta, UpdateLinks, ReadOnly)
+            try:
+                libro.SaveAs(str(destino), 51)
+            finally:
+                libro.Close(False)
+    except SinOffice:
+        pass
+    except Exception:  # noqa: BLE001
+        log.exception("xls a xlsx con Excel")
+    if destino.exists():
+        return destino
+    return _con_libreoffice(ruta, "xlsx", destino.parent)
 
 
 def paginas_de_word(ruta: str | Path) -> int | None:
