@@ -166,7 +166,7 @@ def test_parroquia_con_nombre_repetido():
 
     def abrir(req, timeout=20):
         q = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(req.full_url).query))
-        return _Respuesta(json.dumps({"data": respuestas.get(q["search"], [])}).encode())
+        return _Respuesta(json.dumps({"data": respuestas.get(q.get("search"), [])}).encode())
     import tempfile
     S.ESPERA = 0
     with tempfile.TemporaryDirectory() as t:
@@ -322,3 +322,56 @@ def test_caminos_de_windows_de_verdad():
             __import__("warnings").warn(f"SERCOP por {nombre}: HTTP {codigo}, {len(cuerpo)} bytes, {cuerpo[:80]!r}")
         except Exception as e:  # noqa: BLE001
             __import__("warnings").warn(f"SERCOP por {nombre}: {S._texto_error(e)}")
+
+
+# ---------------------------------------------------------------- 2026-12-18: estado y relación
+FICHA = {"records": [{"ocid": "ocds-5wno2w-MCO-GADAMB-2021-004-1", "compiledRelease": {
+    "tender": {"status": "complete", "title": "MCO-GADAMB-2021-004"},
+    "awards": [{"status": "active", "date": "2021-04-10T10:00:00-05:00", "value": {"amount": 48500.5},
+                "suppliers": [{"name": "CONSTRUCTORA EJEMPLO S.A."}]}],
+    "contracts": [{"status": "terminated", "dateSigned": "2021-04-20T09:00:00-05:00",
+                   "value": {"amount": 48500.5}, "period": {"endDate": "2021-08-20T00:00:00-05:00"}}]}}]}
+
+
+def test_estado_de_la_ficha():
+    e = S.estado_de(S._release(FICHA))
+    assert e["etapa"].startswith("Terminado")
+    assert "CONSTRUCTORA EJEMPLO" in e["adjudicado"] and "$48,500.50" in e["adjudicado"]
+    assert "20/04/2021" in e["contrato"] and "20/08/2021" in e["contrato"]
+    assert e["acta"].startswith("Probablemente sí") and "portal" in e["acta"]
+    activo = {"tender": {"status": "complete"}, "awards": [{"status": "active"}], "contracts": [{"status": "active"}]}
+    assert S.estado_de(activo)["acta"].startswith("Todavía no")
+    assert S.estado_de({"tender": {"status": "active"}})["etapa"].startswith("En curso")
+    assert S.estado_de({"tender": {"status": "unsuccessful"}})["etapa"] == "Desierto"
+    assert S.estado_de(None, "complete")["etapa"].startswith("Cerrado")
+
+
+def test_objeto_y_relacion(archivos, tmp_path):
+    """La lista muestra el nombre de la obra (no el código repetido), su estado y por qué se relaciona."""
+    d = S.datosDelConvenio(*archivos, hoy=HOY)
+    S.ESPERA = 0
+    portal = _portal([])
+    fichas = []
+
+    def abrir(req, timeout=20):
+        if "/record?" in req.full_url:
+            fichas.append(req.full_url)
+            if "MCO-GADAMB-2021-004" in req.full_url:
+                return _Respuesta(json.dumps(FICHA).encode())
+            return _Respuesta(json.dumps({"records": []}).encode())
+        return portal(req, timeout)
+    r = S.buscarProcesos(d, tmp_path / "c", abrir=abrir, hoy=HOY)
+    p = {x["codigo"]: x for x in r["procesos"]}
+    assert fichas
+    del_conv = p["MCO-GADAMB-2021-004"]
+    assert del_conv["etapa"].startswith("Terminado") and "Mismo código" in del_conv["relacion"]
+    assert del_conv["objeto"].startswith("CONSTRUCCION DE ADOQUINADO")      # no el código del título
+    parecido = p["CDC-GADAMB-002-2021"]
+    assert "En sus documentos" in parecido["relacion"] and "En el SERCOP" in parecido["relacion"]
+    assert "Coinciden:" in parecido["relacion"]
+    ruta = S.guardarExcel(d, r, tmp_path)
+    ws = openpyxl.load_workbook(ruta)["PROCESOS SERCOP"]
+    cab = [c.value for c in ws[4]]
+    assert "Por qué se relaciona con el convenio" in cab and "¿Acta de entrega-recepción?" in cab
+    fila = [c.value for c in ws[5]]
+    assert fila[cab.index("Etapa en el SERCOP")].startswith("Terminado")

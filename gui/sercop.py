@@ -130,13 +130,17 @@ class PantallaSercop(QWidget):
         fila3.addWidget(self.b_buscar)
         v.addLayout(fila3)
 
-        self.tabla = QTableWidget(0, 6)
-        self.tabla.setHorizontalHeaderLabels(["Qué tan seguro", "Código", "Objeto", "Fecha", "Monto",
-                                              "¿En su Excel?"])
+        self.tabla = QTableWidget(0, 8)
+        self.tabla.setHorizontalHeaderLabels(["Qué tan seguro", "Código", "Objeto en el SERCOP",
+                                              "Por qué se relaciona", "Etapa", "¿Acta?", "Fecha", "Monto"])
         h = self.tabla.horizontalHeader()
         h.setSectionResizeMode(2, QHeaderView.Stretch)
-        self.tabla.setColumnWidth(0, 170)
-        self.tabla.setColumnWidth(1, 190)
+        h.setSectionResizeMode(3, QHeaderView.Stretch)
+        self.tabla.setColumnWidth(0, 130)
+        self.tabla.setColumnWidth(1, 170)
+        self.tabla.setColumnWidth(4, 190)
+        self.tabla.setColumnWidth(5, 110)
+        self.tabla.setWordWrap(True)
         self.tabla.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.tabla.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.tabla.verticalHeader().setVisible(False)
@@ -290,17 +294,27 @@ class PantallaSercop(QWidget):
             i = self.tabla.rowCount()
             self.tabla.insertRow(i)
             monto = f"{p['monto']:,.2f}" if isinstance(p["monto"], float) else ""
-            for c, val in enumerate([p["nivel"], p["codigo"] or p["ocid"], p["titulo"] or p["descripcion"],
-                                     p["fecha"], monto, p["en_excel"]]):
+            acta = p.get("acta", "")
+            acta_corta = ("Probablemente sí" if acta.startswith("Probablemente") else
+                          "Todavía no" if acta.startswith("Todavía") else
+                          "No aplica" if acta.startswith("No aplica") else "Ver en el portal")
+            for c, val in enumerate([p["nivel"], p["codigo"] or p["ocid"], p.get("objeto") or p["descripcion"],
+                                     p.get("relacion", ""), p.get("etapa", ""), acta_corta, p["fecha"], monto]):
                 it = QTableWidgetItem(str(val))
                 if c == 2:
                     it.setToolTip(p["descripcion"] + (f"\nComprador: {p['comprador']}" if p["comprador"] else ""))
+                if c in (3, 4, 5):
+                    it.setToolTip("\n".join(x for x in [p.get("relacion", ""), "Etapa: " + p.get("etapa", ""),
+                                                        "Adjudicado: " + p.get("adjudicado", ""),
+                                                        "Contrato: " + (p.get("contrato") or "no"),
+                                                        "Acta: " + acta] if x))
                 if c == 0:
                     it.setForeground(QColor(COLOR.get(p["nivel"], "#000000")))
                     fnt = it.font()
                     fnt.setBold(True)
                     it.setFont(fnt)
                 self.tabla.setItem(i, c, it)
+        self.tabla.resizeRowsToContents()
         self.b_excel.setEnabled(bool(r.get("excel")))
 
     def _copiarCodigo(self, fila: int, _col: int):
