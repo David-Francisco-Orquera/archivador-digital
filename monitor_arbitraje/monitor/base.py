@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS lecturas (id INTEGER PRIMARY KEY AUTOINCREMENT, momen
                                      costo INTEGER, restantes INTEGER, partidos INTEGER, error TEXT);
 CREATE TABLE IF NOT EXISTS cuotas (lectura_id INTEGER, evento_id TEXT, liga TEXT, local TEXT, visita TEXT,
                                    inicio TEXT, casa TEXT, mercado TEXT, resultado TEXT, cuota REAL,
-                                   actualizada TEXT);
+                                   actualizada TEXT, deporte TEXT);
 CREATE INDEX IF NOT EXISTS cuotas_lectura ON cuotas (lectura_id);
 CREATE TABLE IF NOT EXISTS estado (k TEXT PRIMARY KEY, v TEXT);
 """
@@ -41,6 +41,10 @@ class Base:
         self.con = sqlite3.connect(str(ruta))
         self.con.row_factory = sqlite3.Row
         self.con.executescript(ESQUEMA)
+        columnas = {r["name"] for r in self.con.execute("PRAGMA table_info(cuotas)")}
+        if "deporte" not in columnas:                    # bases de la versión 1.0
+            with self.con:
+                self.con.execute("ALTER TABLE cuotas ADD COLUMN deporte TEXT")
 
     def cerrar(self) -> None:
         self.con.close()
@@ -92,9 +96,11 @@ class Base:
                 for ev in p.eventos:
                     for mercado, rs in ev.cuotas.items():
                         for r, c in rs.items():
-                            filas.append((lid, p.id, liga, p.local, p.visita, iso(p.inicio), ev.casa, mercado, r, c,
-                                          iso(p.actualizada.get(ev.casa))))
-            self.con.executemany("INSERT INTO cuotas VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", filas)
+                            filas.append((lid, p.id, p.liga or liga, p.local, p.visita, iso(p.inicio), ev.casa, mercado,
+                                          r, c, iso(p.actualizada.get(ev.casa)), ev.deporte))
+            self.con.executemany("INSERT INTO cuotas (lectura_id, evento_id, liga, local, visita, inicio, casa, mercado, "
+                                 "resultado, cuota, actualizada, deporte) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                 filas)
         return lid
 
     def lecturas(self, desde: dt.datetime, hasta: dt.datetime) -> list[sqlite3.Row]:
@@ -113,7 +119,8 @@ class Base:
             k = (f["evento_id"], f["casa"])
             ev = eventos.get(k)
             if ev is None:
-                ev = eventos[k] = Evento(f["casa"], f["liga"], f["local"], f["visita"], p.inicio, f["liga"])
+                ev = eventos[k] = Evento(f["casa"], f["deporte"] or f["liga"], f["local"], f["visita"], p.inicio,
+                                         f["liga"])
                 p.eventos.append(ev)
                 if f["actualizada"]:
                     p.actualizada[f["casa"]] = fecha(f["actualizada"])

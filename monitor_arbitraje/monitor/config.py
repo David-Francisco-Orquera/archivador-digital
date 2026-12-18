@@ -11,6 +11,11 @@ from . import CARPETA
 # Minutos respecto a la hora de inicio en que se toma una "foto" de las cuotas.
 # Medio tiempo en fútbol: empieza más o menos en el minuto 46-52 de reloj y dura 15 minutos,
 # así que las fotos de 50 y 57 minutos caen casi siempre dentro del descanso.
+# Casas de The Odds API que NO son de licencia de un solo país europeo (FR, IT, DE, SE, NL, UK) y que suelen
+# aceptar jugadores de Latinoamérica. David confirma cuáles le sirven desde Ecuador y ajusta config.json.
+CASAS_ECUADOR = ["onexbet", "pinnacle", "betonlineag", "mybookieag", "everygame", "gtbets", "betanysports",
+                 "marathonbet", "coolbet", "betsson"]
+
 MOMENTOS = {"previa_24h": -1440, "previa_1h": -60, "inicio": -3, "medio_tiempo_1": 50, "medio_tiempo_2": 57}
 
 
@@ -19,11 +24,15 @@ class Config:
     clave_odds_api: str = ""
     telegram_token: str = ""
     telegram_chat: str = ""
+    telegram_comandos: bool = False     # True solo si el monitor tiene su PROPIO bot (si no, le quita los
+                                        # mensajes al bot de inversiones)
+    grabador_token: str = ""            # clave que usa el grabador de la PC para mandar cuotas (en .env)
+    puerto_receptor: int = 8091
     ligas: list[str] = field(default_factory=lambda: ["soccer_epl", "soccer_spain_la_liga",
                                                       "soccer_uefa_champs_league"])
     regiones: list[str] = field(default_factory=lambda: ["eu"])
     mercados: list[str] = field(default_factory=lambda: ["h2h"])
-    casas_permitidas: list[str] = field(default_factory=list)     # vacío = todas
+    casas_permitidas: list[str] = field(default_factory=lambda: list(CASAS_ECUADOR))   # vacío = todas
     momentos: dict[str, int] = field(default_factory=lambda: dict(MOMENTOS))
     tolerancia_min: int = 4             # si la foto se atrasa más que esto, se salta (salvo previa_24h)
     creditos_reserva: int = 25          # no gasta los últimos créditos del mes
@@ -62,5 +71,7 @@ def cargar(carpeta: Path = CARPETA) -> Config:
     c.clave_odds_api = env.get("ODDS_API_KEY", c.clave_odds_api)
     c.telegram_token = env.get("TELEGRAM_TOKEN", c.telegram_token)
     c.telegram_chat = env.get("TELEGRAM_CHAT", c.telegram_chat)
+    c.grabador_token = env.get("GRABADOR_TOKEN", c.grabador_token)
+    c.telegram_comandos = env.get("TELEGRAM_COMANDOS", "").strip().lower() in ("si", "sí", "1", "true")
     c.datos.mkdir(parents=True, exist_ok=True)
     return c

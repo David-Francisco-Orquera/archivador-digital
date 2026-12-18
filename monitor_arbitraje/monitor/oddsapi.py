@@ -98,7 +98,7 @@ def convertir(datos: list, liga: str, casas_permitidas: list[str] | None = None)
             casa = b.get("title") or b.get("key") or ""
             if permitidas and casa.lower() not in permitidas and str(b.get("key", "")).lower() not in permitidas:
                 continue
-            ev = Evento(casa=casa, deporte=p.get("sport_title") or liga, local=local, visita=visita,
+            ev = Evento(casa=casa, deporte=p.get("sport_key") or liga, local=local, visita=visita,
                         inicio=inicio, liga=p.get("sport_title", ""))
             fechas = [texto_a_fecha(str(b.get("last_update", "")))]
             for m in b.get("markets") or []:

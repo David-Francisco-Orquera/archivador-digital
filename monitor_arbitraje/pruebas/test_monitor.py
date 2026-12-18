@@ -25,7 +25,7 @@ def casa(nombre, c1, cx, c2, actualizada=INICIO, mas=None):
 
 
 def respuesta(*casas, inicio=INICIO, id_="ev1"):
-    return [{"id": id_, "sport_title": "Liga Ficticia", "commence_time": iso(inicio),
+    return [{"id": id_, "sport_key": "soccer_ficticia", "sport_title": "Liga Ficticia", "commence_time": iso(inicio),
              "home_team": "Equipo Ficticio A", "away_team": "Equipo Ficticio B", "bookmakers": list(casas)}]
 
 
@@ -45,6 +45,7 @@ class ApiFalsa:
 
 
 def monitor(tmp_path, odds, **kw):
+    kw.setdefault("casas_permitidas", [])
     cfg = Config(clave_odds_api="x", ligas=["liga_ficticia"], datos=tmp_path, avisar_al_momento=False, **kw)
     return Monitor(cfg, Base(tmp_path / "c.sqlite"), ApiFalsa(odds))
 
@@ -81,7 +82,7 @@ def test_cuota_vieja_queda_para_revisar():
     ps = oddsapi.convertir(respuesta(casa("CasaUno", 3.2, 3.0, 2.6, vieja), casa("CasaDos", 2.5, 3.9, 3.3, momento)),
                            "l")
     a = analisis.analizar(ps, momento)[0].surebets[0]
-    assert "sin actualizar" in a.revisar
+    assert "distinta hora" in a.revisar
 
 
 def test_agenda_toma_cada_momento_una_vez(tmp_path):
@@ -126,3 +127,118 @@ def test_base_guarda_y_rearma(tmp_path):
     lid = b.guardar_lectura(INICIO, "liga", "prueba", 1, 499, ps)
     otra = b.partidos_de_lectura(lid)
     assert otra[0].eventos[0].cuotas == ps[0].eventos[0].cuotas and otra[0].inicio == INICIO
+
+
+# ---------------------------------------------------------------- grabador de casas de Ecuador
+def envio(momento, *eventos, pc="PC casa"):
+    return {"pc": pc, "momento": iso(momento), "casas": [{"casa": "CasaEC", "estado": "Leída"}],
+            "eventos": [{"casa": c, "deporte": "Fútbol", "local": l, "visita": v, "inicio": iso(INICIO),
+                         "cuotas": cu} for c, l, v, cu in eventos]}
+
+
+def test_receptor_pide_clave_y_guarda(tmp_path):
+    import json
+    import urllib.error
+    import urllib.request
+    from monitor.receptor import Receptor
+    ahora = dt.datetime.now(UTC).replace(microsecond=0)
+    Base(tmp_path / "c.sqlite").cerrar()
+    r = Receptor(tmp_path / "c.sqlite", "clave-ficticia", puerto=0)
+    r.puerto = 0
+    from http.server import ThreadingHTTPServer
+    import threading
+    r.servidor = ThreadingHTTPServer(("127.0.0.1", 0), r.manejador())
+    threading.Thread(target=r.servidor.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{r.servidor.server_address[1]}/cuotas"
+    cuerpo = json.dumps(envio(ahora, ("CasaEC", "FC Equipo Ficticio A", "Equipo Ficticio B",
+                                       {"1X2": {"1": 2.1, "X": 3.2, "2": 3.4}}))).encode()
+
+    def mandar(clave):
+        req = urllib.request.Request(url, data=cuerpo, headers={"Authorization": f"Bearer {clave}",
+                                                                "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as x:
+                return x.status
+        except urllib.error.HTTPError as e:
+            return e.code
+    try:
+        assert mandar("otra") == 401
+        assert mandar("clave-ficticia") == 200
+    finally:
+        r.parar()
+    b = Base(tmp_path / "c.sqlite")
+    lec = b.lecturas(ahora - dt.timedelta(hours=1), ahora + dt.timedelta(hours=1))
+    assert len(lec) == 1 and lec[0]["liga"] == "pc:PC casa"
+    assert b.partidos_de_lectura(lec[0]["id"])[0].eventos[0].cuotas["1X2"]["X"] == 3.2
+
+
+def test_surebet_entre_casa_de_ecuador_e_internacional(tmp_path):
+    from monitor.receptor import guardar_envio
+    momento = INICIO + dt.timedelta(minutes=50)
+    m = monitor(tmp_path, respuesta(casa("CasaUno", 2.9, 3.0, 2.6, momento), casa("CasaDos", 2.0, 3.1, 2.8, momento)))
+    assert not analisis.analizar(oddsapi.convertir(m.api.odds, "l"), momento)[0].surebets   # solas no alcanzan
+    # la casa de Ecuador escribe distinto el nombre y se leyó 3 minutos antes
+    guardar_envio(m.base, envio(momento - dt.timedelta(minutes=3),
+                                ("CasaEC", "FC Equipo Ficticio A", "Equipo Ficticio B",
+                                 {"1X2": {"1": 2.0, "X": 3.9, "2": 3.4}})), momento)
+    m.leer("liga_ficticia", [("ev1", "medio_tiempo_1")], momento)
+    res, lecturas = informe.resultados(m.base, INICIO, INICIO + dt.timedelta(hours=3))
+    mezcla = [a for r in res for a in r.surebets if {"CasaEC", "CasaUno"} <= {x.casa for x in a.apuestas}]
+    assert mezcla and "distinta hora" in mezcla[0].revisar          # 180 s de diferencia: se marca para revisar
+    assert all(len(r.partido.eventos) <= 3 for r in res)
+
+
+def test_surebet_solo_entre_casas_de_ecuador_no_se_repite(tmp_path):
+    from monitor.receptor import guardar_envio
+    momento = INICIO - dt.timedelta(hours=1)
+    m = monitor(tmp_path, respuesta(casa("CasaUno", 1.5, 3.0, 5.0, momento), casa("CasaDos", 1.5, 3.0, 5.0, momento)))
+    guardar_envio(m.base, envio(momento, ("EcUno", "Equipo Ficticio A", "Equipo Ficticio B",
+                                          {"1X2": {"1": 3.2, "X": 3.0, "2": 2.6}}),
+                                ("EcDos", "Equipo Ficticio A", "Equipo Ficticio B",
+                                 {"1X2": {"1": 2.5, "X": 3.9, "2": 3.3}})), momento)
+    m.leer("liga_ficticia", [], momento)
+    res, _ = informe.resultados(m.base, INICIO - dt.timedelta(hours=2), INICIO)
+    solo_ec = [a for r in res for a in r.surebets if {x.casa for x in a.apuestas} <= {"EcUno", "EcDos"}]
+    assert len(solo_ec) == 1
+
+
+def test_huecos_del_grabador(tmp_path):
+    from monitor.receptor import guardar_envio
+    b = Base(tmp_path / "c.sqlite")
+    desde = INICIO.replace(hour=5)
+    for minutos in (0, 10, 20, 200, 210):          # apagada entre el minuto 20 y el 200
+        guardar_envio(b, envio(desde + dt.timedelta(minutes=minutos)), desde + dt.timedelta(minutes=minutos))
+    lecturas = b.lecturas(desde, desde + dt.timedelta(hours=4))
+    h = informe.huecos_pc(lecturas, desde, desde + dt.timedelta(minutes=215))
+    assert [(round((x[1] - desde).total_seconds() / 60), round((x[2] - desde).total_seconds() / 60)) for x in h] \
+        == [(20, 200)]
+    texto = informe.resumen([], lecturas, "t", h)
+    assert "sin datos" in texto
+
+
+def test_comandos_de_telegram(tmp_path):
+    m = monitor(tmp_path, respuesta(casa("CasaUno", 2, 3, 4)))
+    m.base.poner("restantes", 321)
+    assert "VIVO" in m.responder("/estado") and "321" in m.responder("/estado")
+    assert "todavía no" in m.responder("/grabador")
+    assert "/estado" in m.responder("hola")
+    assert "Monitor de arbitraje" in m.responder("/informe@MiBot")
+
+
+def test_surebet_que_con_redondeo_no_gana_se_descarta():
+    # 1/2.04 + 1/1.97 = 0.998: gana 0.2 % en teoría, pero con montos redondeados a $1 ya no
+    salidas = lambda c1, c2: {"key": c1[0].lower(), "title": c1[0], "last_update": iso(INICIO), "markets": [
+        {"key": "h2h", "outcomes": [{"name": "Equipo Ficticio A", "price": c1[1]}, {"name": "Equipo Ficticio B",
+                                                                                 "price": c2}]}]}
+    ps = oddsapi.convertir(respuesta(salidas(("CasaUno", 2.04), 1.5), salidas(("CasaDos", 1.5), 1.97)), "l")
+    r = analisis.analizar(ps, INICIO)[0]
+    assert r.mejor_suma < 1 and not r.surebets and r.sin_ganancia == 1
+
+
+def test_por_defecto_solo_casas_que_aceptan_ecuador():
+    from monitor.config import Config
+    c = Config()
+    assert "pinnacle" in c.casas_permitidas and "winamax_fr" not in c.casas_permitidas
+    ps = oddsapi.convertir(respuesta(dict(casa("Pinnacle", 2, 3, 4), key="pinnacle"),
+                                     dict(casa("Winamax (FR)", 2, 3, 4), key="winamax_fr")), "l", c.casas_permitidas)
+    assert [e.casa for e in ps[0].eventos] == ["Pinnacle"]

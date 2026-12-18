@@ -19,7 +19,7 @@ SERVICIO=monitor-arbitraje
 echo "==> Paquetes del sistema"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq git python3 python3-venv python3-pip >/dev/null
+apt-get install -y -qq git python3 python3-venv python3-pip openssl >/dev/null
 
 if ! swapon --show | grep -q .; then
   echo "==> Creando 1 GB de memoria de intercambio"
@@ -49,6 +49,16 @@ echo "==> Python y librerías"
 # Ajustes y claves viven FUERA del código (no se pierden al actualizar). El programa los lee por enlace.
 [ -f "$RAIZ/config.json" ] || cp "$APP/config.ejemplo.json" "$RAIZ/config.json"
 [ -f "$RAIZ/.env" ] || cp "$APP/.env.ejemplo" "$RAIZ/.env"
+# 1.1: si config.json no tiene casas elegidas, se ponen las que aceptan Ecuador (David 2026-12-18)
+"$RAIZ/.venv/bin/python" - "$RAIZ/config.json" "$APP/config.ejemplo.json" <<'EOPY'
+import json, sys
+ruta, ejemplo = sys.argv[1], sys.argv[2]
+c = json.load(open(ruta, encoding="utf-8"))
+if not c.get("casas_permitidas"):
+    c["casas_permitidas"] = json.load(open(ejemplo, encoding="utf-8"))["casas_permitidas"]
+    json.dump(c, open(ruta, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+    print("Casas: solo las que aceptan Ecuador (" + ", ".join(c["casas_permitidas"]) + ")")
+EOPY
 ln -sfn "$RAIZ/config.json" "$APP/config.json"
 ln -sfn "$RAIZ/.env" "$APP/.env"
 ln -sfn "$RAIZ/datos" "$APP/datos"
@@ -57,7 +67,7 @@ chmod 600 "$RAIZ/.env"
 
 cat > /usr/local/bin/monitor-arbitraje <<EOS
 #!/usr/bin/env bash
-# Atajo: monitor-arbitraje revisar | ligas | leer-ahora | informe [AAAA-MM-DD] | estado | registro
+# Atajo: monitor-arbitraje revisar | ligas | leer-ahora | informe [AAAA-MM-DD] | grabador | estado | registro
 case "\${1:-}" in
   estado)   systemctl status $SERVICIO --no-pager ;;
   registro) journalctl -u $SERVICIO -n 60 --no-pager ;;
@@ -73,6 +83,42 @@ if ! grep -q '^ODDS_API_KEY=.\+' "$RAIZ/.env"; then
   echo "y vuelve a correr este mismo comando."
   exit 0
 fi
+
+# Clave del grabador (la PC de Ecuador que manda las cuotas de Bet593, Ecuabet y Sportbet)
+if ! grep -q '^GRABADOR_TOKEN=.\+' "$RAIZ/.env"; then
+  sed -i '/^GRABADOR_TOKEN=/d' "$RAIZ/.env"
+  echo "GRABADOR_TOKEN=$(openssl rand -hex 24)" >> "$RAIZ/.env"
+fi
+
+echo "==> Puerta segura (HTTPS) para el grabador"
+IP=$(hostname -I | awk '{print $1}')
+DOMINIO="$(echo "$IP" | tr . -).sslip.io"
+apt-get install -y -qq caddy >/dev/null
+cat > /etc/caddy/monitor-arbitraje.caddy <<EOS
+# Solo deja pasar al receptor del Monitor de arbitraje (todo lo demás: 404)
+$DOMINIO {
+    @grabador path /cuotas /salud
+    handle @grabador {
+        reverse_proxy 127.0.0.1:8091
+    }
+    handle {
+        respond 404
+    }
+}
+EOS
+if grep -q 'root \* /usr/share/caddy' /etc/caddy/Caddyfile 2>/dev/null; then
+  echo "import monitor-arbitraje.caddy" > /etc/caddy/Caddyfile        # el de fábrica no sirve para nada
+elif ! grep -q 'import monitor-arbitraje.caddy' /etc/caddy/Caddyfile 2>/dev/null; then
+  echo "import monitor-arbitraje.caddy" >> /etc/caddy/Caddyfile
+fi
+if ufw status 2>/dev/null | grep -q "Status: active"; then
+  ufw allow 80/tcp >/dev/null      # solo para que Let's Encrypt entregue el certificado
+  ufw allow 443/tcp >/dev/null
+fi
+systemctl enable -q caddy
+systemctl reload caddy 2>/dev/null || systemctl restart caddy
+echo "https://$DOMINIO" > "$RAIZ/datos/direccion_grabador.txt"
+chown "$USUARIO:$USUARIO" "$RAIZ/datos/direccion_grabador.txt"
 
 echo "==> Verificación"
 monitor-arbitraje revisar || { echo "La verificación falló: revisa $RAIZ/.env" >&2; exit 1; }
@@ -101,3 +147,4 @@ systemctl restart $SERVICIO
 sleep 3
 systemctl is-active --quiet $SERVICIO && echo "LISTO: el Monitor de arbitraje está corriendo." \
   || { echo "El servicio no arrancó. Mira: monitor-arbitraje registro" >&2; exit 1; }
+echo "Para el grabador de la PC (casas de Ecuador) escribe:  monitor-arbitraje grabador"

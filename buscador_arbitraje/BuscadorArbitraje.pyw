@@ -11,7 +11,9 @@ for arriba in (AQUI.parent, AQUI.parent.parent):  # la biblioteca del repo (en e
         sys.path.insert(0, str(arriba / "biblioteca"))
         break
 
-from app.ventana import main  # noqa: E402
-
 if __name__ == "__main__":
+    if "--grabador" in sys.argv and "--diagnostico" not in sys.argv:
+        from app.grabador import main   # modo escondido que graba cuotas 24/7 (ver app/grabador.py)
+    else:
+        from app.ventana import main
     sys.exit(main())
