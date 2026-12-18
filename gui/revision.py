@@ -18,7 +18,7 @@ from PySide6.QtGui import QColor, QDesktopServices, QImage, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
     QHeaderView, QInputDialog, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
-    QMessageBox,
+    QMessageBox, QSizePolicy,
     QPushButton, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -42,6 +42,13 @@ def _boton(texto: str, principal: bool = False) -> QPushButton:
     return b
 
 
+def _sinEnsanchar(etiqueta: QLabel) -> None:
+    """Un texto largo (ruta, nombre de PDF, notas) se parte en renglones o se corta, pero
+    nunca agranda la ventana."""
+    etiqueta.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+    etiqueta.setMinimumWidth(1)
+
+
 class PantallaRevision(QWidget):
     def __init__(self, carpeta_salida_inicial=None):
         super().__init__()
@@ -59,6 +66,7 @@ class PantallaRevision(QWidget):
         self.lbl_avance = QLabel("")
         self.lbl_avance.setWordWrap(True)
         self.lbl_avance.setObjectName("resumen")
+        _sinEnsanchar(self.lbl_avance)
         retomar.addWidget(self.lbl_avance, 1)
         self.b_continuar = _boton("▶ Continuar donde me quedé", principal=True)
         self.b_continuar.setToolTip("Abre el último lote que revisó y lo lleva al documento donde se quedó.")
@@ -74,6 +82,7 @@ class PantallaRevision(QWidget):
         v.addLayout(retomar)
         arriba = QHBoxLayout()
         self.lbl_lote = QLabel("Ningún lote abierto.")
+        _sinEnsanchar(self.lbl_lote)
         arriba.addWidget(self.lbl_lote, 1)
         self.solo_pendientes = QCheckBox("Ver solo pendientes")
         self.solo_pendientes.toggled.connect(self._llenarTabla)
@@ -140,6 +149,7 @@ class PantallaRevision(QWidget):
         self.lbl_info = QLabel("")
         self.lbl_info.setWordWrap(True)
         self.lbl_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        _sinEnsanchar(self.lbl_info)
         vd.addWidget(self.lbl_info)
         g_acc = QGroupBox("Separación de documentos")
         va = QVBoxLayout(g_acc)
@@ -176,7 +186,16 @@ class PantallaRevision(QWidget):
             vo.addWidget(b)
         vd.addWidget(g_orden)
         vd.addStretch()
-        divisor.addWidget(derecha)
+        # la columna de la derecha cambia de texto con cada documento (notas de páginas
+        # quitadas, motivos, nombres largos): en un marco con barra, para que la ventana
+        # NO cambie de tamaño al quitar páginas o documentos repetidos (David 2026-12-18)
+        marco_der = QScrollArea()
+        marco_der.setWidget(derecha)
+        marco_der.setWidgetResizable(True)
+        marco_der.setFrameShape(QScrollArea.NoFrame)
+        marco_der.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        marco_der.setMinimumWidth(300)
+        divisor.addWidget(marco_der)
         divisor.setSizes([380, 520, 360])
         v.addWidget(divisor, 1)
         self._habilitar(False)
@@ -188,6 +207,7 @@ class PantallaRevision(QWidget):
         self._cerrarPdfs()
         self.lote = LoteRevision(carpeta)
         self.lbl_lote.setText(f"Lote: {carpeta}")
+        self.lbl_lote.setToolTip(str(carpeta))
         self._doc_id = doc_id if doc_id and any(d["id"] == doc_id for d in self.lote.documentos) else None
         self._llenarTabla()
         self._mostrarAvance()
