@@ -45,10 +45,13 @@ def main() -> int:
         import main as linea_de_comandos
         return linea_de_comandos.main(argumentos)
 
+    from PySide6.QtCore import QCoreApplication, Qt
     from PySide6.QtWidgets import QApplication
 
     from gui.ventana import VentanaPrincipal, aplicarTema
 
+    # el navegador interno (Bajar PDF del SERCOP) lo pide antes de crear la aplicación
+    QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True)
     app = QApplication(sys.argv)
     app.setApplicationName("Archivador Digital")
     aplicarTema(app)
