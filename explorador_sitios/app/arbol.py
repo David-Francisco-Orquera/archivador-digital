@@ -72,42 +72,103 @@ def que_se_hace(datos: dict | None, comunes: set[str] = frozenset()) -> dict:
             "campos": [c.get("n", "") + (" *" if c.get("obligatorio") else "") for c in campos if c.get("n")]}
 
 
+def _ruta_menu(f: dict) -> list[str]:
+    """Camino del menú del sitio con el que se llegó (icono > grupo > opción). En recorridos de antes de la 3.6
+    no se guardaba: se saca de la dirección del estado («...#menu=icono 1 / Planificación > Reportes»)."""
+    m = (f.get("menu") or "").strip()
+    if not m and "#menu=" in (f.get("url") or ""):
+        m = f["url"].split("#menu=", 1)[1].replace(" / ", " > ")
+    ruta = []
+    for parte in m.split(" > "):
+        parte = re.sub(r" #[0-9]+$", "", parte).strip()
+        if parte and (not ruta or ruta[-1] != parte):
+            ruta.append(parte)
+    return ruta
+
+
 def armar(filas: list[dict], campos: list[dict]) -> list[dict]:
-    """Lista en orden de árbol: cada fila con su nivel, nombre, tipo y lo que se puede hacer."""
+    """Lista en orden de árbol: cada fila con su nivel, nombre, tipo y lo que se puede hacer.
+    Lo que se abrió con el menú del sitio cuelga de su camino: icono > grupo > opción > pantalla
+    (los grupos que solo despliegan opciones salen como «Solo menú»)."""
     pags = [f for f in filas if f.get("clase", "pagina") == "pagina"]
     por_url = {f["url"]: f for f in pags}
     datos = {c["url"]: c for c in campos}
     comunes = _botones_comunes(campos)
-    hijos: dict[str, list[dict]] = {}
-    raices = []
+    # nodos: uno por pantalla y uno por cada grupo del menú que no tiene pantalla propia
+    nodos: dict[str, dict] = {}
+    raices: list[str] = []
+    for f in pags:
+        nodos["u:" + f["url"]] = {"f": f, "nombre": "", "hijos": []}
+    por_camino: dict[tuple, str] = {}
+
+    def colgar(hijo: str, padre: str | None) -> None:
+        (nodos[padre]["hijos"] if padre else raices).append(hijo)
+
     for f in pags:
         p = f.get("padre") or ""
-        if p and p in por_url and p != f["url"]:
-            hijos.setdefault(p, []).append(f)
+        ancla = "u:" + p if p and p in por_url and p != f["url"] else None
+        ruta = _ruta_menu(f)
+        previa = _ruta_menu(por_url[p]) if ancla else []
+        if previa and ruta[:len(previa)] == previa:       # (el camino de la pantalla de arriba ya está puesto)
+            ruta = ruta[len(previa):]
+        yo = "u:" + f["url"]
+        if not ruta:
+            colgar(yo, ancla)
+            continue
+        arriba = ancla
+        for n in range(1, len(ruta)):          # grupos del camino (se crean si no tienen pantalla propia)
+            k = (ancla, tuple(ruta[:n]))
+            if k not in por_camino:
+                g = f"g:{len(nodos)}"
+                nodos[g] = {"f": None, "nombre": ruta[n - 1], "hijos": []}
+                colgar(g, arriba)
+                por_camino[k] = g
+            arriba = por_camino[k]
+        k = (ancla, tuple(ruta))
+        if k in por_camino and por_camino[k].startswith("g:"):   # el grupo sí tenía pantalla: se usa esa
+            g = por_camino[k]
+            nodos[yo]["hijos"] = nodos[g]["hijos"] + nodos[yo]["hijos"]
+            hermanos = nodos[arriba]["hijos"] if arriba else raices
+            hermanos[hermanos.index(g)] = yo
+            del nodos[g]
+        elif k in por_camino:                                    # (dos pantallas con el mismo camino)
+            colgar(yo, por_camino[k])
+            continue
         else:
-            raices.append(f)
+            colgar(yo, arriba)
+        por_camino[k] = yo
+        nodos[yo]["nombre"] = ruta[-1]
     salida, vistos = [], set()
 
-    def bajar(f: dict, nivel: int, camino: list[str]) -> None:
-        if f["url"] in vistos:
+    def bajar(nid: str, nivel: int, camino: list[str]) -> None:
+        if nid in vistos or nid not in nodos:
             return
-        vistos.add(f["url"])
-        nombre = _nombre(f)
-        if f.get("estado") == "bien":
-            q = que_se_hace(datos.get(f["url"]), comunes)
+        vistos.add(nid)
+        nd = nodos[nid]
+        f = nd["f"]
+        if f is None:
+            nombre = nd["nombre"]
+            q = {"tipo": "Solo menú", "tramites": [], "reportes": [], "mirar": [], "campos": []}
+            url, nota = "", "Grupo del menú del sitio: al abrirlo muestra las opciones de abajo."
         else:
-            q = {"tipo": "Sin revisar" if f.get("estado") == "pendiente" else "No deja entrar",
-                 "tramites": [], "reportes": [], "mirar": [], "campos": []}
+            nombre = _nombre(f)
+            if nd["nombre"] and nd["nombre"].lower() not in nombre.lower():
+                nombre = f"{nd['nombre']} ({nombre})"
+            if f.get("estado") == "bien":
+                q = que_se_hace(datos.get(f["url"]), comunes)
+            else:
+                q = {"tipo": "Sin revisar" if f.get("estado") == "pendiente" else "No deja entrar",
+                     "tramites": [], "reportes": [], "mirar": [], "campos": []}
+            url, nota = f["url"], f.get("nota") or ""
         ruta = camino + [nombre]
-        salida.append({"nivel": nivel, "nombre": nombre, "ruta": " > ".join(ruta), "url": f["url"],
-                       "nota": f.get("nota") or "", **q})
-        for h in hijos.get(f["url"], []):
+        salida.append({"nivel": nivel, "nombre": nombre, "ruta": " > ".join(ruta), "url": url, "nota": nota, **q})
+        for h in nd["hijos"]:
             bajar(h, nivel + 1, ruta)
 
     for r in raices:
         bajar(r, 0, [])
-    for f in pags:                       # (por si quedó algún ciclo)
-        bajar(f, 0, [])
+    for nid in list(nodos):                # (por si quedó algún ciclo)
+        bajar(nid, 0, [])
     return salida
 
 
