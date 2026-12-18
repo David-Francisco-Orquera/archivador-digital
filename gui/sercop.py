@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from gui.herramientas_comun import carpeta_datos, guardar_json, leer_json, log_error, ponerTexto, rutaPaso
+from salida import sercop_archivos as A
 from salida import sercop_convenio as S
 
 PREFS = "buscar_sercop.json"
@@ -30,21 +31,33 @@ def _boton(texto: str, principal: bool = False) -> QPushButton:
     return b
 
 
+def _conPdf(r: dict, convenio: Path | None) -> None:
+    """Lo ya bajado del portal para cada proceso (SERCOP_DESCARGAS\\decisiones.json del convenio)."""
+    if convenio is None or not (Path(convenio) / A.DESCARGAS / "decisiones.json").exists():
+        return
+    reg = A.Descargas(convenio)
+    for p in r.get("procesos", []):
+        res = reg.resumen(p["codigo"] or p["ocid"])
+        p["pdf_sirven"], p["acta_bajada"], p["pdf_pendientes"] = res["sirven"], res["acta"], res["pendientes"]
+
+
 class _Trabajo(QObject):
     avance = Signal(str)
     terminado = Signal(object)
     fallo = Signal(str)
 
-    def __init__(self, datos: S.DatosConvenio, carpeta_salida: Path):
+    def __init__(self, datos: S.DatosConvenio, carpeta_salida: Path, convenio: Path | None = None):
         super().__init__()
         self.datos = datos
         self.carpeta_salida = carpeta_salida
+        self.convenio = convenio
         self.parar = threading.Event()
 
     def ejecutar(self):
         try:
             r = S.buscarProcesos(self.datos, Path(carpeta_datos()) / "sercop", avance=self.avance.emit,
                                  detener=self.parar.is_set)
+            _conPdf(r, self.convenio)
             for t in r.get("detalle_errores", []):
                 log_error(f"SERCOP ({self.datos.convenio}): {t}")
             # sin conexión no se deja un Excel con «0 procesos» que parezca un resultado
@@ -149,6 +162,12 @@ class PantallaSercop(QWidget):
 
         fila4 = QHBoxLayout()
         fila4.addStretch()
+        self.b_pdf = _boton("Bajar PDF del proceso…")
+        self.b_pdf.setToolTip("Abre el portal del SERCOP con el proceso elegido en la lista, baja solo sus PDF y "
+                              "le deja decidir: «Sí me sirve» lo pasa a 01_HABILITANTES, «No es» lo borra.")
+        self.b_pdf.setEnabled(False)
+        self.b_pdf.clicked.connect(self._bajarPdf)
+        fila4.addWidget(self.b_pdf)
         self.b_excel = _boton("Abrir Excel de procesos")
         self.b_excel.setEnabled(False)
         self.b_excel.clicked.connect(lambda: self.ultimo and self._abrir(self.ultimo["excel"]))
@@ -228,12 +247,14 @@ class PantallaSercop(QWidget):
         self.b_buscar.setEnabled(False)
         self.b_detener.setEnabled(True)
         self.b_excel.setEnabled(False)
+        self.b_pdf.setEnabled(False)
         self.tabla.setRowCount(0)
         self.ultimo = None
         self.lbl.setStyleSheet("")
         self.lbl.setText("Conectando con el portal del SERCOP…")
         self.hilo = QThread(self)
-        self.trabajo = _Trabajo(d, Path(ex or wd).parent)
+        self.convenio = A.carpetaConvenio(ex or wd)
+        self.trabajo = _Trabajo(d, Path(ex or wd).parent, self.convenio)
         self.trabajo.moveToThread(self.hilo)
         self.hilo.started.connect(self.trabajo.ejecutar)
         self.trabajo.avance.connect(self.lbl.setText)
@@ -290,12 +311,20 @@ class PantallaSercop(QWidget):
         if r.get("sin_conexion"):
             texto = self.lbl.text() + " Abajo, lo que ya estaba guardado de antes: " + texto
         self.lbl.setText(texto)
+        self._llenarTabla(r)
+        self.b_excel.setEnabled(bool(r.get("excel")))
+        self.b_pdf.setEnabled(bool(r["procesos"]))
+
+    def _llenarTabla(self, r: dict):
+        self.tabla.setRowCount(0)
         for p in r["procesos"]:
             i = self.tabla.rowCount()
             self.tabla.insertRow(i)
             monto = f"{p['monto']:,.2f}" if isinstance(p["monto"], float) else ""
             acta = p.get("acta", "")
-            acta_corta = ("Probablemente sí" if acta.startswith("Probablemente") else
+            acta_corta = (f"Sí, bajada ({p['acta_bajada']})" if p.get("acta_bajada") else
+                          f"{p['pdf_pendientes']} PDF por revisar" if p.get("pdf_pendientes") else
+                          "Probablemente sí" if acta.startswith("Probablemente") else
                           "Todavía no" if acta.startswith("Todavía") else
                           "No aplica" if acta.startswith("No aplica") else "Ver en el portal")
             for c, val in enumerate([p["nivel"], p["codigo"] or p["ocid"], p.get("objeto") or p["descripcion"],
@@ -315,7 +344,28 @@ class PantallaSercop(QWidget):
                     it.setFont(fnt)
                 self.tabla.setItem(i, c, it)
         self.tabla.resizeRowsToContents()
-        self.b_excel.setEnabled(bool(r.get("excel")))
+
+    def _bajarPdf(self):
+        if not self.ultimo or not self.ultimo.get("procesos"):
+            return
+        ex, wd = self._rutas()
+        convenio = getattr(self, "convenio", None) or A.carpetaConvenio(ex or wd)
+        fila = max(0, self.tabla.currentRow())
+        try:
+            from gui.sercop_archivos import VentanaArchivosSercop
+            v = VentanaArchivosSercop(self.ultimo["procesos"], convenio, inicio=fila, parent=self)
+        except ImportError as e:              # paquete sin navegador
+            QMessageBox.warning(self, "Falta el navegador", f"Esta versión no trae el navegador interno ({e}).")
+            return
+        v.exec()
+        if v.cambios:
+            _conPdf(self.ultimo, convenio)
+            self._llenarTabla(self.ultimo)
+            if self.datos is not None and self.ultimo.get("excel"):
+                try:
+                    self.ultimo["excel"] = S.guardarExcel(self.datos, self.ultimo, Path(self.ultimo["excel"]).parent)
+                except OSError as e:
+                    log_error(f"SERCOP: no se pudo volver a guardar el Excel ({e})")
 
     def _copiarCodigo(self, fila: int, _col: int):
         it = self.tabla.item(fila, 1)
