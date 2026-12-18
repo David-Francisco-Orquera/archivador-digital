@@ -158,7 +158,7 @@ def test_ventana_tiene_todas_las_pantallas_en_orden_del_cierre(app, tmp_path, mo
     v = VentanaPrincipal()
     claves = [v.menu.item(i).data(Qt.UserRole) for i in range(v.menu.count())]
     assert [c for c in claves if c] == ["inicio", "carpetas", "repetidos", "cargar", "progreso",
-                                        "revision", "paquete", "entrega", "escaneado", "quipux",
+                                        "revision", "paquete", "sercop", "entrega", "escaneado", "quipux",
                                         "buscador", "config"]
-    assert v.paginas.count() == 12
+    assert v.paginas.count() == 13
     _cerrar(app, v)

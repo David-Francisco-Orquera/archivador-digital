@@ -32,6 +32,7 @@ from gui.paquete import PantallaPaquete
 from gui.quipux import PantallaQuipux
 from gui.repetidos import PantallaRepetidos
 from gui.revision import PantallaRevision
+from gui.sercop import PantallaSercop
 from gui.trabajador import TrabajadorLote
 from salida.lote import listarPdfs
 from utilidades.comunes import carpeta_base, resolver_ruta
@@ -59,6 +60,8 @@ MENU = (
     ("2. ANALIZAR E INFORME", None, ""),
     ("Informe de cierre", "paquete",
      "Paquete para Claude, Excel REGISTRO MAESTRO y luego el informe Word."),
+    ("Buscar procesos en el SERCOP", "sercop",
+     "Con el Excel maestro y el informe Word busca en compras públicas los procesos del convenio."),
     ("3. ENTREGAR", None, ""),
     ("Índice y carpeta entrega", "entrega",
      "Índice desde el informe final y carpeta ENTREGA con los documentos numerados."),
@@ -116,6 +119,7 @@ class VentanaPrincipal(QMainWindow):
         self.paquete = PantallaPaquete()
         self.carpetas = PantallaCarpetas()
         self.quipux = PantallaQuipux()
+        self.sercop = PantallaSercop()
         # pantallas por clave (el orden del menú lo da MENU, no el orden de creación)
         pantallas = {
             "inicio": self.inicio, "cargar": self._pantallaCargar(),
@@ -124,6 +128,7 @@ class VentanaPrincipal(QMainWindow):
             "repetidos": _conDesplazamiento(self.repetidos), "escaneado": self.escaneado,
             "paquete": self.paquete, "carpetas": self.carpetas,
             "quipux": _conDesplazamiento(self.quipux), "config": self._pantallaConfig(),
+            "sercop": _conDesplazamiento(self.sercop),
         }
         self._indice: dict[str, int] = {}
         self._fila: dict[str, int] = {}
@@ -241,7 +246,7 @@ class VentanaPrincipal(QMainWindow):
         llenan los campos vacíos."""
         estado = self.inicio.estado
         for pantalla in (self.carpetas, self.paquete, self.entrega, self.escaneado, self.quipux,
-                         self.buscador, self.repetidos):
+                         self.buscador, self.repetidos, self.sercop):
             usar = getattr(pantalla, "usarConvenio", None)
             ocupado = getattr(pantalla, "ocupado", None)
             if usar is None or (callable(ocupado) and ocupado()):
@@ -693,6 +698,7 @@ class VentanaPrincipal(QMainWindow):
                                     "Espere a que termine (o pulse Detener en la pantalla 9).")
             e.ignore()
             return
+        self.sercop.detener_y_esperar()   # lo ya consultado queda guardado
         self.entrega.detenerFondo()   # la lectura de fondo se para sola (lo leído queda)
         if self.entrega.ocupado():
             QMessageBox.information(self, "Copiando archivos",
