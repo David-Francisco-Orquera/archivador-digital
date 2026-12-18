@@ -49,6 +49,16 @@ echo "==> Python y librerías"
 # Ajustes y claves viven FUERA del código (no se pierden al actualizar). El programa los lee por enlace.
 [ -f "$RAIZ/config.json" ] || cp "$APP/config.ejemplo.json" "$RAIZ/config.json"
 [ -f "$RAIZ/.env" ] || cp "$APP/.env.ejemplo" "$RAIZ/.env"
+# 1.1: si config.json no tiene casas elegidas, se ponen las que aceptan Ecuador (David 2026-12-18)
+"$RAIZ/.venv/bin/python" - "$RAIZ/config.json" "$APP/config.ejemplo.json" <<'EOPY'
+import json, sys
+ruta, ejemplo = sys.argv[1], sys.argv[2]
+c = json.load(open(ruta, encoding="utf-8"))
+if not c.get("casas_permitidas"):
+    c["casas_permitidas"] = json.load(open(ejemplo, encoding="utf-8"))["casas_permitidas"]
+    json.dump(c, open(ruta, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+    print("Casas: solo las que aceptan Ecuador (" + ", ".join(c["casas_permitidas"]) + ")")
+EOPY
 ln -sfn "$RAIZ/config.json" "$APP/config.json"
 ln -sfn "$RAIZ/.env" "$APP/.env"
 ln -sfn "$RAIZ/datos" "$APP/datos"
