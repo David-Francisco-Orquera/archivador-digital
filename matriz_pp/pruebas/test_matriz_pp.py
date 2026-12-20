@@ -1334,3 +1334,42 @@ def test_convenios_abre_la_ficha_y_baja_el_pdf(tmp_path, monkeypatch):
     r = CW._ficha_y_pdf(b, c, lambda: None, bajadas, tmp_path / "PDF")
     assert (r["monto"], r["plazo_dias"], r["objeto"]) == (500.0, 60, "La cubierta de la cancha")
     assert Path(r["pdf"]).name == "001-PSM-2099.pdf" and Path(r["pdf"]).exists()
+
+
+def test_convenios_sin_ficha_se_avisa_y_solo_se_abren_los_del_pp(datos, tmp_path, monkeypatch):
+    """David 20/12: el Excel salió con fecha pero sin monto ni plazo (las fichas no se habían abierto)."""
+    from app import convenios_web as CW
+    from app import nucleo
+    from piezas import cdp
+    monkeypatch.setattr(CW, "carpeta", lambda: tmp_path)
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
+    datos_web = _convenios_prueba()
+    CW.guardar(datos_web["convenios"], {"2099": {"pagina": 3, "leidos": 3}}, [])
+    v = CW.vincular(datos_web, p, fichas={})
+    faltan = CW.sin_ficha(v)
+    assert faltan and all(x["es_pp"] for x in faltan)
+    ws = openpyxl.load_workbook(CW.excel(v, tmp_path / "Exportados", datos_web))["CONVENIOS PP"]
+    textos = [c.value for f in ws.iter_rows() for c in f if c.value]
+    assert CW.SIN_FICHA in textos and "10/04/2099" in textos                  # fecha como la escribe David
+    assert any(f"0 de {len(faltan)} del Presupuesto Participativo" in str(t) for t in textos)
+
+    class Nav:                                    # sin navegador de verdad
+        def __init__(self, *a, **k):
+            self.descargas = tmp_path / "bajando"
+
+        def abrir(self):
+            return object()
+
+        def cerrar(self):
+            pass
+    abiertos = []
+    monkeypatch.setattr(cdp, "Navegador", Nav)
+    monkeypatch.setattr(CW, "_ficha_y_pdf", lambda b, c, *a: abiertos.append(c["codigo"]) or {"monto": 500.0})
+    solo_pp = lambda lista: [x for x in CW.vincular({"convenios": lista}, p, fichas={}) if x["es_pp"]]  # noqa: E731
+    r = CW.traer(anios=(2099,), elegir=solo_pp, solo_fichas=True)
+    assert sorted(abiertos) == sorted(x["codigo"] for x in faltan)           # los de fiestas no se abren
+    assert r["abiertos"] == len(faltan) and r["n"] == len(datos_web["convenios"])                      # el listado no se vuelve a recorrer
+    assert all(f["monto"] == 500.0 and f["leido"] for f in CW.leer_fichas().values())
+    abiertos.clear()
+    CW.traer(anios=(2099,), elegir=solo_pp, solo_fichas=True)
+    assert abiertos == []                                                     # lo ya leído no se repite

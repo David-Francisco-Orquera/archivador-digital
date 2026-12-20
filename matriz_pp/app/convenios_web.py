@@ -262,6 +262,20 @@ COLS = [("Año", "anio", 6), ("Fecha", "fecha", 11), ("Parroquia", "parroquia", 
         ("Título del convenio (página del Municipio)", "titulo", 70), ("PDF", "pdf", 30)]
 
 
+SIN_FICHA = "Falta leer su ficha: pulse «Excel de convenios» o «Traer de la página...»"
+
+
+def fecha_corta(iso) -> str:
+    """2025-11-24 -> 24/11/2025 (como lo escribe usted)."""
+    m = re.fullmatch(r"(20\d\d)-(\d\d)-(\d\d)", str(iso or ""))
+    return f"{m.group(3)}/{m.group(2)}/{m.group(1)}" if m else (iso or "")
+
+
+def sin_ficha(vinculados: list[dict]) -> list[dict]:
+    """Los convenios del Presupuesto Participativo a los que todavía les falta el monto (ficha sin leer)."""
+    return [v for v in vinculados if v["es_pp"] and v.get("monto") is None]
+
+
 def excel(vinculados: list[dict], destino: Path, datos: dict | None = None) -> Path:
     wb = openpyxl.Workbook()
     ws = wb.active
@@ -272,7 +286,9 @@ def excel(vinculados: list[dict], destino: Path, datos: dict | None = None) -> P
     fila = F._titulo(ws, "Convenios de sus parroquias · página del Municipio",
                      f"Documentos legales › Convenios, años {', '.join(str(a) for a in ANIOS)}"
                      + (f" (bajado el {bajado.replace('T', ' ')})" if bajado else "") + ". Primero los que están "
-                     "en sus matrices o FI (son del Presupuesto Participativo); en amarillo los demás. " + F.generado(),
+                     "en sus matrices o FI (son del Presupuesto Participativo); en amarillo los demás. "
+                     + (f"{len(pp) - len(sin_ficha(pp))} de {len(pp)} del Presupuesto Participativo con monto y plazo "
+                        "leídos de su ficha. " if pp else "") + F.generado(),
                      len(COLS))
     F._cabecera(ws, fila, COLS)
     cab = fila
@@ -280,6 +296,10 @@ def excel(vinculados: list[dict], destino: Path, datos: dict | None = None) -> P
         fila += 1
         d = {**v, "obra": "; ".join(v.get("obras") or []) + (f" ({v['fi']})" if v.get("fi") else ""),
              "pdf": Path(v["pdf"]).name if v.get("pdf") else (v.get("aviso") or "")}
+        for k in ("fecha", "desde", "hasta"):
+            d[k] = fecha_corta(d.get(k))
+        if v["es_pp"] and v.get("monto") is None and not d["cuadra"]:
+            d["cuadra"] = v.get("aviso") or SIN_FICHA
         for j, (_t, k, _a) in enumerate(COLS, 1):
             fondo = None if v["es_pp"] else F.REVISAR[1]
             if k == "cuadra" and str(d.get(k) or "").startswith("No coincide"):
@@ -666,8 +686,10 @@ def _pdf_se_baja(perfil: Path) -> None:
         pass
 
 
-def traer(t=None, anios=ANIOS, nav_preferido: str = "", parroquias=()) -> dict:
-    """Abre su navegador, baja los convenios de los años pedidos y los guarda. Devuelve un resumen."""
+def traer(t=None, anios=ANIOS, nav_preferido: str = "", parroquias=(), elegir=None, solo_fichas=False) -> dict:
+    """Abre su navegador, baja los convenios de los años pedidos y los guarda. Devuelve un resumen.
+    elegir(convenios) -> los convenios cuya ficha y PDF se abren (si no, todos los de `parroquias`).
+    solo_fichas: no vuelve a recorrer el listado; abre solo las fichas que faltan."""
     from piezas import cdp
     parado = (lambda: bool(t is not None and getattr(t, "parar", False)))
 
@@ -678,7 +700,7 @@ def traer(t=None, anios=ANIOS, nav_preferido: str = "", parroquias=()) -> dict:
     _pdf_se_baja(perfil)
     nav = cdp.Navegador(perfil, carpeta() / "bajando", nav_preferido)
     tab = nav.abrir()
-    todos, por_anio, faltan = [], {}, []
+    todos, por_anio, faltan, pendientes = [], {}, [], []
     try:
         b = Busqueda(tab, parado=parado)
 
@@ -693,7 +715,7 @@ def traer(t=None, anios=ANIOS, nav_preferido: str = "", parroquias=()) -> dict:
                                                        "!!document.querySelector('select')"):
                 time.sleep(0.5)
             time.sleep(1)
-        for i, anio in enumerate(anios, 1):
+        for i, anio in enumerate(() if solo_fichas else anios, 1):
             if parado():
                 faltan.append(f"{anio}: se detuvo")
                 break
@@ -708,29 +730,36 @@ def traer(t=None, anios=ANIOS, nav_preferido: str = "", parroquias=()) -> dict:
                                                                    encoding="utf-8")
                 except OSError:
                     pass
+        if solo_fichas:
+            previo = leer()
+            todos, por_anio = previo.get("convenios") or [], previo.get("por_anio") or {}
         ruta = guardar(todos, por_anio, faltan)
         # ficha y PDF de los convenios de SUS parroquias (los que ya se leyeron antes no se repiten)
         fichas = leer_fichas()
-        suyos = [c for c in leer(ruta).get("convenios", []) if parroquias and parroquia_en(c["titulo"], list(parroquias))]
-        pendientes = [c for c in suyos if not (fichas.get(clave_de(c)) or {}).get("monto")
-                      or not (fichas.get(clave_de(c)) or {}).get("pdf")]
+        lista = leer(ruta).get("convenios", [])
+        suyos = list(elegir(lista)) if elegir else [c for c in lista
+                                                   if parroquias and parroquia_en(c["titulo"], list(parroquias))]
+        def falta(f):                     # nunca leída, o leída sin monto ni PDF (se vuelve a intentar)
+            return not f.get("leido") or (f.get("monto") is None and not f.get("pdf"))
+        pendientes = [c for c in suyos if falta(fichas.get(clave_de(c)) or {})]
         for k, c in enumerate(pendientes, 1):
             if parado():
                 faltan.append("fichas: se detuvo")
                 break
             aviso(f"Ficha y PDF {k} de {len(pendientes)}: {c.get('codigo') or c['titulo'][:50]}", len(anios))
+            c = {x: c.get(x) for x in ("anio", "fecha", "tipo", "titulo", "codigo", "clave")}
             try:
                 fichas[clave_de(c)] = {**(fichas.get(clave_de(c)) or {}),
                                        **_ficha_y_pdf(b, c, inicio, nav.descargas, carpeta() / "PDF"),
                                        "leido": dt.datetime.now().isoformat(timespec="minutes")}
             except Exception as e:  # noqa: BLE001  (un convenio raro no para a los demás)
-                fichas[clave_de(c)] = {"aviso": f"Error: {e}"}
+                fichas[clave_de(c)] = {"aviso": f"Error: {e}", "leido": dt.datetime.now().isoformat(timespec="minutes")}
             guardar_fichas(fichas)
     finally:
         nav.cerrar()
     ruta = guardar(todos, por_anio, faltan)
     fichas = leer_fichas()
-    return {"archivo": str(ruta), "n": len(todos), "por_anio": por_anio, "faltan": faltan,
+    return {"abiertos": len(pendientes), "archivo": str(ruta), "n": len(todos), "por_anio": por_anio, "faltan": faltan,
             "fichas": sum(1 for f in fichas.values() if f.get("monto") is not None),
             "pdfs": sum(1 for f in fichas.values() if f.get("pdf")),
             "objetos": sum(1 for f in fichas.values() if f.get("objeto"))}

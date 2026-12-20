@@ -202,10 +202,10 @@ class Ventana(vq.VentanaBase):
         self.b_pagos.setToolTip("Copia fiel de su matriz: busca cada obra en SmartGob y quita solo las filas que ya "
                                 "están TODO pagadas. También arma el detalle de pagos y arrastres 2020 a 2026")
         self.b_pagos.clicked.connect(self.excel_pagos)
-        self.tarjetas["convenios"].boton.clicked.connect(self.traer_convenios)
+        self.tarjetas["convenios"].boton.clicked.connect(lambda: self.traer_convenios())
         self.b_conv = self.tarjetas["convenios"].agregar_boton("Excel de convenios")
         self.b_conv.setToolTip("Los convenios de sus parroquias y qué es cada uno: obra de su matriz, de un FI o no es del PP")
-        self.b_conv.clicked.connect(self.excel_convenios)
+        self.b_conv.clicked.connect(lambda: self.excel_convenios())
         lp.addLayout(grilla)
 
         # ---- Paso 2
@@ -931,17 +931,27 @@ class Ventana(vq.VentanaBase):
         self.aviso(txt)
 
     # ------------------------------------------------------------------ convenios de la página del Municipio
-    def traer_convenios(self):
-        if not self.pregunta("Se abrirá su navegador en la página del Municipio (Documentos legales › Convenios) y el "
-                             "programa buscará los convenios de 2023, 2024, 2025 y 2026, año por año. De los de sus "
-                             "parroquias abre la ficha (monto, plazo, fechas) y baja el PDF para leer para qué es el "
-                             "dinero. La primera vez puede tardar bastante; las siguientes solo lee lo nuevo.\n\nSolo "
-                             "lee: no cambia nada en la página. Puede seguir usando la computadora.\n\n¿Seguimos?"):
+    def _solo_pp(self):
+        """Para abrir fichas: solo los convenios que son de obras de su matriz o de un FI (los del PP)."""
+        proy = self.proy
+        return lambda lista: [v for v in convenios_web.vincular({"convenios": lista}, proy) if v["es_pp"]]
+
+    def traer_convenios(self, solo_fichas: bool = False, despues=None):
+        if self.proy is None:
+            return self.aviso("Primero pulse «Ver mi tablero» (con la matriz de parroquias del recuadro 1): así el "
+                              "programa sabe cuáles convenios son de sus obras y abre la ficha y el PDF de esos.")
+        if not solo_fichas and not self.pregunta(
+                "Se abrirá su navegador en la página del Municipio (Documentos legales › Convenios) y el programa "
+                "buscará los convenios de 2023, 2024, 2025 y 2026, año por año. De los que son de sus obras abre la "
+                "ficha (monto, plazo, fechas) y baja el PDF para leer para qué es el dinero. La primera vez puede "
+                "tardar bastante (unos 30 segundos por convenio); las siguientes solo lee lo nuevo.\n\nSolo lee: no "
+                "cambia nada en la página. Puede seguir usando la computadora.\n\n¿Seguimos?"):
             return
-        parroquias = self.proy.parroquias() if self.proy is not None else []
+        self._despues_convenios = despues
         self.tarjetas["convenios"].boton.setEnabled(False)
-        self.tarjetas["convenios"].poner(False, "Buscando en la página del Municipio... mire la ventana del navegador")
-        self.en_segundo_plano(convenios_web.traer, parroquias=parroquias, al_terminar=self._convenios_listos,
+        self.tarjetas["convenios"].poner(False, "Leyendo la página del Municipio... mire la ventana del navegador")
+        self.en_segundo_plano(convenios_web.traer, parroquias=self.proy.parroquias(), elegir=self._solo_pp(),
+                              solo_fichas=solo_fichas, al_terminar=self._convenios_listos,
                               al_fallar=self._convenios_fallo)
 
     def _convenios_fallo(self, mensaje: str):
@@ -961,6 +971,14 @@ class Ventana(vq.VentanaBase):
         if res.get("faltan"):
             txt += ("\n\nNo se pudo leer todo:\n- " + "\n- ".join(res["faltan"]) + "\n\nVuelva a pulsar «Traer de "
                     "la página...». Lo que vio el programa quedó en Documentos\\MatrizPP\\Convenios.")
+        despues, self._despues_convenios = getattr(self, "_despues_convenios", None), None
+        if despues is not None and self.proy is not None:
+            nucleo.aplicar_convenios(self.proy)
+            try:
+                self.servidor.estado.poner(self.proy)
+            except Exception:  # noqa: BLE001
+                pass
+            return despues()
         if self.proy is not None:
             nucleo.aplicar_convenios(self.proy)
             try:
@@ -980,13 +998,20 @@ class Ventana(vq.VentanaBase):
             txt += "\n\nElija la matriz de parroquias (recuadro 1) para ver cuáles son de sus obras."
         self.aviso(txt)
 
-    def excel_convenios(self):
+    def excel_convenios(self, preguntar: bool = True):
         if self.proy is None:
             return self.aviso("Primero elija la matriz de parroquias (recuadro 1) y pulse «Ver mi tablero».")
         datos = convenios_web.leer()
         if not datos.get("convenios"):
             return self.aviso("Primero pulse «Traer de la página...» (recuadro 6).")
         proy = self.proy
+        faltan = convenios_web.sin_ficha(proy.convenios_web or convenios_web.vincular(datos, proy))
+        if preguntar and faltan and self.pregunta(
+                f"{len(faltan)} convenios de sus obras todavía no tienen el monto, el plazo ni el PDF: falta abrir su "
+                f"ficha en la página del Municipio.\n\n¿Las abro ahora? Se abre su navegador y tarda unos 30 "
+                f"segundos por convenio (unos {max(1, round(len(faltan) * 0.5))} minutos). Al terminar sale el Excel "
+                "con todo.\n\nSi dice que no, sale el Excel como está ahora."):
+            return self.traer_convenios(solo_fichas=True, despues=lambda: self.excel_convenios(preguntar=False))
 
         def listo(ruta):
             self.estado.setText(f"Excel de convenios: {Path(ruta).name}")
