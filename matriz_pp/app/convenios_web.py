@@ -230,7 +230,7 @@ def vincular(datos: dict, p, fichas: dict | None = None) -> list[dict]:
                              fi=del_fi[1])
                 else:
                     v["relacion"] = "No está en sus matrices ni en los FI (no parece del PP)"
-        f = fichas.get(clave_de(c)) or {}
+        f = ficha_buena(fichas.get(clave_de(c)))
         v.update({k: f.get(k) for k in ("monto", "plazo", "plazo_dias", "desde", "hasta", "suscrito_con", "objeto",
                                          "pdf", "aviso")})
         v["para_que"] = v.get("objeto") or para_que(c["titulo"])
@@ -588,6 +588,24 @@ def leer_pdf(ruta: Path, hojas: int = 4) -> dict:
         return {"objeto": "", "aviso": f"No se pudo leer el PDF: {e}"}
 
 
+VERSION_FICHA = 2          # las fichas de antes (3.32-3.33) pudieron ser de otro convenio: se vuelven a leer
+
+
+def es_este(c: dict, titulo: str) -> bool:
+    """¿El título (de la lista o de la ficha) es el de este convenio? Por su código, o por el comienzo del título."""
+    t = L.norm(titulo)
+    if not t:
+        return False
+    if c.get("codigo"):
+        return codigo_de(titulo) == c["codigo"]
+    return t[:80] == L.norm(c["titulo"])[:80]
+
+
+def ficha_buena(f: dict | None) -> dict:
+    """Solo las fichas leídas y comprobadas (las viejas podían ser de otro convenio)."""
+    return f if f and f.get("v") == VERSION_FICHA else {}
+
+
 def _ficha_y_pdf(b: "Busqueda", c: dict, inicio, descargas: Path, destino: Path) -> dict:
     """Busca el convenio por su código (o el comienzo del título), abre su ficha, la lee y baja su PDF."""
     inicio()
@@ -595,23 +613,25 @@ def _ficha_y_pdf(b: "Busqueda", c: dict, inicio, descargas: Path, destino: Path)
     r = b.js(f"window.__cw.poner(0, {json.dumps(frase)})")
     if not r or not r.get("ok") or not b.js("window.__cw.buscar()"):
         return {"aviso": "No se pudo buscar en la página."}
-    r = b.esperar(lambda x: x.get("vacio") or (x.get("filas") and x.get("total")), 40)
-    if not r or not r.get("filas"):
+    # David 20/12: la lista de antes de buscar (la más reciente arriba) se tomaba por el resultado y se abría
+    # siempre el primero (161-DPCYG-2025). Ahora se espera a que salga ESTE convenio y se comprueba su ficha.
+    r = b.esperar(lambda x: x.get("vacio") or any(es_este(c, f["titulo"]) for f in x.get("filas") or []), 40)
+    i = next((k for k, f in enumerate((r or {}).get("filas") or []) if es_este(c, f["titulo"])), None)
+    if i is None:
         return {"aviso": "La página no lo encontró por su código."}
-    clave = L.norm(c["titulo"])[:80]
-    i = next((k for k, f in enumerate(r["filas"]) if L.norm(f["titulo"])[:80] == clave), 0)
     if not b.js(f"window.__cw.abrir({i})"):
         return {"aviso": "No se pudo abrir la ficha."}
     fin = time.monotonic() + 40
     f = None
     while time.monotonic() < fin and not b.parado():
         f = b.js("window.__cw.ficha()")
-        if f and f.get("hay") and f.get("campos"):
+        if f and f.get("hay") and es_este(c, (f.get("campos") or {}).get("TITULO", "")):
             break
+        f = None
         b._dormir(0.7)
-    if not f or not f.get("hay"):
-        return {"aviso": "La ficha no cargó."}
-    out = {**de_la_ficha(f["campos"]), "pdf_nombre": f.get("pdf", "")}
+    if not f:
+        return {"aviso": "No se abrió la ficha de este convenio."}
+    out = {**de_la_ficha(f["campos"]), "pdf_nombre": f.get("pdf", ""), "v": VERSION_FICHA}
     if f.get("pdf"):
         antes = {p.name for p in descargas.glob("*")} if descargas.exists() else set()
         eventos = getattr(b.tab, "eventos", None)
@@ -736,6 +756,13 @@ def traer(t=None, anios=ANIOS, nav_preferido: str = "", parroquias=(), elegir=No
         ruta = guardar(todos, por_anio, faltan)
         # ficha y PDF de los convenios de SUS parroquias (los que ya se leyeron antes no se repiten)
         fichas = leer_fichas()
+        for k in [k for k, f in fichas.items() if not ficha_buena(f)]:   # viejas: el PDF pudo ser de otro convenio
+            viejo = (fichas.pop(k) or {}).get("pdf")
+            try:
+                if viejo and Path(viejo).parent == carpeta() / "PDF":
+                    Path(viejo).unlink(missing_ok=True)
+            except OSError:
+                pass
         lista = leer(ruta).get("convenios", [])
         suyos = list(elegir(lista)) if elegir else [c for c in lista
                                                    if parroquias and parroquia_en(c["titulo"], list(parroquias))]

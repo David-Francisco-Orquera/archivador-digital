@@ -1300,8 +1300,8 @@ def test_convenios_monto_contra_la_matriz(datos):
     p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
     conv = _convenios_prueba()
     por = {c["codigo"]: c for c in conv["convenios"]}
-    fichas = {CW.clave_de(por["007-PS-2099"]): {"monto": 500.0, "plazo_dias": 60, "objeto": "Cubierta de la cancha"},
-              CW.clave_de(por["003-PSM-2099"]): {"monto": 2500.0}}
+    fichas = {CW.clave_de(por["007-PS-2099"]): {"v": CW.VERSION_FICHA, "monto": 500.0, "plazo_dias": 60, "objeto": "Cubierta de la cancha"},
+              CW.clave_de(por["003-PSM-2099"]): {"v": CW.VERSION_FICHA, "monto": 2500.0}}
     v = {c["codigo"]: c for c in CW.vincular(conv, p, fichas)}
     assert v["007-PS-2099"]["cuadra"] == "Coincide" and v["007-PS-2099"]["para_que"] == "Cubierta de la cancha"
     assert v["003-PSM-2099"]["cuadra"].startswith("No coincide: la matriz tiene $ 3.000,00")
@@ -1320,7 +1320,8 @@ def test_convenios_abre_la_ficha_y_baja_el_pdf(tmp_path, monkeypatch):
                 self.en_ficha = True
                 return True
             if "ficha(" in llamada:
-                return {"hay": True, "pdf": "CONVENIO 7.pdf", "campos": {"MONTO": "USD $ 500,00", "PLAZO": "60 DÍAS",
+                return {"hay": True, "pdf": "CONVENIO 7.pdf", "campos": {
+                    "TITULO": "CONVENIO NRO. 001-PSM-2099 PARROQUIA X", "MONTO": "USD $ 500,00", "PLAZO": "60 DÍAS",
                                                                           "DESDE": "01-02-2099", "HASTA": "02-04-2099"}} \
                     if getattr(self, "en_ficha", False) else {"hay": False}
             if "abrirPdf(" in llamada:
@@ -1364,7 +1365,7 @@ def test_convenios_sin_ficha_se_avisa_y_solo_se_abren_los_del_pp(datos, tmp_path
             pass
     abiertos = []
     monkeypatch.setattr(cdp, "Navegador", Nav)
-    monkeypatch.setattr(CW, "_ficha_y_pdf", lambda b, c, *a: abiertos.append(c["codigo"]) or {"monto": 500.0})
+    monkeypatch.setattr(CW, "_ficha_y_pdf", lambda b, c, *a: abiertos.append(c["codigo"]) or {"monto": 500.0, "v": CW.VERSION_FICHA})
     solo_pp = lambda lista: [x for x in CW.vincular({"convenios": lista}, p, fichas={}) if x["es_pp"]]  # noqa: E731
     r = CW.traer(anios=(2099,), elegir=solo_pp, solo_fichas=True)
     assert sorted(abiertos) == sorted(x["codigo"] for x in faltan)           # los de fiestas no se abren
@@ -1373,3 +1374,49 @@ def test_convenios_sin_ficha_se_avisa_y_solo_se_abren_los_del_pp(datos, tmp_path
     abiertos.clear()
     CW.traer(anios=(2099,), elegir=solo_pp, solo_fichas=True)
     assert abiertos == []                                                     # lo ya leído no se repite
+
+
+def test_convenios_no_abre_otro_convenio(tmp_path):
+    """David 20/12: bajaba siempre el 161-DPCYG-2025 (el primero de la lista de antes de buscar)."""
+    from app import convenios_web as CW
+    bajadas = tmp_path / "bajando"
+    bajadas.mkdir()
+
+    class Pagina(_PaginaConvenios):
+        lecturas = 0
+
+        def evaluar(self, expr, espera=20):
+            llamada = expr.rsplit(";", 1)[-1]
+            if "leer(" in llamada:
+                self.lecturas += 1
+                if self.lecturas < 3:                 # todavía se ve la lista de antes: el más reciente arriba
+                    return {"hay": True, "desde": 1, "hasta": 2, "total": 199, "vacio": False, "filas": [
+                        {"tipo": "C", "titulo": "CONVENIO 161-DPCYG-2025 DE COGESTION", "fecha": "28/09/2028"},
+                        {"tipo": "C", "titulo": "CONVENIO NRO. 176-PSM-2025 LA CAROLINA", "fecha": "24/11/2025"}]}
+                return {"hay": True, "desde": 1, "hasta": 1, "total": 1, "vacio": False, "filas": [
+                    {"tipo": "C", "titulo": "CONVENIO NRO. 001-PSM-2099 PARROQUIA X", "fecha": "01/02/2099"}]}
+            if "abrir(" in llamada and "abrirPdf" not in llamada:
+                self.abierta = int(llamada.split("abrir(")[1].split(")")[0])
+                return True
+            if "ficha(" in llamada:              # la ficha que quedó abierta es la de otro convenio
+                return {"hay": True, "pdf": "OTRO.pdf", "campos": {"TITULO": "CONVENIO 161-DPCYG-2025 DE COGESTION",
+                                                                     "MONTO": "23.565,95 DOLARES"}}
+            if "abrirPdf(" in llamada:
+                raise AssertionError("no debe bajar el PDF de otro convenio")
+            return super().evaluar(expr, espera)
+
+    pag = Pagina(total=1)
+    b = CW.Busqueda(pag, dormir=lambda s: None)
+    c = CW.fila_de({"titulo": "CONVENIO NRO. 001-PSM-2099 PARROQUIA X", "fecha": "01/02/2099"})
+    import time as _t
+    reloj = iter(range(0, 10_000, 5))
+    real = _t.monotonic
+    try:
+        CW.time.monotonic = lambda: next(reloj)
+        r = CW._ficha_y_pdf(b, c, lambda: None, bajadas, tmp_path / "PDF")
+    finally:
+        CW.time.monotonic = real
+    assert pag.lecturas >= 3 and pag.abierta == 0          # esperó a la lista de SU búsqueda
+    assert "monto" not in r and r["aviso"] == "No se abrió la ficha de este convenio."
+    assert CW.es_este(c, "Convenio Nro. 001-PSM-2099 de transferencia") and not CW.es_este(c, "CONVENIO 161-DPCYG-2025")
+    assert CW.ficha_buena({"monto": 1.0}) == {}               # las fichas viejas se vuelven a leer
