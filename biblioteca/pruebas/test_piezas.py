@@ -221,7 +221,7 @@ def test_ocr_escaneado(tmp_path):
     img.save(str(tmp_path / "esc.pdf"))
     doc = leer(tmp_path / "esc.pdf")
     assert doc.tipo == "PDF escaneado (OCR)"
-    assert "998" in doc.inicio(1) and doc.ocr_hojas == [1]
+    assert "998" in doc.inicio(1) and doc.ocr_hojas == [1], ocr.ULTIMO_ERROR
     doc.cerrar()
 
 
@@ -573,3 +573,14 @@ def test_borrar_filas_no_rompe_formulas_ni_combinadas(tmp_path):
     assert ws.row_dimensions[3].height == 15 and ws.row_dimensions[4].height == 16
     wb.save(tmp_path / "x.xlsx")
     openpyxl.load_workbook(tmp_path / "x.xlsx")
+
+
+def test_ocr_dice_por_que_falla(monkeypatch):
+    """Si Tesseract termina con error (p. ej. sin el idioma spa) queda anotado el porqué."""
+    import subprocess
+    from piezas import ocr
+    monkeypatch.setattr(ocr, "localizar_tesseract", lambda: "tesseract.exe")
+    monkeypatch.setattr(ocr, "ejecutar", lambda cmd, **k: subprocess.CompletedProcess(
+        cmd, 1, b"", b"Error opening data file\nFailed loading language 'spa'"))
+    assert ocr.ocr_imagen(b"png") == ""
+    assert "Failed loading language 'spa'" in ocr.ULTIMO_ERROR

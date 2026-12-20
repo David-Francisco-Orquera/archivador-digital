@@ -13,6 +13,7 @@ Uso:
 """
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import sys
@@ -23,11 +24,15 @@ from . import rutas
 from .sin_consola import ejecutar
 
 
+ULTIMO_ERROR = ""        # por qué falló la última lectura con Tesseract ("" si no falló)
+
+
 def localizar_tesseract() -> str | None:
     base = rutas.carpeta_programa()
     candidatos = [base / "tesseract_portable" / "tesseract.exe",
                   base.parent / "tesseract_portable" / "tesseract.exe",
                   Path(getattr(sys, "_MEIPASS", base)) / "tesseract_portable" / "tesseract.exe",
+                  Path(__file__).resolve().parents[2] / "tesseract_portable" / "tesseract.exe",   # el repo (pruebas)
                   Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Tesseract-OCR" / "tesseract.exe"]
     for c in candidatos:
         if c.exists():
@@ -66,6 +71,11 @@ def _correr(png: bytes, salida: list[str], idioma: str, psm: int, timeout: int) 
         img.write_bytes(png)
         r = ejecutar([exe, str(img), "stdout", "-l", idioma, "--psm", str(psm), *salida],
                      timeout=timeout, env=_entorno(exe))
+    global ULTIMO_ERROR
+    if r.returncode != 0:          # sigue devolviendo "" (los programas lo esperan así), pero queda el porqué
+        error = (r.stderr or b"").decode("utf-8", errors="replace").strip().splitlines()
+        ULTIMO_ERROR = f"Tesseract no pudo leer la hoja ({exe}): " + (error[-1] if error else f"código {r.returncode}")
+        logging.getLogger(__name__).warning(ULTIMO_ERROR)
     return r.stdout.decode("utf-8", errors="replace")
 
 

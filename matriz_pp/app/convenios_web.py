@@ -561,7 +561,8 @@ def leer_pdf(ruta: Path, hojas: int = 4) -> dict:
             d.cerrar()
         r = del_texto(texto)
         if not r["objeto"] and d.tipo.startswith("PDF escaneado") and not texto.strip():
-            r["aviso"] = "PDF escaneado sin lector de texto (OCR)"
+            from piezas import ocr
+            r["aviso"] = ocr.ULTIMO_ERROR or "PDF escaneado sin lector de texto (OCR)"
         return r
     except Exception as e:  # noqa: BLE001
         return {"objeto": "", "aviso": f"No se pudo leer el PDF: {e}"}
