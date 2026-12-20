@@ -245,13 +245,26 @@ def fila(a: Arbitraje) -> dict:
         "mercado": a.mercado,
         "apuestas": "\n".join(f"{nombre_resultado(a.mercado, x.resultado, g)}: ${x.monto:g} en {x.casa} "
                               f"(cuota {x.cuota:.2f})" for x in a.apuestas),
+        "retorno": retorno(a),
         "revisar": a.revisar,
     }
 
 
+def retorno(a: Arbitraje) -> str:
+    """Cuánto se invierte y, según el resultado, cuánto se cobra y cuánto se gana (con los montos redondeados)."""
+    invertido = sum(x.monto for x in a.apuestas)
+    lineas = [f"Inviertes ${invertido:,.2f} en total"]
+    for x in a.apuestas:
+        cobra = x.monto * x.cuota
+        lineas.append(f"{nombre_resultado(a.mercado, x.resultado, a.grupo)}: cobras ${cobra:,.2f} "
+                      f"(${x.monto:g} x {x.cuota:.2f}) y ganas ${cobra - invertido:,.2f}")
+    return "\n".join(lineas)
+
+
 COLUMNAS = [("ganancia_pct", "Ganancia %", 11), ("ganancia", "Ganancia $", 11), ("evento", "Partido", 40),
             ("deporte", "Deporte", 14), ("inicio", "Empieza (Ecuador)", 16), ("mercado", "Mercado", 12),
-            ("apuestas", "Cuánto poner en cada casa", 60), ("revisar", "Revisar", 45)]
+            ("apuestas", "Cuánto poner en cada casa", 60),
+            ("retorno", "Inversión y retorno", 60), ("revisar", "Revisar", 45)]
 
 
 def guardar_excel(arbitrajes: list[Arbitraje], estado: list[dict], ruta) -> Path:

@@ -426,7 +426,66 @@ def test_1xbet_en_capturas_y_casas_v5():
                                           "1xBet")
     assert n == 1 and len(evs) == 1
     casas = {c["casa"]: c for c in lectores.CASAS_INICIALES}
-    assert lectores.VERSION_CASAS == 5
+    assert lectores.VERSION_CASAS >= 5
     for nombre in ("Latribet", "Doradobet", "Forbet", "1xBet Ecuador"):
         assert casas[nombre]["activa"] and casas[nombre]["pagina"].startswith("https://")
     assert not casas["Novibet"]["activa"] and not casas["Coolbet"]["activa"]
+
+
+def test_retorno_por_resultado():
+    a = ev("A", "Uno", "Dos", {"GANADOR": {"1": 2.2, "2": 1.6}}, deporte="Tenis")
+    b = ev("B", "Uno", "Dos", {"GANADOR": {"1": 1.6, "2": 2.2}}, deporte="Tenis")
+    arb = nucleo.buscar_arbitrajes([a, b], monto=100)[0]
+    texto = nucleo.fila(arb)["retorno"]
+    invertido = sum(x.monto for x in arb.apuestas)
+    assert f"Inviertes ${invertido:,.2f}" in texto
+    assert "Gana Uno: cobras $" in texto and "Gana Dos: cobras $" in texto and "y ganas $" in texto
+    assert any(t == "Inversión y retorno" for _, t, _ in nucleo.COLUMNAS)
+
+
+def test_paginas_de_otros_deportes():
+    import json
+    menu = {"sports": [{"id": 66, "name": "Fútbol"}, {"id": 67, "name": "Baloncesto"}, {"id": 75, "name": "Voleibol"}]}
+    casa = {"casa": "X", "pagina": "https://casa.ficticia/a#/sport/66",
+            "paginas_extra": ["https://casa.ficticia/a#/sport/67"]}
+    urls = lectores.paginas_extra(casa, [{"url": "u", "body": json.dumps(menu)}])
+    assert urls == ["https://casa.ficticia/a#/sport/67", "https://casa.ficticia/a#/sport/75"]
+    assert lectores.paginas_extra({"casa": "Y", "pagina": "https://otra.ficticia/futbol"}, []) == []
+    casas = {c["casa"]: c for c in lectores.CASAS_INICIALES}
+    assert lectores.VERSION_CASAS == 6 and casas["Bet593"]["paginas_extra"]
+
+
+def test_sin_repetidos_junta_cuotas():
+    a = ev("A", "Uno", "Dos", {"GANADOR": {"1": 2.0}}, deporte="Tenis")
+    b = ev("A", "Uno", "Dos", {"GANADOR": {"2": 1.9}}, deporte="Tenis")
+    unicos = lectores.sin_repetidos([a, b])
+    assert len(unicos) == 1 and unicos[0].cuotas["GANADOR"] == {"1": 2.0, "2": 1.9}
+
+
+def test_urls_de_casas(tmp_path, monkeypatch):
+    monkeypatch.setenv("BUSCADOR_DE_ARBITRAJE_DATOS", str(tmp_path))
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from app import ventana
+    a = ev("Bet593", "Uno", "Dos", {"GANADOR": {"1": 2.2, "2": 1.6}}, deporte="Tenis")
+    b = ev("CasaSinPagina", "Uno", "Dos", {"GANADOR": {"1": 1.6, "2": 2.2}}, deporte="Tenis")
+    arb = nucleo.buscar_arbitrajes([a, b], monto=100)[0]
+    urls, sin = ventana.urls_de_casas(arb)
+    assert urls == ["https://bet593.ec/altenar#/sport/66"] and sin == ["CasaSinPagina"]
+
+
+def test_leer_con_navegador_otros_deportes(tmp_path, monkeypatch):
+    monkeypatch.setenv("BUSCADOR_DE_ARBITRAJE_DATOS", str(tmp_path))
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    import json
+    from app import ventana
+    lectores._memoria.clear()
+    nav = NavFalso({"estado": "Abrió", "detalle": "", "capturas": [{"url": "x", "body": json.dumps(ALTENAR_CAPTURA)}]})
+    casa = {"casa": "Bet593", "pagina": "https://casa.ficticia/#/sport/66",
+            "paginas_extra": ["https://casa.ficticia/#/sport/67"]}
+    eventos = []
+    est = ventana.leer_con_navegador(nav, casa, eventos)
+    assert "otros deportes" in est["detalle"] and len(eventos) == 1      # el mismo partido no se repite
+    eventos = []
+    est = ventana.leer_con_navegador(nav, casa, eventos, extras=False)
+    assert "otros deportes" not in est["detalle"]
+    lectores._memoria.clear()

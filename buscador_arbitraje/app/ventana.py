@@ -25,13 +25,26 @@ def leer_sin_navegador(t):
     return casas, *lectores.leer_todas(t, casas)
 
 
-def leer_con_navegador(nav, casa: dict, eventos: list, vivo: bool = False) -> dict:
-    """Abre una casa con el navegador, entiende lo que cargó y devuelve su línea de estado."""
+def leer_con_navegador(nav, casa: dict, eventos: list, vivo: bool = False, extras: bool = True) -> dict:
+    """Abre una casa con el navegador, entiende lo que cargó y devuelve su línea de estado.
+    extras=True: después abre también sus otras páginas de deporte (baloncesto, tenis...). El grabador no."""
     r = nav.leer(casa)
     nombre = casa.get("casa", "")
     est = {"casa": nombre, "estado": r["estado"], "detalle": r.get("detalle", "")}
+    if r["estado"] == "Abrió" and extras and not vivo:
+        otras = 0
+        for url in lectores.paginas_extra(casa, r["capturas"]):
+            if getattr(nav, "parar", lambda: False)():
+                break
+            r2 = nav.leer(dict(casa, pagina=url, ir_a_deportes=False))
+            if r2.get("estado") == "Abrió":
+                r["capturas"] = list(r["capturas"]) + list(r2.get("capturas") or [])
+                otras += 1
+        if otras:
+            est["detalle"] = (est["detalle"] + f" Leyó {otras} página(s) de otros deportes.").strip()
     if r["estado"] == "Abrió":
         evs, _ = lectores.eventos_de_capturas(r["capturas"], nombre, vivo)
+        evs = lectores.sin_repetidos(evs)
         if r["capturas"]:
             from . import navegador
             navegador.guardar_capturas(nombre, r["capturas"])
@@ -49,6 +62,16 @@ def leer_con_navegador(nav, casa: dict, eventos: list, vivo: bool = False) -> di
         if not vivo:
             lectores.recordar(nombre, evs, est)
     return est
+
+
+def urls_de_casas(arb) -> tuple[list[str], list[str]]:
+    """Páginas (de casas.json) de las casas de una apuesta: (direcciones, casas sin página)."""
+    paginas = {c.get("casa"): c.get("pagina", "") for c in lectores.cargar_casas()}
+    urls, sin = [], []
+    for nombre in dict.fromkeys(x.casa for x in arb.apuestas):
+        u = paginas.get(nombre, "")
+        (urls if u.startswith("https://") else sin).append(u if u.startswith("https://") else nombre)
+    return urls, sin
 
 
 def pedir_persona_dialogo(padre, page, casa: str, motivo: str) -> bool:
@@ -102,6 +125,9 @@ class Ventana(vq.VentanaBase):
                    tip="Carpeta para poner cuotas copiadas a mano en archivos .csv")
         self.boton("Casas...", lambda: self.abrir(lectores.archivo_casas().parent), fila,
                    tip="casas.json: qué casas se leen")
+        self.boton("Abrir casas de la apuesta", self.abrir_casas, fila,
+                   tip="Abre en su navegador las páginas de las casas de la fila elegida, para apostar usted mismo "
+                       "(también con doble clic en la fila)")
         self.boton("Grabador 24/7...", self.configurar_grabador, fila,
                    tip="Deja esta computadora grabando las cuotas de Ecuador y mandándolas a su servidor")
         fila.addStretch(1)
@@ -115,6 +141,8 @@ class Ventana(vq.VentanaBase):
         self.tabla = QTableWidget(0, len(nucleo.COLUMNAS))
         self.tabla.setHorizontalHeaderLabels([t for _, t, _ in nucleo.COLUMNAS])
         self.tabla.horizontalHeader().setStretchLastSection(True)
+        self.tabla.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.tabla.cellDoubleClicked.connect(lambda fila_, _col: self.abrir_casas(fila_))
         self.cuerpo.addWidget(self.tabla, 1)
         lectores.cargar_casas()
 
@@ -189,6 +217,21 @@ class Ventana(vq.VentanaBase):
         self.tabla.resizeRowsToContents()
         if not filas:
             self.aviso("No se encontraron arbitrajes con esas condiciones en este momento.")
+
+    def abrir_casas(self, fila_=None):
+        """Abre en el navegador de Windows la página de cada casa de la apuesta elegida. El programa no apuesta:
+        la apuesta la hace usted en la casa, con su cuenta."""
+        if not isinstance(fila_, int):
+            fila_ = self.tabla.currentRow()
+        if not self.arbitrajes or not 0 <= fila_ < len(self.arbitrajes):
+            return self.aviso("Elija primero una fila de la tabla.")
+        urls, sin = urls_de_casas(self.arbitrajes[fila_])
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        for u in urls:
+            QDesktopServices.openUrl(QUrl(u))
+        if sin:
+            self.aviso("Sin página guardada para: " + ", ".join(sin) + ". Búsquela usted en esa casa.")
 
     def guardar(self):
         if not self.estado_casas:
