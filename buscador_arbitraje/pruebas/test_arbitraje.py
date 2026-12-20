@@ -386,3 +386,11 @@ def test_casas_v3_paginas():
     assert casas["Bet593"]["pagina"].endswith("#/sport/66")
     assert casas["Ecuabet"]["ir_a_deportes"] is False
     assert "sport=1" in casas["Sportbet"]["pagina"]
+
+
+def test_sin_ganancia_al_redondear_no_aparece():
+    # 1/2.04 + 1/1.97 < 1 (0.2 % teórico), pero con montos de $1 enteros ya no gana
+    a = ev("A", "Uno", "Dos", {"GANADOR": {"1": 2.04, "2": 1.5}}, deporte="Tenis")
+    b = ev("B", "Uno", "Dos", {"GANADOR": {"1": 1.5, "2": 1.97}}, deporte="Tenis")
+    assert nucleo.buscar_arbitrajes([a, b], monto=100, redondeo=1.0) == []
+    assert len(nucleo.buscar_arbitrajes([a, b], monto=100, redondeo=1.0, solo_con_ganancia=False)) == 1

@@ -180,8 +180,9 @@ def repartir(apuestas: list[Apuesta], monto: float, redondeo: float = 1.0) -> fl
 
 def buscar_arbitrajes(eventos: list[Evento], monto: float = 100.0, minimo_pct: float = 0.0,
                       redondeo: float = 1.0, sospechoso_pct: float = 10.0,
-                      ahora: dt.datetime | None = None) -> list[Arbitraje]:
-    """Todas las combinaciones con ganancia, de mayor a menor. No usa partidos que ya empezaron."""
+                      ahora: dt.datetime | None = None, solo_con_ganancia: bool = True) -> list[Arbitraje]:
+    """Todas las combinaciones con ganancia, de mayor a menor. No usa partidos que ya empezaron.
+    Las que con los montos redondeados ya no ganan se dejan fuera (David 2026-12-18), salvo solo_con_ganancia=False."""
     ahora = ahora or dt.datetime.now(dt.timezone.utc)
     futuros = [e for e in eventos if e.inicio is None or e.inicio > ahora]
     hallados: list[Arbitraje] = []
@@ -210,6 +211,8 @@ def buscar_arbitrajes(eventos: list[Evento], monto: float = 100.0, minimo_pct: f
             if arb.porcentaje < minimo_pct:
                 continue
             arb.ganancia = repartir(apuestas, monto, redondeo)
+            if solo_con_ganancia and arb.ganancia <= 0:
+                continue
             avisos = []
             if arb.porcentaje >= sospechoso_pct:
                 avisos.append("ganancia muy alta: revise que sea el mismo partido y el mismo mercado")
