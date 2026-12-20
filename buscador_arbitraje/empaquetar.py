@@ -23,7 +23,11 @@ USO
 1. Doble clic en {EXE}.exe (no instala nada).
 2. Escriba el monto total a repartir y la ganancia mínima, y pulse "Buscar arbitrajes".
 3. La tabla muestra los partidos que están en dos o más casas y cuyas cuotas, sumadas, dejan
-   ganancia pase lo que pase, con cuánto poner en cada casa. "Guardar Excel" los guarda.
+   ganancia pase lo que pase, con cuánto poner en cada casa. "Inversión y retorno" dice cuánto
+   invierte en total y, según el resultado, cuánto cobra y cuánto gana. "Guardar Excel" los guarda.
+   "Abrir casas de la apuesta" (o doble clic en la fila) abre las páginas de esas casas en su
+   navegador para que USTED haga la apuesta con su cuenta: el programa nunca apuesta.
+   Busca fútbol y también otros deportes (baloncesto, tenis y los que muestre cada casa).
 4. "Cuotas a mano..." abre la carpeta para poner cuotas copiadas en .csv (hay un ejemplo).
 5. "Casas..." abre casas.json, donde se ve qué casas se leen.
 

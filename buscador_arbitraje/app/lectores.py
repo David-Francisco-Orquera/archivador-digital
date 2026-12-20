@@ -15,6 +15,7 @@ from __future__ import annotations
 import csv
 import datetime as dt
 import json
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -31,25 +32,31 @@ AGENTE = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) BuscadorArbitraje/1.0 (solo 
 ESPERA_MINIMA = 60          # segundos entre una lectura por internet y la siguiente
 PAUSA_ENTRE_CASAS = 2       # segundos entre casa y casa
 
-VERSION_CASAS = 5
+VERSION_CASAS = 6
 CASAS_INICIALES = [
     {"casa": "Bet593", "tipo": "navegador", "activa": True, "pagina": "https://bet593.ec/altenar#/sport/66",
      "pagina_vivo": "https://bet593.ec/altenar#/live",
-     "nota": "Abre su lista de fútbol (plataforma Altenar). La página en vivo la usa el grabador (SIN PROBAR)."},
+     "paginas_extra": ["https://bet593.ec/altenar#/sport/67", "https://bet593.ec/altenar#/sport/68"],
+     "nota": "Abre su lista de fútbol (plataforma Altenar) y luego los otros deportes. La página en vivo la usa el grabador (SIN PROBAR)."},
     {"casa": "Ecuabet", "tipo": "navegador", "activa": True, "pagina": "https://ecuabet.com/deportes", "ir_a_deportes": False,
      "pagina_vivo": "https://ecuabet.com/deportes#/live",
-     "nota": "Plataforma Altenar. Sin cuenta solo muestra los partidos destacados. En vivo: SIN PROBAR."},
+     "nota": "Plataforma Altenar. Sin cuenta solo muestra los partidos destacados (de todos los deportes). En vivo: SIN PROBAR."},
     {"casa": "Sportbet", "tipo": "navegador", "activa": True, "pagina": "https://sportbet.ec/es/sport/sports/?sport=1",
      "pagina_vivo": "https://sportbet.ec/es/sport/live/",
      "nota": "Sus datos vienen cifrados: el programa lee las cuotas que muestra la pantalla. En vivo: SIN PROBAR."},
     {"casa": "Latribet", "tipo": "navegador", "activa": True, "pagina": "https://latribet.ec/es-es/deportes/futbol-66",
-     "nota": "Plataforma Altenar."},
+     "paginas_extra": ["https://latribet.ec/es-es/deportes/baloncesto-67", "https://latribet.ec/es-es/deportes/tenis-68"],
+     "nota": "Plataforma Altenar. Otros deportes: SIN PROBAR."},
     {"casa": "Doradobet", "tipo": "navegador", "activa": True, "pagina": "https://doradobet.com/ec/deportes",
-     "nota": "Plataforma Altenar."},
+     "nota": "Plataforma Altenar. Su página general trae varios deportes."},
     {"casa": "Forbet", "tipo": "navegador", "activa": True, "pagina": "https://www.f0rbet.com/pronosticos#/sport/66",
-     "nota": "Plataforma Altenar (su página es f0rbet.com, con cero)."},
+     "paginas_extra": ["https://www.f0rbet.com/pronosticos#/sport/67", "https://www.f0rbet.com/pronosticos#/sport/68"],
+     "nota": "Plataforma Altenar (su página es f0rbet.com, con cero). Otros deportes: SIN PROBAR."},
     {"casa": "1xBet Ecuador", "tipo": "navegador", "activa": True, "pagina": "https://1xbet.ec/es/line/football",
-     "ir_a_deportes": False, "nota": "Lista de fútbol de 1xbet.ec (aparte de la 1xBet internacional del servidor)."},
+     "ir_a_deportes": False,
+     "paginas_extra": ["https://1xbet.ec/es/line/basketball", "https://1xbet.ec/es/line/tennis",
+                       "https://1xbet.ec/es/line/volleyball", "https://1xbet.ec/es/line/ice-hockey"],
+     "nota": "Lista de 1xbet.ec por deporte (aparte de la 1xBet internacional del servidor). Otros deportes: SIN PROBAR."},
     {"casa": "Betano", "tipo": "pendiente", "activa": False,
      "nota": "Bloquea a los programas (Cloudflare); no se intenta saltarlo."},
     {"casa": "Betcris", "tipo": "pendiente", "activa": False,
@@ -299,6 +306,59 @@ def _linea_segura(v) -> bool:
 def es_lista_1xbet(datos) -> bool:
     return isinstance(datos, list) and any(isinstance(x, dict) and "opponent1" in x and "eventGroups" in x
                                            for x in datos[:5])
+
+
+MAX_DEPORTES = 8           # páginas de deporte por casa (además de la principal), para no tardar demasiado
+_SPORT = re.compile(r"(#/sport/)(\d+)")
+
+
+def deportes_altenar(capturas: list) -> list[tuple[int, str]]:
+    """Deportes que la página de Altenar mostró en su menú: [(id, nombre)]. Vacío si no se vio un menú."""
+    vistos: dict[int, str] = {}
+    for c in capturas or []:
+        try:
+            datos = json.loads(c.get("body", "")) if isinstance(c.get("body"), str) else c.get("body")
+        except ValueError:
+            continue
+        pendientes = [datos]
+        while pendientes:
+            x = pendientes.pop()
+            if isinstance(x, dict):
+                lista = x.get("sports")
+                if isinstance(lista, list) and len(lista) >= 2:
+                    for d in lista:
+                        if isinstance(d, dict) and isinstance(d.get("id"), int) and d.get("name"):
+                            vistos.setdefault(d["id"], str(d["name"]))
+                pendientes += [v for v in x.values() if isinstance(v, (dict, list))]
+            elif isinstance(x, list):
+                pendientes += [v for v in x[:200] if isinstance(v, (dict, list))]
+    return sorted(vistos.items())
+
+
+def paginas_extra(casa: dict, capturas: list | None = None) -> list[str]:
+    """Las otras páginas de deporte de una casa: las de casas.json y, en Altenar (#/sport/66), las del menú."""
+    extra = [u for u in casa.get("paginas_extra") or [] if isinstance(u, str) and u.startswith("https://")]
+    pagina = casa.get("pagina", "")
+    if _SPORT.search(pagina):
+        for sid, _ in deportes_altenar(capturas or []):
+            u = _SPORT.sub(lambda m: m.group(1) + str(sid), pagina)
+            if u != pagina and u not in extra:
+                extra.append(u)
+    return extra[:MAX_DEPORTES]
+
+
+def sin_repetidos(eventos: list[Evento]) -> list[Evento]:
+    """La misma casa puede traer el mismo partido en dos páginas: se deja uno (con todas sus cuotas)."""
+    unicos: dict[tuple, Evento] = {}
+    for e in eventos:
+        k = (e.casa, clave(e.local), clave(e.visita), e.inicio)
+        if k in unicos:
+            for mercado, rs in e.cuotas.items():
+                for r, c in rs.items():
+                    unicos[k].cuotas.setdefault(mercado, {}).setdefault(r, c)
+        else:
+            unicos[k] = e
+    return list(unicos.values())
 
 
 def leer_1xbet_json(datos: list, casa: str) -> list[Evento]:

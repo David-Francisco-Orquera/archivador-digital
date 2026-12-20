@@ -283,7 +283,7 @@ class Grabador:
                     if vivo:
                         casa["ir_a_deportes"] = False
                     try:
-                        est = ventana.leer_con_navegador(nav, casa, eventos, vivo)
+                        est = ventana.leer_con_navegador(nav, casa, eventos, vivo, extras=False)
                     except Exception as e:  # noqa: BLE001  una casa que falla no detiene a las demás
                         est = {"casa": c.get("casa", ""), "estado": "No se pudo", "detalle": str(e)[:200]}
                     if vivo:
