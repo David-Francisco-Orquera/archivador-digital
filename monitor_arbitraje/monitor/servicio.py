@@ -7,7 +7,7 @@ import time
 
 from app.nucleo import ECUADOR
 
-from . import agenda, informe, oddsapi, telegram
+from . import agenda, informe, oddsapi, registro, telegram
 from .base import Base, fecha, iso
 from .config import Config
 from .receptor import Receptor
@@ -71,9 +71,8 @@ class Monitor:
         self.avisar_surebets(lid)
 
     def avisar_surebets(self, lectura_id: int) -> None:
-        """Telegram al momento con las surebets de una lectura (mezclada con casas de Ecuador si hay cerca)."""
-        if not self.cfg.avisar_al_momento:
-            return
+        """Anota en el registro y avisa por Telegram las surebets de una lectura (mezclada con casas de Ecuador
+        si hay cerca)."""
         lec = self.base.con.execute("SELECT * FROM lecturas WHERE id = ?", (lectura_id,)).fetchone()
         if lec is None:
             return
@@ -89,6 +88,9 @@ class Monitor:
                                                        self.cfg.max_segundos_cuota)
         else:
             resultados = informe.analizar_lectura(self.base, lec, pcs, self.cfg.monto, self.cfg.max_segundos_cuota)
+        registro.anotar(self.base, resultados, self.casas_ecuador(), self.cfg.monto)
+        if not self.cfg.avisar_al_momento:
+            return
         ahora = dt.datetime.now(UTC)
         for res in resultados:
             for a in res.surebets:
@@ -120,9 +122,28 @@ class Monitor:
         self.enviar_informe(dia)
         self.base.poner("informe", dia.isoformat())
 
+    def casas_ecuador(self) -> set[str]:
+        """Casas que manda el grabador de la PC (Bet593, Ecuabet, Sportbet...)."""
+        return {r[0] for r in self.base.con.execute(
+            "SELECT DISTINCT c.casa FROM cuotas c JOIN lecturas l ON l.id = c.lectura_id WHERE l.liga LIKE 'pc:%'")}
+
+    def rellenar_registro(self) -> int:
+        """Pasa por todas las lecturas guardadas y anota las surebets que falten (para lo de días anteriores)."""
+        r = self.base.con.execute("SELECT MIN(momento) m FROM lecturas").fetchone()
+        if not r or not r["m"]:
+            return 0
+        dia, hoy, nuevas = fecha(r["m"]).astimezone(ECUADOR).date(), dt.datetime.now(ECUADOR).date(), 0
+        while dia <= hoy:
+            res, _ = informe.resultados(self.base, *informe.dia_ecuador(dia), self.cfg.monto,
+                                        self.cfg.max_segundos_cuota)
+            nuevas += registro.anotar(self.base, res, self.casas_ecuador(), self.cfg.monto)
+            dia += dt.timedelta(days=1)
+        return nuevas
+
     def enviar_informe(self, dia: dt.date) -> str:
         desde, hasta = informe.dia_ecuador(dia)
         res, lecturas = informe.resultados(self.base, desde, hasta, self.cfg.monto, self.cfg.max_segundos_cuota)
+        registro.anotar(self.base, res, self.casas_ecuador(), self.cfg.monto)
         huecos = None
         if self.base.valor("ultimo_envio_pc"):          # hay grabador: se marcan sus ratos sin datos
             fin = min(hasta, dt.datetime.now(UTC))
@@ -131,8 +152,10 @@ class Monitor:
                 huecos = [("Grabador", desde, fin)]
         carpeta = self.cfg.datos / "informes"
         carpeta.mkdir(parents=True, exist_ok=True)
-        ruta = informe.guardar(res, lecturas, carpeta / f"arbitraje_{dia.isoformat()}.xlsx", huecos)
+        ruta = informe.guardar(res, lecturas, carpeta / f"arbitraje_{dia.isoformat()}.xlsx", huecos,
+                               registro.hoja(self.base))
         texto = informe.resumen(res, lecturas, f"Monitor de arbitraje · {dia.strftime('%d/%m/%Y')}", huecos) \
+            + "\n\n" + registro.resumen(self.base) \
             + (f"\nCréditos que quedan: {self.creditos()}" if self.creditos() is not None else "")
         (carpeta / f"arbitraje_{dia.isoformat()}.txt").write_text(texto, encoding="utf-8")
         telegram.enviar(self.cfg.telegram_token, self.cfg.telegram_chat, texto)
@@ -177,6 +200,9 @@ class Monitor:
             return self.enviar_informe(ahora.astimezone(ECUADOR).date())
         if orden == "/ayer":
             return self.enviar_informe((ahora.astimezone(ECUADOR) - dt.timedelta(days=1)).date())
+        if orden == "/registro":
+            self.rellenar_registro()
+            return registro.resumen(self.base)
         if orden == "/grabador":
             ult = self.base.valor("ultimo_envio_pc")
             if not ult:
@@ -188,7 +214,7 @@ class Monitor:
             return (f"Último envío del grabador: {informe.hora_ec(fecha(ult))} (hace {hace} min). "
                     + ("Está mandando bien." if hace <= 25 else "Parece apagado o sin internet."))
         return ("Comandos: /estado (si está vivo y créditos), /informe (el de hoy), /ayer (el de ayer), "
-                "/grabador (si la PC de Ecuador está mandando)")
+                "/grabador (si la PC de Ecuador está mandando), /registro (cuánto se habría ganado en total)")
 
     def escuchar_telegram(self) -> None:
         b = Base(self.cfg.datos / "cuotas.sqlite")      # hilo propio: su propia conexión
@@ -209,6 +235,10 @@ class Monitor:
 
     def correr(self) -> None:
         log.info("Monitor de arbitraje arrancó. Ligas: %s", ", ".join(self.cfg.ligas))
+        try:
+            log.info("Registro: %s surebets anteriores anotadas", self.rellenar_registro())
+        except Exception:  # noqa: BLE001
+            log.exception("Rellenar el registro")
         if self.cfg.grabador_token:
             try:
                 Receptor(self.cfg.datos / "cuotas.sqlite", self.cfg.grabador_token, self.cfg.puerto_receptor,

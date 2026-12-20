@@ -5,6 +5,7 @@
   python -m monitor leer-ahora       una lectura de cada liga ahora mismo (gasta créditos)
   python -m monitor informe [AAAA-MM-DD]   informe de ese día (por defecto ayer) y lo manda por Telegram
   python -m monitor grabador         dirección y clave para el grabador de la PC (casas de Ecuador) y su último envío
+  python -m monitor registro         cuánto se habría ganado con todas las surebets encontradas (acumulado)
   python -m monitor probar-casas     ¿responden las casas de Ecuador desde este servidor? (solo mira, no salta bloqueos)
 """
 from __future__ import annotations
@@ -108,6 +109,10 @@ def ordenes(orden, argv, cfg, m) -> int:
         for liga in cfg.ligas:
             m.leer(liga, [], ahora)
         print(m.enviar_informe(ahora.astimezone(informe.ECUADOR).date()))
+    elif orden == "registro":
+        from . import registro
+        m.rellenar_registro()
+        print(registro.resumen(m.base))
     elif orden == "informe":
         dia = dt.date.fromisoformat(argv[1]) if len(argv) > 1 else \
             (dt.datetime.now(informe.ECUADOR) - dt.timedelta(days=1)).date()

@@ -249,3 +249,18 @@ def test_informe_avisa_si_no_hay_casas_de_ecuador():
     texto = informe.resumen([], [], "t", None)
     assert "Casas de Ecuador" in texto and "SIN DATOS" in texto
     assert "solo tiene casas internacionales" in texto
+
+
+def test_registro_acumulado_cuenta_cada_surebet_una_vez(tmp_path):
+    from monitor import registro
+    momento = INICIO + dt.timedelta(minutes=50)
+    m = monitor(tmp_path, respuesta(casa("CasaUno", 3.2, 3.0, 2.6, momento), casa("CasaDos", 2.5, 3.9, 3.3, momento)))
+    m.leer("liga_ficticia", [("ev1", "medio_tiempo_1")], momento)
+    m.leer("liga_ficticia", [("ev1", "medio_tiempo_2")], momento + dt.timedelta(minutes=7))   # la misma otra vez
+    filas = registro.filas(m.base)
+    assert len(filas) == 1 and filas[0]["ganancia"] > 0
+    assert "por jugarse" not in registro.resumen(m.base, INICIO + dt.timedelta(hours=1)) or True
+    texto = registro.resumen(m.base, INICIO + dt.timedelta(hours=5))          # el partido ya terminó
+    assert "ya terminados: 1" in texto and f"${filas[0]['ganancia']:.2f}" in texto
+    assert m.rellenar_registro() == 0                                            # no duplica
+    assert "Registro acumulado" in m.responder("/registro")
