@@ -109,7 +109,7 @@ def analizar(partidos: list[Partido], momento: dt.datetime, monto: float = 100.0
         p = next((duenio[id(e)] for e in g.eventos if e.casa in propias), duenio[id(g.base)])
         p = Partido(p.id, p.liga, p.local, p.visita, p.inicio, g.eventos)
         f, minuto = fase(momento, p.inicio)
-        arbs = buscar_arbitrajes(g.eventos, monto=monto, ahora=SIEMPRE)
+        arbs = buscar_arbitrajes(g.eventos, monto=monto, ahora=SIEMPRE, solo_con_ganancia=False)
         perdidas = [a for a in arbs if a.ganancia <= 0]   # David: si al redondear no queda ganancia, no sirve
         arbs = [a for a in arbs if a.ganancia > 0]
         if extra:
