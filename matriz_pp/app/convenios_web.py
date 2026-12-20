@@ -232,7 +232,7 @@ def vincular(datos: dict, p, fichas: dict | None = None) -> list[dict]:
                     v["relacion"] = "No está en sus matrices ni en los FI (no parece del PP)"
         f = ficha_buena(fichas.get(clave_de(c)))
         v.update({k: f.get(k) for k in ("monto", "plazo", "plazo_dias", "desde", "hasta", "suscrito_con", "objeto",
-                                         "pdf", "aviso")})
+                                         "link", "aviso")})
         v["para_que"] = v.get("objeto") or para_que(c["titulo"])
         _comparar(v, por_id)
         out.append(v)
@@ -259,7 +259,7 @@ COLS = [("Año", "anio", 6), ("Fecha", "fecha", 11), ("Parroquia", "parroquia", 
         ("Monto del convenio", "monto", 15), ("Valor en su matriz", "valor_matriz", 15), ("¿Cuadra?", "cuadra", 30),
         ("Plazo (días)", "plazo_dias", 9), ("Desde", "desde", 11), ("Hasta", "hasta", 11),
         ("Suscrito con", "suscrito_con", 26), ("Para qué es el dinero", "para_que", 70), ("Tipo", "tipo", 18),
-        ("Título del convenio (página del Municipio)", "titulo", 70), ("PDF", "pdf", 30)]
+        ("Título del convenio (página del Municipio)", "titulo", 70), ("PDF (en la página)", "pdf", 18)]
 
 
 SIN_FICHA = "Falta leer su ficha: pulse «Excel de convenios» o «Traer de la página...»"
@@ -295,7 +295,7 @@ def excel(vinculados: list[dict], destino: Path, datos: dict | None = None) -> P
     for v in pp + otros:
         fila += 1
         d = {**v, "obra": "; ".join(v.get("obras") or []) + (f" ({v['fi']})" if v.get("fi") else ""),
-             "pdf": Path(v["pdf"]).name if v.get("pdf") else (v.get("aviso") or "")}
+             "pdf": "Abrir el PDF" if v.get("link") else (v.get("aviso") or "")}
         for k in ("fecha", "desde", "hasta"):
             d[k] = fecha_corta(d.get(k))
         if v["es_pp"] and v.get("monto") is None and not d["cuadra"]:
@@ -307,8 +307,8 @@ def excel(vinculados: list[dict], destino: Path, datos: dict | None = None) -> P
             F._celda(ws, fila, j, d.get(k), fondo=fondo, negrita=k == "codigo",
                      formato=F.DINERO if k in ("monto", "valor_matriz") else None,
                      centro=k in ("anio", "fecha", "desde", "hasta", "plazo_dias"))
-            if k == "pdf" and v.get("pdf"):
-                ws.cell(fila, j).hyperlink = Path(v["pdf"]).as_uri()
+            if k == "pdf" and v.get("link"):
+                ws.cell(fila, j).hyperlink = v["link"]
     F._fin_tabla(ws, cab, len(COLS), len(pp) + len(otros), col_fija=4)
     destino = Path(destino)
     destino.mkdir(parents=True, exist_ok=True)
@@ -432,6 +432,16 @@ window.__cw = window.__cw || (function () {
         if (a) { a.click(); return true; }
       }
       return false;
+    },
+    pdfUrl() {                       // la dirección del PDF que muestra el visor de la ficha
+      for (const d of docs(document)) {
+        for (const x of d.querySelectorAll("iframe,embed,object")) {
+          const u = x.src || x.data || x.getAttribute("src") || x.getAttribute("data") || "";
+          if (/\.pdf($|[?#])|_lib\/file\//i.test(u) && /^https?:/i.test(new URL(u, d.baseURI).href))
+            return new URL(u, d.baseURI).href;
+        }
+      }
+      return "";
     },
     pantalla() { return docs(document).map((d) => norm(txt(d.body)).slice(0, 3000)).join("\n---\n"); }
   };
@@ -588,7 +598,7 @@ def leer_pdf(ruta: Path, hojas: int = 4) -> dict:
         return {"objeto": "", "aviso": f"No se pudo leer el PDF: {e}"}
 
 
-VERSION_FICHA = 2          # las fichas de antes (3.32-3.33) pudieron ser de otro convenio: se vuelven a leer
+VERSION_FICHA = 3          # 3.32-3.33 podían ser de otro convenio; 3.35 lee el PDF del visor y guarda su link
 
 
 def es_este(c: dict, titulo: str) -> bool:
@@ -606,8 +616,8 @@ def ficha_buena(f: dict | None) -> dict:
     return f if f and f.get("v") == VERSION_FICHA else {}
 
 
-def _ficha_y_pdf(b: "Busqueda", c: dict, inicio, descargas: Path, destino: Path) -> dict:
-    """Busca el convenio por su código (o el comienzo del título), abre su ficha, la lee y baja su PDF."""
+def _ficha_y_pdf(b: "Busqueda", c: dict, inicio, *_viejos) -> dict:
+    """Busca el convenio por su código (o el comienzo del título), abre su ficha y lee su PDF en el visor."""
     inicio()
     frase = c.get("codigo") or " ".join(c["titulo"].split()[:12])
     r = b.js(f"window.__cw.poner(0, {json.dumps(frase)})")
@@ -632,72 +642,72 @@ def _ficha_y_pdf(b: "Busqueda", c: dict, inicio, descargas: Path, destino: Path)
     if not f:
         return {"aviso": "No se abrió la ficha de este convenio."}
     out = {**de_la_ficha(f["campos"]), "pdf_nombre": f.get("pdf", ""), "v": VERSION_FICHA}
-    if f.get("pdf"):
-        antes = {p.name for p in descargas.glob("*")} if descargas.exists() else set()
-        eventos = getattr(b.tab, "eventos", None)
-        if isinstance(eventos, list):
-            eventos.clear()
-        if b.js("window.__cw.abrirPdf()"):
-            fin = time.monotonic() + 90
-            nuevo = None
-            while time.monotonic() < fin and not b.parado() and nuevo is None:
-                b._dormir(1)
-                listos = [p for p in descargas.glob("*") if p.name not in antes and p.suffix.lower() == ".pdf"]
-                nuevo = max(listos, key=lambda p: p.stat().st_mtime) if listos else None
-                if nuevo is None and time.monotonic() > fin - 75:      # el navegador lo mostró en vez de bajarlo
-                    nuevo = _pdf_mostrado(b, eventos, descargas)
-            if nuevo is not None:
-                destino.mkdir(parents=True, exist_ok=True)
-                nombre = rutas.nombre_archivo_seguro(c.get("codigo") or f"{c['fecha']} {c['titulo'][:60]}") + ".pdf"
-                final = destino / nombre
-                try:
-                    if final.exists():
-                        final.unlink()
-                    nuevo.replace(final)
-                    out["pdf"] = str(final)
-                    out.update({k: v for k, v in leer_pdf(final).items()})
-                except OSError as e:
-                    out["aviso"] = f"No se pudo guardar el PDF: {e}"
-            else:
-                out["aviso"] = "El PDF no se bajó a tiempo."
+    eventos = getattr(b.tab, "eventos", None)
+    if isinstance(eventos, list):
+        eventos.clear()
+    if f.get("pdf") and b.js("window.__cw.abrirPdf()"):
+        # David 20/12: «que lea el PDF de ese visor mismo», sin dejar archivos; en el Excel, solo el link.
+        crudo, url = _pdf_del_visor(b)
+        if url:
+            out["link"] = url
+        if crudo:
+            out.update(leer_pdf_bytes(crudo))
+        else:
+            out["aviso"] = "No se pudo leer el PDF del visor."
     return out
 
 
-def _pdf_mostrado(b: "Busqueda", eventos, descargas: Path) -> Path | None:
-    """Si el navegador abrió el PDF en su visor (no lo bajó), lo pide otra vez desde la misma página y lo guarda."""
-    import base64
+def leer_pdf_bytes(crudo: bytes) -> dict:
+    """Lee el PDF (con OCR si es escaneado) desde un archivo de paso que se borra enseguida."""
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="matrizpp_conv_") as d:
+        ruta = Path(d) / "convenio.pdf"
+        ruta.write_bytes(crudo)
+        return leer_pdf(ruta)
+
+
+def url_pdf(eventos) -> str:
+    """La dirección del PDF que pidió el visor (la última respuesta que es un PDF)."""
     url = ""
     for e in list(eventos or []):
         r = (e.get("params") or {}).get("response") or {}
         if e.get("method") == "Network.responseReceived" and "pdf" in str(r.get("mimeType", "")).lower():
             url = r.get("url", "")
+    return url if url.startswith("http") else ""
+
+
+def _pdf_del_visor(b: "Busqueda", espera: float = 45) -> tuple[bytes | None, str]:
+    """Espera a que el visor de la página cargue el PDF y lo pide otra vez desde la misma página (sin descargas)."""
+    import base64
+    eventos = getattr(b.tab, "eventos", None)
+    fin = time.monotonic() + espera
+    url = ""
+    while time.monotonic() < fin and not b.parado():
+        url = url_pdf(eventos) or str(b.js("window.__cw.pdfUrl()") or "")
+        if url.startswith("http"):
+            break
+        url = ""
+        b._dormir(1)
     if not url:
-        return None
+        return None, ""
     try:
         datos = b.tab.evaluar(f"fetch({json.dumps(url)}, {{credentials: 'include'}}).then(r => r.arrayBuffer())"
                               ".then(a => { let s = ''; const v = new Uint8Array(a); for (let i = 0; i < v.length; i++)"
                               " s += String.fromCharCode(v[i]); return btoa(s); })", 90, promesa=True)
+        crudo = base64.b64decode(datos) if datos else b""
     except Exception:  # noqa: BLE001
-        return None
-    if not datos:
-        return None
-    crudo = base64.b64decode(datos)
-    if not crudo.startswith(b"%PDF"):
-        return None
-    descargas.mkdir(parents=True, exist_ok=True)
-    ruta = descargas / f"visor {int(time.time())}.pdf"
-    ruta.write_bytes(crudo)
-    return ruta
+        crudo = b""
+    return (crudo, url) if crudo.startswith(b"%PDF") else (None, "")
 
 
-def _pdf_se_baja(perfil: Path) -> None:
-    """En el perfil del programa: que el navegador BAJE los PDF en vez de mostrarlos en su visor."""
+def _pdf_en_visor(perfil: Path) -> None:
+    """En el perfil del programa: que el navegador MUESTRE los PDF en su visor (no los baje)."""
     pref = perfil / "Default" / "Preferences"
     try:
         d = json.loads(pref.read_text(encoding="utf-8")) if pref.exists() else {}
     except (OSError, ValueError):
         d = {}
-    d.setdefault("plugins", {})["always_open_pdf_externally"] = True
+    d.setdefault("plugins", {})["always_open_pdf_externally"] = False
     d.setdefault("download", {})["prompt_for_download"] = False
     try:
         pref.parent.mkdir(parents=True, exist_ok=True)
@@ -717,7 +727,7 @@ def traer(t=None, anios=ANIOS, nav_preferido: str = "", parroquias=(), elegir=No
         if t is not None:
             t.avisar(i, len(anios) + 1, texto)
     perfil = rutas.carpeta_local() / "perfil_convenios"
-    _pdf_se_baja(perfil)
+    _pdf_en_visor(perfil)
     nav = cdp.Navegador(perfil, carpeta() / "bajando", nav_preferido)
     tab = nav.abrir()
     todos, por_anio, faltan, pendientes = [], {}, [], []
@@ -763,11 +773,21 @@ def traer(t=None, anios=ANIOS, nav_preferido: str = "", parroquias=(), elegir=No
                     Path(viejo).unlink(missing_ok=True)
             except OSError:
                 pass
+        for vieja in [carpeta() / "PDF", nav.descargas]:   # David 20/12: no quiere los PDF en su carpeta
+            for x in (vieja.glob("*.pdf") if vieja.exists() else []):
+                try:
+                    x.unlink()
+                except OSError:
+                    pass
+        try:
+            (carpeta() / "PDF").rmdir()                  # solo si quedó vacía
+        except OSError:
+            pass
         lista = leer(ruta).get("convenios", [])
         suyos = list(elegir(lista)) if elegir else [c for c in lista
                                                    if parroquias and parroquia_en(c["titulo"], list(parroquias))]
         def falta(f):                     # nunca leída, o leída sin monto ni PDF (se vuelve a intentar)
-            return not f.get("leido") or (f.get("monto") is None and not f.get("pdf"))
+            return not f.get("leido") or (f.get("monto") is None and not f.get("link"))
         pendientes = [c for c in suyos if falta(fichas.get(clave_de(c)) or {})]
         for k, c in enumerate(pendientes, 1):
             if parado():
@@ -777,7 +797,7 @@ def traer(t=None, anios=ANIOS, nav_preferido: str = "", parroquias=(), elegir=No
             c = {x: c.get(x) for x in ("anio", "fecha", "tipo", "titulo", "codigo", "clave")}
             try:
                 fichas[clave_de(c)] = {**(fichas.get(clave_de(c)) or {}),
-                                       **_ficha_y_pdf(b, c, inicio, nav.descargas, carpeta() / "PDF"),
+                                       **_ficha_y_pdf(b, c, inicio),
                                        "leido": dt.datetime.now().isoformat(timespec="minutes")}
             except Exception as e:  # noqa: BLE001  (un convenio raro no para a los demás)
                 fichas[clave_de(c)] = {"aviso": f"Error: {e}", "leido": dt.datetime.now().isoformat(timespec="minutes")}
@@ -788,5 +808,5 @@ def traer(t=None, anios=ANIOS, nav_preferido: str = "", parroquias=(), elegir=No
     fichas = leer_fichas()
     return {"abiertos": len(pendientes), "archivo": str(ruta), "n": len(todos), "por_anio": por_anio, "faltan": faltan,
             "fichas": sum(1 for f in fichas.values() if f.get("monto") is not None),
-            "pdfs": sum(1 for f in fichas.values() if f.get("pdf")),
+            "pdfs": sum(1 for f in fichas.values() if f.get("link")),
             "objetos": sum(1 for f in fichas.values() if f.get("objeto"))}

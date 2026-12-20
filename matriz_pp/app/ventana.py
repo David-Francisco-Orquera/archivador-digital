@@ -943,7 +943,7 @@ class Ventana(vq.VentanaBase):
         if not solo_fichas and not self.pregunta(
                 "Se abrirá su navegador en la página del Municipio (Documentos legales › Convenios) y el programa "
                 "buscará los convenios de 2023, 2024, 2025 y 2026, año por año. De los que son de sus obras abre la "
-                "ficha (monto, plazo, fechas) y baja el PDF para leer para qué es el dinero. La primera vez puede "
+                "ficha (monto, plazo, fechas) y lee el PDF en el visor de la página para sacar para qué es el dinero (no guarda archivos). La primera vez puede "
                 "tardar bastante (unos 30 segundos por convenio); las siguientes solo lee lo nuevo.\n\nSolo lee: no "
                 "cambia nada en la página. Puede seguir usando la computadora.\n\n¿Seguimos?"):
             return
@@ -966,7 +966,7 @@ class Ventana(vq.VentanaBase):
         txt = f"Listo: {res['n']} convenios en la página del Municipio ({anios})."
         if res.get("fichas"):
             txt += (f"\n\nDe los de sus parroquias: {res['fichas']} fichas leídas (monto, plazo y fechas), "
-                    f"{res.get('pdfs', 0)} PDF bajados a Documentos\\MatrizPP\\Convenios\\PDF y {res.get('objetos', 0)} "
+                    f"{res.get('pdfs', 0)} PDF leídos en el visor de la página (no se guardan; el Excel trae su link) y {res.get('objetos', 0)} "
                     "con el objeto (para qué es el dinero) leído del PDF.")
         if res.get("faltan"):
             txt += ("\n\nNo se pudo leer todo:\n- " + "\n- ".join(res["faltan"]) + "\n\nVuelva a pulsar «Traer de "

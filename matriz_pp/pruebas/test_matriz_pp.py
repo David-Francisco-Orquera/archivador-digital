@@ -1308,33 +1308,48 @@ def test_convenios_monto_contra_la_matriz(datos):
     assert v["009-PSM-2099"]["cuadra"] == "" and v["009-PSM-2099"]["para_que"].startswith("LA ORGANIZACIÓN")
 
 
-def test_convenios_abre_la_ficha_y_baja_el_pdf(tmp_path, monkeypatch):
+def test_convenios_abre_la_ficha_y_lee_el_pdf_del_visor(tmp_path, monkeypatch):
+    """David 20/12: «que lea el PDF de ese visor mismo», sin dejar archivos; en el Excel, solo el link."""
+    import base64
     from app import convenios_web as CW
-    bajadas = tmp_path / "bajando"
-    bajadas.mkdir()
+    url = "https://municipio.ejemplo/sigm8/_lib/file/doc/archivo_abc.pdf"
 
     class Pagina(_PaginaConvenios):
-        def evaluar(self, expr, espera=20):
+        eventos = []
+
+        def evaluar(self, expr, espera=20, **k):
             llamada = expr.rsplit(";", 1)[-1]
+            if expr.startswith("fetch("):
+                assert url in expr
+                return base64.b64encode(b"%PDF-1.4 prueba").decode()
             if "abrir(" in llamada and "abrirPdf" not in llamada:
                 self.en_ficha = True
                 return True
             if "ficha(" in llamada:
                 return {"hay": True, "pdf": "CONVENIO 7.pdf", "campos": {
                     "TITULO": "CONVENIO NRO. 001-PSM-2099 PARROQUIA X", "MONTO": "USD $ 500,00", "PLAZO": "60 DÍAS",
-                                                                          "DESDE": "01-02-2099", "HASTA": "02-04-2099"}} \
-                    if getattr(self, "en_ficha", False) else {"hay": False}
-            if "abrirPdf(" in llamada:
-                (bajadas / "archivo_x.pdf").write_bytes(b"%PDF-1.4 prueba")
+                    "DESDE": "01-02-2099", "HASTA": "02-04-2099"}} if getattr(self, "en_ficha", False) else {"hay": False}
+            if "abrirPdf(" in llamada:            # el visor de la página pide el PDF
+                self.eventos.append({"method": "Network.responseReceived",
+                                     "params": {"response": {"url": url, "mimeType": "application/pdf"}}})
                 return True
+            if "pdfUrl(" in llamada:
+                return ""
             return super().evaluar(expr, espera)
 
-    monkeypatch.setattr(CW, "leer_pdf", lambda ruta: {"objeto": "La cubierta de la cancha", "aviso": ""})
+    leidos = []
+    monkeypatch.setattr(CW, "leer_pdf", lambda ruta: leidos.append(Path(ruta)) or
+                        {"objeto": "La cubierta de la cancha", "aviso": ""})
     b = CW.Busqueda(Pagina(total=1), dormir=lambda s: None)
     c = CW.fila_de({"titulo": "CONVENIO NRO. 001-PSM-2099 PARROQUIA X", "fecha": "01/02/2099"})
-    r = CW._ficha_y_pdf(b, c, lambda: None, bajadas, tmp_path / "PDF")
-    assert (r["monto"], r["plazo_dias"], r["objeto"]) == (500.0, 60, "La cubierta de la cancha")
-    assert Path(r["pdf"]).name == "001-PSM-2099.pdf" and Path(r["pdf"]).exists()
+    r = CW._ficha_y_pdf(b, c, lambda: None)
+    assert (r["monto"], r["plazo_dias"], r["objeto"], r["link"]) == (500.0, 60, "La cubierta de la cancha", url)
+    assert "pdf" not in r and leidos and not leidos[0].exists()             # se leyó y no quedó ningún archivo
+    v = {**c, "parroquia": "X", "relacion": "", "es_pp": True, "obras": [], "ids": [], "fi": "", **r,
+         "para_que": r["objeto"], "cuadra": ""}
+    ws = openpyxl.load_workbook(CW.excel([v], tmp_path))["CONVENIOS PP"]
+    celda = next(x for f in ws.iter_rows() for x in f if x.value == "Abrir el PDF")
+    assert celda.hyperlink.target == url
 
 
 def test_convenios_sin_ficha_se_avisa_y_solo_se_abren_los_del_pp(datos, tmp_path, monkeypatch):

@@ -838,6 +838,7 @@ function cajaConveniosObra(id) {
     ${c.monto != null ? `<dt>Monto</dt><dd><b>${dinero(c.monto)}</b>${c.cuadra ? ` · <span class="etiqueta e-${c.cuadra === "Coincide" ? "ejecutado" : "revisar"}" style="white-space:normal">${esc(c.cuadra)}</span>` : ""}</dd>` : ""}
     ${c.plazo_dias ? `<dt>Plazo</dt><dd>${c.plazo_dias} días${c.desde ? ` · del ${esc(fecha(c.desde))} al ${esc(fecha(c.hasta))}` : ""}</dd>` : ""}
     ${c.para_que ? `<dt>Para qué es</dt><dd>${esc(c.para_que)}</dd>` : ""}
+    ${/^https?:\/\//.test(c.link || "") ? `<dt>PDF</dt><dd><a href="${esc(c.link)}" target="_blank" rel="noopener">Abrir el PDF en la página del Municipio</a></dd>` : ""}
     <dt>Cómo se cruzó</dt><dd>${esc(c.relacion)}</dd><dt>Título</dt><dd>${esc(c.titulo)}</dd></dl>`).join("")}</div>`;
 }
 function cajaPagosObra(id) {
