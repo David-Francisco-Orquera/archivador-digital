@@ -496,6 +496,14 @@ def matrices_de(proyecto) -> Matrices:
         for c in _codigos(f.get("contrato")) + _codigos(f.get("convenio")):
             m.codigos.setdefault(f["parroquia"], set()).add(c)
     m.obras_de = obras_por_contrato(proyecto)
+    for c in getattr(proyecto, "convenios_web", None) or []:     # convenios del PP en la página del Municipio
+        if c.get("es_pp") and c.get("codigo") and c.get("parroquia") in m.parroquias:
+            n, resto = c["codigo"].split("-", 1)
+            for k in {c["codigo"], f"{int(n)}-{resto}"}:            # SmartGob a veces lo escribe sin ceros
+                m.codigos.setdefault(c["parroquia"], set()).add(k)
+                for o in c.get("obras") or []:
+                    if o not in m.obras_de.setdefault(k, []):
+                        m.obras_de[k].append(o)
     ruta = getattr(proyecto, "ruta_contratos", None)
     if ruta and Path(ruta).exists():
         try:

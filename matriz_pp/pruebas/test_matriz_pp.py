@@ -435,7 +435,7 @@ def test_fuentes_firma_y_lista(datos, tmp_path):
     p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
     lista = fuentes.lista(p)
     assert [x["que"] for x in lista][:2] == ["Matriz de parroquias", "Contratos y convenios"]
-    assert all(x["listo"] for x in lista if "FI" not in x["que"])
+    assert all(x["listo"] for x in lista if "FI" not in x["que"] and "página del Municipio" not in x["que"])
     f1 = fuentes.firma([datos["parroquias"], None])
     st = Path(datos["parroquias"]).stat()
     os.utime(datos["parroquias"], ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
@@ -1168,3 +1168,106 @@ def test_total_general_que_deja_obras_sueltas_afuera(tmp_path):
     assert a["E10"].tipo == "decidir" and a["E10"].despues == "=E6+E7+E9" and "30.00" in a["E10"].motivo
     assert "G10" not in a                                     # ya suma todo
     assert a["E6"].tipo == "auto" and a["E6"].despues == "=SUM(E4:E5)"
+
+# ------------------------------------------------------------------ convenios de la página del Municipio
+def test_convenios_codigo_y_parroquia():
+    from app import convenios_web as CW
+    assert CW.codigo_de("CONVENIO NRO. 176-PSM-2025 DE TRANSFERENCIA") == "176-PSM-2025"
+    assert CW.codigo_de("CONVENIO 73-PS-2025, CONVENIO DE") == "073-PS-2025"
+    assert CW.codigo_de("CONTRATO DA-UEC-2025-112") == ""
+    assert CW.parroquia_en("GAD PARROQUIAL RURAL DE LA CAROLINA, PARA EL ADOQUINADO", ["LA CAROLINA", "LITA"]) == "LA CAROLINA"
+    assert CW.parroquia_en("BARRIO SUR DE LA PARROQUIA SAN ANTONIO DEL CANTÓN IBARRA",
+                           ["SAN ANTONIO", "SAN FRANCISCO"]) == "SAN ANTONIO"
+    assert CW.fila_de({"tipo": " CONVENIO ", "titulo": "CONVENIO NRO. 1-PSM-2099\n X", "fecha": "05/03/2099"}) == {
+        "anio": 2099, "fecha": "2099-03-05", "tipo": "CONVENIO", "titulo": "CONVENIO NRO. 1-PSM-2099 X",
+        "codigo": "001-PSM-2099", "clave": ""}
+
+
+def _convenios_prueba():
+    def c(titulo, fecha="2099-04-10"):
+        from app import convenios_web as CW
+        return {**CW.fila_de({"titulo": titulo, "fecha": "/".join(reversed(fecha.split("-"))), "tipo": "TRANSFERENCIA"})}
+    return {"bajado": "2099-12-01T10:00", "convenios": [
+        c("CONVENIO NRO. 003-PSM-2099 DE TRANSFERENCIA DE RECURSOS ENTRE EL GAD MUNICIPAL DE SAN MIGUEL DE IBARRA Y EL "
+          "GAD PARROQUIAL RURAL DE PRUEBA NORTE PARA OBRAS VARIAS"),
+        c("CONVENIO NRO. 007-PS-2099 DE TRANSFERENCIA DE RECURSOS ENTRE EL GOBIERNO AUTÓNOMO DESCENTRALIZADO MUNICIPAL "
+          "DE SAN MIGUEL DE IBARRA Y EL GOBIERNO AUTÓNOMO DESCENTRALIZADO PARROQUIAL RURAL DE PRUEBA NORTE, PARA LA "
+          "CUBIERTA DE LA CANCHA DEL BARRIO TRES"),
+        c("CONVENIO NRO. 009-PSM-2099 PARA LA ORGANIZACIÓN DE LAS FIESTAS PATRONALES DE LA PARROQUIA PRUEBA NORTE"),
+        c("CONVENIO DE COOPERACIÓN CON EL CLUB DEPORTIVO FICTICIO")]}
+
+
+def test_convenios_dicen_que_es_cada_uno(datos, tmp_path):
+    """Flujo de David: FI -> convenios -> SERCOP -> SmartGob. Lo que no está en sus matrices no es del PP."""
+    from app import convenios_web as CW
+    from app import novedades, nucleo
+    from app import pagos_smartgob as P
+    wb = openpyxl.load_workbook(datos["parroquias"])
+    wb["PRUEBA NORTE"]["F5"] = "DA-UEC-2099-001 CONSORCIO FICTICIO ACTA PROVISIONAL CONVENIO 003-PSM-2099"
+    wb.save(datos["parroquias"])
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
+    p.no_en_matriz.append({"proceso": "MCO-GADM-IBARRA-2099-009", "fecha": "2099-05-01", "tipo": "Menor Cuantía",
+                           "descripcion": "CUBIERTA PARA LA CANCHA DEL BARRIO TRES PRUEBA NORTE", "monto": 900.0,
+                           "proveedor": "", "pista": ""})
+    nucleo.aplicar_convenios(p, _convenios_prueba())
+    por = {c["codigo"]: c for c in p.convenios_web}
+    assert set(por) == {"003-PSM-2099", "007-PS-2099", "009-PSM-2099"}      # el del club no es de sus parroquias
+    assert por["003-PSM-2099"]["es_pp"] and por["003-PSM-2099"]["relacion"].startswith("Está en su matriz")
+    assert por["007-PS-2099"]["es_pp"] and por["007-PS-2099"]["obras"] == ["Cubierta de cancha"]
+    assert not por["009-PSM-2099"]["es_pp"]                                   # fiestas: no es del PP
+    sercop = next(x for x in p.no_en_matriz if x["proceso"] == "MCO-GADM-IBARRA-2099-009")
+    assert sercop["convenio"] == "007-PS-2099" and "007-PS-2099" in sercop["pista"]
+    m = P.matrices_de(p)                                                      # SmartGob ya reconoce el convenio
+    assert {"007-PS-2099", "7-PS-2099"} <= m.codigos["PRUEBA NORTE"] and "009-PSM-2099" not in m.codigos["PRUEBA NORTE"]
+    n = [x for x in novedades.desde_convenios(p)]
+    assert len(n) == 1 and n[0].texto == "Convenio 007-PS-2099 del 10/04/2099 (página del Municipio)"
+    assert n[0].fila == 7 and n[0].anio == 2026          # el último año de la matriz hasta el del convenio
+    ruta = CW.excel(p.convenios_web, tmp_path / "Exportados", _convenios_prueba())
+    ws = openpyxl.load_workbook(ruta)["CONVENIOS PP"]
+    textos = [c.value for f in ws.iter_rows() for c in f if c.value]
+    assert "009-PSM-2099" in textos and "007-PS-2099" in textos
+    web = nucleo.datos_web(p)["convenios_web"]
+    assert any(c["ids"] for c in web if c["codigo"] == "007-PS-2099")
+
+
+class _PaginaConvenios:
+    """Imita la búsqueda de convenios: 60 en el año, 10 por página hasta que se piden 50."""
+    def __init__(self, total=60, anio=2099):
+        self.total, self.anio, self.por, self.desde, self.buscado = total, anio, 10, 1, False
+
+    def evaluar(self, expr, espera=20):
+        import re
+        llamada = expr.rsplit(";", 1)[-1]
+        if "poner(" in llamada:
+            return {"ok": True}
+        if "buscar(" in llamada:
+            self.buscado = True
+            return True
+        if "porPagina(50)" in llamada:
+            self.por = 50
+            return True
+        if "ir(" in llamada:
+            self.desde = int(re.search(r"ir\((\d+)\)", llamada).group(1))
+            return True
+        if "leer(" in llamada:
+            if not self.buscado:
+                return {"hay": False}
+            hasta = min(self.total, self.desde + self.por - 1)
+            filas = [{"tipo": "CONVENIO", "titulo": f"CONVENIO NRO. {i:03d}-PSM-{self.anio} PARROQUIA X",
+                      "fecha": f"01/02/{self.anio}", "clave": ""} for i in range(self.desde, hasta + 1)]
+            return {"hay": True, "desde": self.desde, "hasta": hasta, "total": self.total, "filas": filas,
+                    "vacio": self.total == 0}
+        return None
+
+
+def test_convenios_recorre_todas_las_paginas(tmp_path):
+    from app import convenios_web as CW
+    pag = _PaginaConvenios()
+    b = CW.Busqueda(pag, dormir=lambda s: None)
+    filas, total, problema = b.anio(2099, lambda: None)
+    assert (total, problema, len(filas)) == (60, "", 60)
+    assert filas[-1]["codigo"] == "060-PSM-2099" and pag.por == 50
+    ruta = CW.guardar(filas + filas[:3], {"2099": {"pagina": 60, "leidos": 60}}, [], tmp_path / "c.json")
+    assert len(CW.leer(ruta)["convenios"]) == 60                              # sin repetidos
+    vacia = _PaginaConvenios(total=0)
+    assert CW.Busqueda(vacia, dormir=lambda s: None).anio(2099, lambda: None)[:2] == ([], 0)

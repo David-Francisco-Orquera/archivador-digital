@@ -14,6 +14,7 @@ import openpyxl
 from openpyxl.comments import Comment
 
 from . import clasificar as K
+from . import convenios_web as CW
 from . import cruce as C
 from . import formato_tablero as F
 from . import fuentes as FU
@@ -44,6 +45,7 @@ class Proyecto:
     n_sercop: int = 0
     n_municipio: int = 0
     sercop: dict = field(default_factory=dict)          # código de proceso -> fila del SERCOP
+    convenios_web: list = field(default_factory=list)   # convenios de sus parroquias en la página del Municipio
 
     def parroquias(self) -> list[str]:
         return sorted({o.parroquia for o in self.obras})
@@ -100,7 +102,27 @@ def cargar(t, ruta_parroquias, ruta_contratos=None, ruta_sercop=None, rutas_fi=(
         except Exception as e:  # noqa: BLE001
             p.avisos.append(f"No se pudo leer el FI {f.name}: {e}")
     reclasificar(p)
+    aplicar_convenios(p)
     return p
+
+
+def aplicar_convenios(p: Proyecto, datos: dict | None = None) -> None:
+    """Convenios de la página del Municipio: cuáles son de sus obras (PP) y, con eso, qué procesos del SERCOP que
+    no están en la matriz son de una obra del PP. Lo que no se parece a nada queda como «no es del PP»."""
+    try:
+        p.convenios_web = CW.vincular(CW.leer() if datos is None else datos, p)
+    except Exception as e:  # noqa: BLE001
+        p.convenios_web = []
+        p.avisos.append(f"No se pudieron leer los convenios de la página del Municipio: {e}")
+    pp = [c for c in p.convenios_web if c["es_pp"]]
+    for x in p.no_en_matriz:
+        x.pop("convenio", None)
+        x["pista"] = re.sub(r"^Parece la obra del convenio [^;]*(; )?", "", x.get("pista") or "")
+        c = CW.para_sercop(pp, x["descripcion"]) if pp else None
+        if c:
+            x["convenio"] = c["codigo"] or c["titulo"][:60]
+            x["pista"] = (f"Parece la obra del convenio {x['convenio']} de {c['parroquia']}"
+                          + ("; " + x["pista"] if x["pista"] else ""))
 
 
 def reclasificar(p: Proyecto) -> None:
@@ -453,4 +475,6 @@ def datos_web(p: Proyecto) -> dict:
             "avisos": p.avisos, "n_sercop": p.n_sercop, "n_municipio": p.n_municipio,
             "con_sercop": bool(p.ruta_sercop and p.ruta_sercop.exists()),
             "con_contratos": bool(p.ruta_contratos), "fuentes": FU.lista(p), "otras_hojas": otras,
-            "fi_clasificado": p.fi_clasificado, "areas": K.areas(p.fi_clasificado)}
+            "fi_clasificado": p.fi_clasificado, "areas": K.areas(p.fi_clasificado),
+            "convenios_web": [{k: c.get(k) for k in ("fecha", "codigo", "parroquia", "relacion", "titulo", "ids",
+                                                     "es_pp", "obras", "tipo")} for c in p.convenios_web]}

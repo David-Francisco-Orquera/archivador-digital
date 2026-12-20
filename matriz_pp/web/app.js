@@ -402,6 +402,7 @@ function abrirFicha(id) {
     ${conSercop ? `<div class="caja"><h4>Portal de Compras Públicas (SERCOP)</h4><dl class="dato">
       <dt>Descripción</dt><dd>${esc(conSercop.sercop_desc)}</dd><dt>Monto</dt><dd>${dinero(conSercop.sercop_monto)}</dd>
       <dt>Fecha</dt><dd>${esc(conSercop.sercop_fecha)}</dd><dt>Tipo</dt><dd>${esc(conSercop.sercop_tipo)}</dd></dl></div>` : ""}
+    ${cajaConveniosObra(o.id)}
     ${cajaPagosObra(o.id)}
     <div class="fila-botones"><a class="boton primario" href="#/comparar/${encodeURIComponent(o.parroquia)}?fila=${o.fila}">Ver en el Excel</a>
       <button class="boton" data-cerrar>← Volver a la lista</button></div>`;
@@ -534,7 +535,13 @@ function marcar(fila, desdeLista) {
 /* ------------------------------------------------------------------ alertas */
 function vistaAlertas() {
   const d = S.datos, v = $("#vista");
-  const conPista = d.no_en_matriz.filter((x) => x.pista).length;
+  const conPista = d.no_en_matriz.filter((x) => x.pista).length, conConv = d.no_en_matriz.filter((x) => x.convenio).length;
+  const pp = d.no_en_matriz.filter((x) => x.pista).sort((a, b) => (b.convenio ? 1 : 0) - (a.convenio ? 1 : 0));
+  const sinPista = d.no_en_matriz.filter((x) => !x.pista);
+  const tablaProcesos = (lista) => `<div class="tabla-alta"><table class="tabla"><thead><tr><th>Proceso</th><th>Fecha</th><th>Descripción</th><th class="num">Monto</th><th>Pista</th></tr></thead><tbody>
+      ${lista.map((x) => `<tr><td style="white-space:nowrap">${esc(x.proceso)}</td><td style="white-space:nowrap">${esc(x.fecha)}</td><td style="min-width:340px">${esc(x.descripcion)}</td>
+        <td class="num">${dinero(x.monto)}</td><td>${x.pista ? `<div class="${x.convenio ? "etiqueta e-ejecutado" : "nota-revisar"}" style="white-space:normal">${esc(x.pista)}</div>` : ""}</td></tr>`).join("")}
+      </tbody></table></div>`;
   v.innerHTML = `${ayuda("alertas")}
     <div class="encabezado"><div><h1>Alertas</h1><p class="sub">Lo que el programa encontró para revisar. Nada se cambió en sus archivos.</p></div>
       <a class="boton primario" href="#/reparar">Reparar Excel →</a></div>
@@ -552,11 +559,10 @@ function vistaAlertas() {
         </tbody></table></div>` : '<p class="sub">No se cargó ningún FI.</p>'}</div>
     </div>
     <div class="tarjeta" style="margin-top:16px"><h2>Procesos de obra en el SERCOP que no aparecen en ninguna matriz (${d.no_en_matriz.length})</h2>
-      <p class="sub" style="margin:-6px 0 12px">${conPista} mencionan una parroquia, un barrio o el presupuesto participativo: pueden ser obras del PP sin registrar.</p>
-      ${d.no_en_matriz.length ? `<div class="tabla-alta"><table class="tabla"><thead><tr><th>Proceso</th><th>Fecha</th><th>Descripción</th><th class="num">Monto</th><th>Pista</th></tr></thead><tbody>
-      ${d.no_en_matriz.map((x) => `<tr><td style="white-space:nowrap">${esc(x.proceso)}</td><td style="white-space:nowrap">${esc(x.fecha)}</td><td style="min-width:340px">${esc(x.descripcion)}</td>
-        <td class="num">${dinero(x.monto)}</td><td>${x.pista ? `<div class="nota-revisar">${esc(x.pista)}</div>` : ""}</td></tr>`).join("")}
-      </tbody></table></div>` : `<p class="sub">${d.con_sercop ? "Todos los procesos de obra aparecen en las matrices." : "No se cargó la lista del SERCOP."}</p>`}</div>`;
+      <p class="sub" style="margin:-6px 0 12px">${conConv ? `<b>${conConv}</b> son de una obra con convenio del PP en la página del Municipio. ` : ""}${conPista - conConv} mencionan una parroquia, un barrio o el presupuesto participativo: pueden ser obras del PP sin registrar.
+        ${sinPista.length ? `Los otros ${sinPista.length} no se parecen a nada del PP y quedan aparte.` : ""}</p>
+      ${pp.length ? tablaProcesos(pp) : `<p class="sub">${d.con_sercop ? "Todos los procesos de obra aparecen en las matrices." : "No se cargó la lista del SERCOP."}</p>`}
+      ${sinPista.length ? `<details style="margin-top:12px"><summary class="sub" style="cursor:pointer">Ver los ${sinPista.length} que no parecen del Presupuesto Participativo</summary>${tablaProcesos(sinPista)}</details>` : ""}</div>`;
 }
 
 /* ------------------------------------------------------------------ obras del FI por área y responsable */
@@ -822,6 +828,14 @@ function pintarPagosChicos() {
   const t = $("#pg-tablero"), pp = $("#pg-par");
   if (t) t.innerHTML = resumenPagoParroquia(null);
   if (pp) pp.innerHTML = resumenPagoParroquia(pp.dataset.par);
+}
+function cajaConveniosObra(id) {
+  const cs = (S.datos.convenios_web || []).filter((c) => (c.ids || []).includes(id));
+  if (!cs.length) return "";
+  const fecha = (f) => (f ? f.split("-").reverse().join("/") : "—");
+  return `<div class="caja"><h4>Convenio en la página del Municipio</h4>${cs.map((c) => `<dl class="dato">
+    <dt>Convenio</dt><dd><b>${esc(c.codigo || "sin código")}</b> · firmado el ${esc(fecha(c.fecha))}</dd>
+    <dt>Cómo se cruzó</dt><dd>${esc(c.relacion)}</dd><dt>Título</dt><dd>${esc(c.titulo)}</dd></dl>`).join("")}</div>`;
 }
 function cajaPagosObra(id) {
   if (!S.pagos || !S.pagos.hay) return "";

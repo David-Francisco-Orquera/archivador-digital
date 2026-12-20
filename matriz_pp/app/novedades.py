@@ -135,6 +135,31 @@ def desde_fi(p) -> list[Novedad]:
     return out
 
 
+def desde_convenios(p) -> list[Novedad]:
+    """Convenio de la página del Municipio que es de una obra de su matriz (por el nombre) y cuyo código todavía no
+    está escrito en la observación."""
+    out = []
+    obras = _por_obra(p)
+    for c in getattr(p, "convenios_web", None) or []:
+        if not c.get("es_pp") or not c.get("codigo") or not c.get("ids") or "mismo código" in c.get("relacion", ""):
+            continue
+        for oid in c["ids"]:
+            o = obras.get(oid)
+            if not o or not o.col_obs:
+                continue
+            anios = sorted(o.col_obs)
+            anio = c["anio"] if c["anio"] in o.col_obs else max([a for a in anios if a <= c["anio"]] or anios[:1])
+            obs = str(o.observaciones.get(anio, "") or "")
+            if _ya_dice(obs, c["codigo"]):
+                continue
+            f = c["fecha"].split("-")
+            texto = (f"Convenio {c['codigo']} del {f[2]}/{f[1]}/{f[0]} (página del Municipio)" if len(f) == 3
+                     else f"Convenio {c['codigo']} (página del Municipio)")
+            out.append(Novedad(_clave("CONVENIO", oid, anio, c["codigo"]), oid, o.parroquia, o.hoja, o.fila, anio,
+                               o.obra, "Convenio", texto, obs))
+    return out
+
+
 # ------------------------------------------------------------------ decisiones guardadas
 def _archivo() -> Path:
     from piezas import rutas
@@ -163,7 +188,7 @@ def calcular(p, archivos_smartgob=()) -> list[Novedad]:
     """Todas las novedades de todas las fuentes, con la decisión que ya se tomó (si hay)."""
     if p is None:
         return []
-    todas = desde_sercop(p) + desde_fi(p)
+    todas = desde_sercop(p) + desde_fi(p) + desde_convenios(p)
     try:
         todas += desde_smartgob(p, list(archivos_smartgob or []))
     except Exception as e:  # noqa: BLE001  (un reporte dañado no impide ver lo demás)

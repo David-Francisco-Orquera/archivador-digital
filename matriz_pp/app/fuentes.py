@@ -51,4 +51,15 @@ def lista(p) -> list[dict]:
     sercop = p.ruta_sercop if p.ruta_sercop and Path(p.ruta_sercop).exists() else None
     out.append(una("Portal de Compras Públicas (SERCOP)", "código, monto y estado de cada proceso", sercop,
                    f" ({p.n_municipio:,} procesos del Municipio)".replace(",", ".") if sercop and p.n_municipio else ""))
+    conv = getattr(p, "convenios_web", None) or []
+    if conv:
+        from . import convenios_web as CW
+        d = CW.leer()
+        pp = sum(1 for c in conv if c["es_pp"])
+        out.append({"que": "Convenios (página del Municipio)", "aporta": "qué convenio firmó cada obra, y qué es del PP",
+                    "listo": True, "archivo": CW.archivo().name, "fecha": str(d.get("bajado", ""))[:10],
+                    "detalle": f"{len(conv)} de sus parroquias, {pp} de obras de sus matrices o FI · bajados el "
+                               f"{str(d.get('bajado', ''))[:10]}"})
+    else:
+        out.append(una("Convenios (página del Municipio)", "qué convenio firmó cada obra, y qué es del PP", None))
     return out

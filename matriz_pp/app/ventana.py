@@ -20,7 +20,7 @@ from piezas import ventana_qt as vq
 from piezas.caducidad import Caducidad
 from piezas.diagnostico import Diagnostico
 
-from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, excel3, ficticio, fuentes, novedades, nucleo, pagos_smartgob, pantalla, sercop, servidor, smartgob, vista_excel  # noqa: F401
+from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, convenios_web, excel3, ficticio, fuentes, novedades, nucleo, pagos_smartgob, pantalla, sercop, servidor, smartgob, vista_excel  # noqa: F401
 
 rutas.NOMBRE = NOMBRE
 FILTRO_XLSX = "Excel (*.xlsx *.xlsm)"
@@ -171,10 +171,15 @@ class Ventana(vq.VentanaBase):
                 5, "Pagos en SmartGob", "El reporte de auxiliares de egresos de todas las partidas (servicios "
                 "comunales, obras públicas). El programa entra a SmartGob y lo baja solo, de 5 en 5 partidas.", "Traer de SmartGob...",
                 extensiones=(".xlsx", ".xls"), opcional=True),
+            "convenios": pantalla.TarjetaArchivo(
+                6, "Convenios del Municipio", "Los convenios 2023 a 2026 de la página del Municipio (Documentos "
+                "legales › Convenios). El programa los busca solo y se queda con los de sus parroquias.",
+                "Traer de la página...", extensiones=(".json",), opcional=True),
         }
         for i, (k, t) in enumerate(self.tarjetas.items()):
             grilla.addWidget(t, i // 2, i % 2)
-            t.soltados.connect(lambda archivos, k=k: self._soltados(k, archivos))
+            if k in self.campos:
+                t.soltados.connect(lambda archivos, k=k: self._soltados(k, archivos))
         for k in ("parroquias", "contratos", "fi"):
             self.tarjetas[k].boton.clicked.connect(lambda _=False, k=k: self.elegir(k))
         self.tarjetas["sercop"].boton.clicked.connect(self.actualizar_sercop)
@@ -197,6 +202,10 @@ class Ventana(vq.VentanaBase):
         self.b_pagos.setToolTip("Copia fiel de su matriz: busca cada obra en SmartGob y quita solo las filas que ya "
                                 "están TODO pagadas. También arma el detalle de pagos y arrastres 2020 a 2026")
         self.b_pagos.clicked.connect(self.excel_pagos)
+        self.tarjetas["convenios"].boton.clicked.connect(self.traer_convenios)
+        self.b_conv = self.tarjetas["convenios"].agregar_boton("Excel de convenios")
+        self.b_conv.setToolTip("Los convenios de sus parroquias y qué es cada uno: obra de su matriz, de un FI o no es del PP")
+        self.b_conv.clicked.connect(self.excel_convenios)
         lp.addLayout(grilla)
 
         # ---- Paso 2
@@ -483,6 +492,14 @@ class Ventana(vq.VentanaBase):
         self.tarjetas["smartgob"].poner(bool(sg), (", ".join(Path(x).stem.replace("Auxiliares egresos PP ", "")
                                                               for x in sg)[:90]) if sg else "")
         self.b_pagos.setEnabled(bool(sg))
+        dc = convenios_web.leer()
+        if dc.get("convenios"):
+            self.tarjetas["convenios"].poner(True, f"{len(dc['convenios'])} convenios de "
+                                             f"{', '.join(sorted(dc.get('por_anio') or {}))}, bajados el "
+                                             f"{str(dc.get('bajado', ''))[:10]}")
+        else:
+            self.tarjetas["convenios"].poner(False, "Todavía no se bajaron: pulse «Traer de la página...»")
+        self.b_conv.setEnabled(bool(dc.get("convenios")))
         self.b_grande.setEnabled(bool(par))
         self.lb_grande.setText("Se abre en su navegador (Edge, Chrome o el que tenga). No necesita internet."
                                if par else "Primero elija la matriz de parroquias (recuadro 1).")
@@ -912,6 +929,60 @@ class Ventana(vq.VentanaBase):
         if res["archivos"]:
             txt += "\n\nAhora pulse «Excel 3 (por pagar)»: revisa obra por obra y quita las que ya están pagadas."
         self.aviso(txt)
+
+    # ------------------------------------------------------------------ convenios de la página del Municipio
+    def traer_convenios(self):
+        if not self.pregunta("Se abrirá su navegador en la página del Municipio (Documentos legales › Convenios) y el "
+                             "programa buscará los convenios de 2023, 2024, 2025 y 2026, año por año.\n\nSolo lee la "
+                             "lista: no cambia nada en la página. Puede seguir usando la computadora.\n\n¿Seguimos?"):
+            return
+        self.tarjetas["convenios"].boton.setEnabled(False)
+        self.tarjetas["convenios"].poner(False, "Buscando en la página del Municipio... mire la ventana del navegador")
+        self.en_segundo_plano(convenios_web.traer, al_terminar=self._convenios_listos, al_fallar=self._convenios_fallo)
+
+    def _convenios_fallo(self, mensaje: str):
+        self.tarjetas["convenios"].boton.setEnabled(True)
+        self.refrescar_tarjetas()
+        self.error("No se pudieron traer los convenios.\n\n" + mensaje.strip().splitlines()[-1])
+
+    def _convenios_listos(self, res: dict):
+        self.tarjetas["convenios"].boton.setEnabled(True)
+        self.refrescar_tarjetas()
+        anios = ", ".join(f"{a}: {v['leidos']}" for a, v in (res.get("por_anio") or {}).items())
+        txt = f"Listo: {res['n']} convenios en la página del Municipio ({anios})."
+        if res.get("faltan"):
+            txt += ("\n\nNo se pudo leer todo:\n- " + "\n- ".join(res["faltan"]) + "\n\nVuelva a pulsar «Traer de "
+                    "la página...». Lo que vio el programa quedó en Documentos\\MatrizPP\\Convenios.")
+        if self.proy is not None:
+            nucleo.aplicar_convenios(self.proy)
+            try:
+                self.servidor.estado.poner(self.proy)
+            except Exception:  # noqa: BLE001
+                pass
+            self._poner_resumen(self.proy)
+            conv = self.proy.convenios_web
+            pp = sum(1 for c in conv if c["es_pp"])
+            txt += (f"\n\nDe sus parroquias: {len(conv)}. De obras de su matriz o de un FI: {pp}. Los demás "
+                    "(fiestas, clubes...) no son del Presupuesto Participativo.\n\nYa se usan para cruzar SmartGob y "
+                    "el SERCOP. Pulse «Excel de convenios» para verlos.")
+        else:
+            txt += "\n\nElija la matriz de parroquias (recuadro 1) para ver cuáles son de sus obras."
+        self.aviso(txt)
+
+    def excel_convenios(self):
+        if self.proy is None:
+            return self.aviso("Primero elija la matriz de parroquias (recuadro 1) y pulse «Ver mi tablero».")
+        datos = convenios_web.leer()
+        if not datos.get("convenios"):
+            return self.aviso("Primero pulse «Traer de la página...» (recuadro 6).")
+        proy = self.proy
+
+        def listo(ruta):
+            self.estado.setText(f"Excel de convenios: {Path(ruta).name}")
+            self._abrir_archivo(ruta)
+        self.en_segundo_plano(lambda t: convenios_web.excel(proy.convenios_web or convenios_web.vincular(datos, proy),
+                                                            rutas.carpeta_trabajo() / "Exportados", datos),
+                              al_terminar=listo)
 
     def excel_pagos(self):
         sg = self._ruta("smartgob")
