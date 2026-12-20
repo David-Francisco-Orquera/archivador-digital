@@ -242,3 +242,10 @@ def test_por_defecto_solo_casas_que_aceptan_ecuador():
     ps = oddsapi.convertir(respuesta(dict(casa("Pinnacle", 2, 3, 4), key="pinnacle"),
                                      dict(casa("Winamax (FR)", 2, 3, 4), key="winamax_fr")), "l", c.casas_permitidas)
     assert [e.casa for e in ps[0].eventos] == ["Pinnacle"]
+
+
+def test_informe_avisa_si_no_hay_casas_de_ecuador():
+    # Sin grabador (huecos=None) el resumen tiene que decir que faltan las casas de Ecuador
+    texto = informe.resumen([], [], "t", None)
+    assert "Casas de Ecuador" in texto and "SIN DATOS" in texto
+    assert "solo tiene casas internacionales" in texto

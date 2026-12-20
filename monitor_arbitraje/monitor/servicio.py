@@ -172,7 +172,7 @@ class Monitor:
                     f"Lecturas hoy: {sum(1 for x in lecturas if not informe.es_pc(x))} internacionales, "
                     f"{sum(1 for x in lecturas if informe.es_pc(x))} del grabador\n"
                     f"Partidos en las próximas 24 h: {len(prox)}\n"
-                    f"Último envío del grabador: {informe.hora_ec(fecha(ult)) if ult else 'ninguno'}")
+                    f"Último envío del grabador: {informe.hora_ec(fecha(ult)) if ult else 'ninguno (sin casas de Ecuador)'}")
         if orden == "/informe":
             return self.enviar_informe(ahora.astimezone(ECUADOR).date())
         if orden == "/ayer":
@@ -180,7 +180,10 @@ class Monitor:
         if orden == "/grabador":
             ult = self.base.valor("ultimo_envio_pc")
             if not ult:
-                return "El grabador de la PC todavía no ha mandado nada."
+                return ("El grabador de la PC todavía no ha mandado nada, así que no hay casas de Ecuador: "
+                        "solo internacionales. Para tenerlas, abra el Buscador de arbitraje en una PC con "
+                        "internet de Ecuador y use «Grabador 24/7...» con la dirección y clave de "
+                        "`monitor-arbitraje grabador`.")
             hace = int((ahora - fecha(ult)).total_seconds() // 60)
             return (f"Último envío del grabador: {informe.hora_ec(fecha(ult))} (hace {hace} min). "
                     + ("Está mandando bien." if hace <= 25 else "Parece apagado o sin internet."))
