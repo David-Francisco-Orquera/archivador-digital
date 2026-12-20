@@ -1,12 +1,19 @@
 """Lógica de Analizar videos, SIN ventana (se prueba con pytest).
 
-Por cada video: fotogramas cada N segundos, mosaicos de 9 con el minuto marcado, audio y su
-transcripción, y un PARA_CLAUDE.txt que junta todo. Nada se inventa: si algo falla, queda escrito.
+Por cada video: fotogramas cuando cambia la imagen (y al menos uno cada N segundos), sin repetidos,
+uno extra donde el que habla señala algo, mosaicos de 9 con el minuto marcado, el texto (subtítulos
+del video si los trae, si no la transcripción del audio) y un PARA_CLAUDE.txt que pone cada mosaico
+junto a lo que se dijo en ese tramo. Nada se inventa: si algo falla, queda escrito.
+
+Ideas tomadas (no código) de proyectos abiertos: claude-real-video y watch-video (escenas, quitar
+repetidos, señalar), vidwise (imagen junto a lo dicho).
 """
 from __future__ import annotations
 
 import datetime as dt
+import os
 import re
+import unicodedata
 import shutil
 import tempfile
 import urllib.request
@@ -19,19 +26,49 @@ from piezas import rutas, sin_consola
 EXTENSIONES = (".mp4", ".mov", ".avi", ".mkv", ".wmv", ".m4v", ".webm", ".3gp", ".mpg", ".mpeg", ".flv")
 IDIOMAS = {"Español": "es", "Inglés": "en", "Portugués": "pt", "Detectar solo": None}
 MODELO = "small"
-# Copia del modelo de voz en GitHub (la misma red que usan las actualizaciones). Si no se puede,
-# se baja de Hugging Face, el sitio original del modelo.
-URL_MODELO = ("https://github.com/david-francisco-orquera/archivador-digital/releases/download/"
-              "modelo-voz/faster-whisper-small.zip")
+MODELO_ALTO = "large-v3-turbo"
+# Calidad de oído: nombre en la ventana -> modelo de voz.
+CALIDADES = {"Normal (más rápida)": MODELO, "Alta (más lenta, entiende mejor)": MODELO_ALTO}
+# Copias de los modelos de voz en GitHub (la misma red que usan las actualizaciones). Si no se puede,
+# se bajan de Hugging Face, el sitio original del modelo.
+_RELEASE_MODELOS = "https://github.com/david-francisco-orquera/archivador-digital/releases/download/modelo-voz/"
+URLS_MODELO = {MODELO: _RELEASE_MODELOS + "faster-whisper-small.zip",
+               MODELO_ALTO: _RELEASE_MODELOS + "faster-whisper-large-v3-turbo.zip"}
+URL_MODELO = URLS_MODELO[MODELO]
 COLUMNAS, FILAS, ANCHO_CELDA = 3, 3, 640
+
+UMBRAL_ESCENA = 0.30     # cuánto debe cambiar la imagen para contar como escena nueva (0 a 1)
+MAX_CRUDOS = 1500        # tope de fotogramas que se sacan antes de quitar repetidos
+MAX_FOTOS = 300          # tope final de fotogramas por video
+VENTANA_REPETIDOS = 4    # se compara con los últimos 4 guardados (una toma que vuelve no se repite)
+HUELLA = (320, 180)      # tamaño al que se achica cada cuadro para compararlo
+DIF_PIXEL = 20           # un punto "cambió" si se movió más de esto (0 a 255)
+DIF_MINIMA = 0.001       # repetido si cambió menos del 0,1 % de los puntos (solo casi idénticos)
+MAX_SENALADOS = 30
+# Frases donde el que habla señala la pantalla (sin tildes, en minúsculas).
+SENALES = (
+    "como pueden ver", "como puedes ver", "como puede ver", "como se puede ver", "como se ve",
+    "como ven", "como vemos", "se ve aqui", "pueden ver aqui", "miren", "mira aqui", "mire aqui",
+    "fijense", "fijate", "fijese", "observen", "observa aqui", "vean", "veamos aqui", "aqui tenemos",
+    "aqui esta", "aqui estan", "aqui ven", "aqui vemos", "aqui se ve", "esto de aqui", "en pantalla",
+    "aca tenemos", "aca esta", "aca ven",
+    "as you can see", "look at this", "look here", "right here", "over here", "watch this",
+    "como voces podem ver", "como podem ver", "olhem", "vejam", "aqui temos", "aqui voce ve",
+)
+# Volumen parejo y sin zumbidos graves. NO se quita "ruido": en las pruebas eso empeoró la
+# transcripción; subir las partes de voz baja sí ayudó.
+FILTRO_AUDIO = "highpass=f=80,lowpass=f=8000,dynaudnorm=f=150:g=15:p=0.9"
 
 
 @dataclass
 class Opciones:
-    cada: float = 10.0
+    cada: float = 10.0          # al menos un fotograma cada N segundos
     transcribir: bool = True
     idioma: str | None = "es"
     modelo: str = MODELO
+    escenas: bool = True        # además, uno cada vez que cambia la imagen, y sin repetidos
+    senalar: bool = True        # uno extra donde el que habla señala algo
+    subtitulos: bool = True     # usar los subtítulos del video si los trae
 
 
 def mmss(seg: float) -> str:
@@ -83,6 +120,140 @@ def fotograma(video, t: float, destino: Path) -> bool:
     return destino.exists() and destino.stat().st_size > 0
 
 
+def fotogramas_fijos(video, duracion: float, cada: float, carpeta: Path, avisar=None, parar=lambda: False):
+    """Como en la 1.0: un fotograma cada N segundos (respaldo si la búsqueda de escenas falla)."""
+    carpeta.mkdir(parents=True, exist_ok=True)
+    ts, fotos = tiempos(duracion, cada), []
+    for i, tt in enumerate(ts, start=1):
+        if parar():
+            break
+        if avisar:
+            avisar(i, len(ts), "fotogramas")
+        nombre = carpeta / f"{i:03d}_{mmss(tt).replace(':', 'm')}s.jpg"
+        if fotograma(video, tt, nombre):
+            fotos.append((tt, nombre))
+    return fotos
+
+
+def fotogramas_por_escena(video, duracion: float, piso: float, carpeta: Path,
+                          umbral: float = UMBRAL_ESCENA, maximo: int = MAX_CRUDOS):
+    """Una sola pasada de ffmpeg: un cuadro cada vez que cambia la escena y, además, al menos uno
+    cada `piso` segundos. Devuelve [(segundo, ruta)] o levanta error si algo no cuadra."""
+    carpeta.mkdir(parents=True, exist_ok=True)
+    piso = max(1.0, float(piso))
+    eleccion = f"select='isnan(prev_selected_t)+gt(scene,{umbral})+gte(t-prev_selected_t,{piso:g})'"
+    filtro = f"{eleccion},showinfo,scale='min(1280,iw)':-2"
+    plazo = max(600.0, duracion * 3)
+    codigo, texto = _correr([ffmpeg(), "-hide_banner", "-nostats", "-i", video, "-map", "0:v:0",
+                             "-vf", filtro, "-fps_mode", "vfr", "-frames:v", str(maximo), "-q:v", "3",
+                             carpeta / "%05d.jpg"], timeout=plazo)
+    archivos = sorted(carpeta.glob("[0-9][0-9][0-9][0-9][0-9].jpg"))
+    momentos = [float(x) for x in re.findall(r"Parsed_showinfo.*?pts_time:\s*(-?[\d.]+)", texto)]
+    if codigo != 0 or not archivos or len(momentos) < len(archivos):
+        for a in archivos:
+            a.unlink(missing_ok=True)
+        raise RuntimeError(f"no se pudo buscar escenas (código {codigo})")
+    fotos = []
+    for t, a in zip(momentos, archivos):
+        t = max(0.0, t)
+        nuevo = carpeta / f"{len(fotos) + 1:03d}_{mmss(t).replace(':', 'm')}s.jpg"
+        a.rename(nuevo)
+        fotos.append((t, nuevo))
+    return fotos
+
+
+def _huella(ruta: Path):
+    import numpy as np
+    from PIL import Image
+    with Image.open(ruta) as im:
+        return np.asarray(im.convert("RGB").resize(HUELLA), dtype=np.int16)
+
+
+def _cambio(a, b) -> float:
+    """Parte de los puntos (0 a 1) que cambió de verdad entre dos huellas."""
+    return float((abs(a - b).max(axis=2) > DIF_PIXEL).mean())
+
+
+def quitar_repetidos(fotos: list[tuple[float, Path]], minimo: float = DIF_MINIMA,
+                     ventana: int = VENTANA_REPETIDOS) -> tuple[list[tuple[float, Path]], int, list]:
+    """Borra los cuadros casi idénticos a alguno de los últimos `ventana` que se guardaron.
+    Así una pantalla quieta queda en un cuadro y una toma que vuelve (A-B-A) no se manda dos veces.
+    Devuelve (guardados, cuántos se quitaron, vueltas) con vueltas = [(segundo, segundo del igual)]:
+    cuando la imagen vuelve a una que ya se vio antes (no la inmediata anterior)."""
+    guardadas, huellas, quitadas, vueltas = [], [], 0, []
+    for t, ruta in fotos:
+        h = _huella(ruta)
+        if huellas:
+            recientes = list(range(max(0, len(huellas) - ventana), len(huellas)))
+            difs = [(_cambio(h, huellas[k]), k) for k in recientes]
+            dif, k = min(difs)
+            if dif < minimo:
+                ruta.unlink(missing_ok=True)
+                quitadas += 1
+                if k != len(huellas) - 1 and not (vueltas and vueltas[-1][1] == guardadas[k][0]):
+                    vueltas.append((t, guardadas[k][0]))
+                continue
+        guardadas.append((t, ruta))
+        huellas.append(h)
+    return guardadas, quitadas, vueltas
+
+
+def _reducir(fotos: list, maximo: int = MAX_FOTOS) -> list:
+    """Si quedaron demasiados cuadros, deja `maximo` repartidos parejo (y borra los demás)."""
+    if len(fotos) <= maximo:
+        return fotos
+    paso = len(fotos) / maximo
+    quedan = {int(i * paso) for i in range(maximo)}
+    salida = []
+    for i, f in enumerate(fotos):
+        if i in quedan:
+            salida.append(f)
+        else:
+            f[1].unlink(missing_ok=True)
+    return salida
+
+
+def sin_acentos(texto: str) -> str:
+    t = unicodedata.normalize("NFKD", texto.lower())
+    return "".join(c for c in t if not unicodedata.combining(c))
+
+
+def _palabras(texto: str) -> list[str]:
+    return re.findall(r"[a-z0-9ñ]+", sin_acentos(texto))
+
+
+def momentos_senalados(segs: list, maximo: int = MAX_SENALADOS) -> list[tuple[float, str]]:
+    """Segundos donde el que habla señala algo ("como pueden ver", "miren"...), con la frase.
+    Con el tiempo de cada palabra va justo al final de la frase; si no, se calcula dentro de la frase."""
+    frases = [s.split() for s in SENALES]
+    hallados = []
+    for seg in segs:
+        a, b, texto = seg[0], seg[1], seg[2]
+        palabras = seg[3] if len(seg) > 3 and seg[3] else None
+        if palabras:
+            fichas = []  # (palabra limpia, fin)
+            for p0, p1, w in palabras:
+                for x in _palabras(w):
+                    fichas.append((x, p1))
+        else:
+            todas = _palabras(texto)
+            n = max(1, len(todas))
+            fichas = [(x, a + (b - a) * (i + 1) / n) for i, x in enumerate(todas)]
+        solo = [x for x, _ in fichas]
+        for frase in frases:
+            k = len(frase)
+            for i in range(len(solo) - k + 1):
+                if solo[i:i + k] == frase:
+                    hallados.append((round(fichas[i + k - 1][1] + 0.5, 2), " ".join(frase)))
+    hallados.sort()
+    salida = []
+    for t, f in hallados:
+        if salida and t - salida[-1][0] < 2.0:
+            continue
+        salida.append((t, f))
+    return salida[:maximo]
+
+
 def _fuente(tam: int):
     from PIL import ImageFont
     for f in ("arialbd.ttf", "arial.ttf", "DejaVuSans-Bold.ttf", "DejaVuSans.ttf"):
@@ -96,27 +267,29 @@ def _fuente(tam: int):
         return ImageFont.load_default()
 
 
-def mosaicos(fotos: list[tuple[float, Path]], carpeta: Path) -> list[tuple[float, float, Path]]:
-    """Hojas de 3x3 fotogramas con el minuto en amarillo arriba a la izquierda."""
+def mosaicos(fotos: list, carpeta: Path) -> list[tuple[float, float, Path]]:
+    """Hojas de 3x3 fotogramas con el minuto en amarillo arriba a la izquierda. Un fotograma
+    (segundo, ruta, True) es donde el que habla señala algo: su minuto va en rojo con "SEÑALA"."""
     from PIL import Image, ImageDraw
     carpeta.mkdir(parents=True, exist_ok=True)
     letra, hechos, por_hoja = _fuente(28), [], COLUMNAS * FILAS
     for n, ini in enumerate(range(0, len(fotos), por_hoja), start=1):
         grupo = fotos[ini:ini + por_hoja]
         imgs = []
-        for t, ruta in grupo:
+        for f in grupo:
+            t, ruta, senala = f[0], f[1], bool(len(f) > 2 and f[2])
             with Image.open(ruta) as im:
                 im = im.convert("RGB")
-                imgs.append((t, im.resize((ANCHO_CELDA, max(1, int(im.height * ANCHO_CELDA / im.width))))))
-        alto = max(im.height for _, im in imgs)
+                imgs.append((t, senala, im.resize((ANCHO_CELDA, max(1, int(im.height * ANCHO_CELDA / im.width))))))
+        alto = max(im.height for _, _, im in imgs)
         hoja = Image.new("RGB", (COLUMNAS * ANCHO_CELDA, ((len(imgs) + COLUMNAS - 1) // COLUMNAS) * alto), "white")
         dib = ImageDraw.Draw(hoja)
-        for k, (t, im) in enumerate(imgs):
+        for k, (t, senala, im) in enumerate(imgs):
             x, y = (k % COLUMNAS) * ANCHO_CELDA, (k // COLUMNAS) * alto
             hoja.paste(im, (x, y))
-            etiqueta = f" {mmss(t)} "
-            dib.rectangle(dib.textbbox((x + 6, y + 6), etiqueta, font=letra), fill="black")
-            dib.text((x + 6, y + 6), etiqueta, fill="yellow", font=letra)
+            etiqueta = f" {mmss(t)} SEÑALA " if senala else f" {mmss(t)} "
+            dib.rectangle(dib.textbbox((x + 6, y + 6), etiqueta, font=letra), fill="red" if senala else "black")
+            dib.text((x + 6, y + 6), etiqueta, fill="white" if senala else "yellow", font=letra)
         a, b = grupo[0][0], grupo[-1][0]
         ruta = carpeta / f"mosaico_{n:02d}_{mmss(a).replace(':', 'm')}_a_{mmss(b).replace(':', 'm')}.jpg"
         hoja.save(ruta, quality=85)
@@ -124,13 +297,92 @@ def mosaicos(fotos: list[tuple[float, Path]], carpeta: Path) -> list[tuple[float
     return hechos
 
 
-def sacar_audio(video, destino: Path) -> str:
-    """'' si salió bien; si no, el motivo."""
-    _, err = _correr([ffmpeg(), "-hide_banner", "-loglevel", "error", "-y", "-i", video,
-                      "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", destino])
-    if destino.exists() and destino.stat().st_size > 1000:
-        return ""
+def sacar_audio(video, destino: Path, limpiar: bool = True) -> str:
+    """'' si salió bien; si no, el motivo. Con `limpiar` empareja el volumen y quita zumbidos graves
+    (si ese filtro falla, se saca el audio tal cual)."""
+    err = ""
+    for filtro in ([FILTRO_AUDIO, None] if limpiar else [None]):
+        destino.unlink(missing_ok=True)
+        cmd = [ffmpeg(), "-hide_banner", "-loglevel", "error", "-y", "-i", video, "-map", "0:a:0", "-vn"]
+        if filtro:
+            cmd += ["-af", filtro]
+        _, err = _correr(cmd + ["-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", destino])
+        if destino.exists() and destino.stat().st_size > 1000:
+            return ""
     return err.strip()[:300] or "no se pudo sacar el audio"
+
+
+# ------------------------------------------------------------------ subtítulos que trae el video
+_TIEMPO = r"(?:(\d+):)?(\d{1,2}):(\d{2})[,.](\d{1,3})"
+
+
+def _seg(h, m, s, ms) -> float:
+    return int(h or 0) * 3600 + int(m) * 60 + int(s) + int((ms or "0").ljust(3, "0")[:3]) / 1000
+
+
+def leer_subtitulos(ruta: Path) -> list[tuple[float, float, str]]:
+    """Lee un .srt o .vtt: [(inicio, fin, texto)] sin etiquetas de formato."""
+    texto = Path(ruta).read_text(encoding="utf-8-sig", errors="replace").replace("\r", "")
+    salida = []
+    for bloque in re.split(r"\n\s*\n", texto):
+        lineas = [x for x in bloque.split("\n") if x.strip()]
+        for i, linea in enumerate(lineas):
+            m = re.search(_TIEMPO + r"\s*-->\s*" + _TIEMPO, linea)
+            if m:
+                g = m.groups()
+                dicho = " ".join(lineas[i + 1:])
+                dicho = re.sub(r"<[^>]+>|\{[^}]*\}", "", dicho).strip()
+                if dicho:
+                    salida.append((_seg(*g[:4]), _seg(*g[4:]), re.sub(r"\s+", " ", dicho)))
+                break
+    salida.sort()
+    # las líneas idénticas seguidas (subtítulos que se repiten al desplazarse) van una sola vez
+    limpio = []
+    for s in salida:
+        if limpio and limpio[-1][2] == s[2]:
+            limpio[-1] = (limpio[-1][0], s[1], s[2])
+        else:
+            limpio.append(s)
+    return limpio
+
+
+_IDIOMAS_3 = {"es": ("spa", "es", "esp"), "en": ("eng", "en"), "pt": ("por", "pt", "pob")}
+
+
+def subtitulos_del_video(video, carpeta: Path, idioma: str | None) -> tuple[list, str]:
+    """Busca subtítulos: primero un .srt/.vtt al lado del video (mismo nombre), después una pista
+    de texto dentro del video. Devuelve (segmentos, de dónde salieron) o ([], '')."""
+    v = Path(video)
+    junto = sorted(p for p in v.parent.glob(glob_escape(v.stem) + ".*")
+                   if p.suffix.lower() in (".srt", ".vtt") and p.is_file())
+    if idioma:
+        junto.sort(key=lambda p: 0 if any(f".{x}." in p.name.lower() for x in _IDIOMAS_3.get(idioma, ())) else 1)
+    for p in junto:
+        try:
+            segs = leer_subtitulos(p)
+        except OSError:
+            continue
+        if segs:
+            return segs, f"subtítulos del archivo {p.name}"
+    _, info = _correr([ffmpeg(), "-hide_banner", "-i", video], timeout=60)
+    pistas = re.findall(r"Stream #\d+:\d+(?:\[\w+\])?(?:\((\w+)\))?: Subtitle: (\w+)", info)
+    texto_ok = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
+    orden = [i for i, (_, c) in enumerate(pistas) if c.lower() in texto_ok]
+    if idioma:
+        orden.sort(key=lambda i: 0 if pistas[i][0].lower() in _IDIOMAS_3.get(idioma, ()) else 1)
+    for i in orden:
+        destino = carpeta / f"subtitulos_pista{i + 1}.srt"
+        _correr([ffmpeg(), "-hide_banner", "-loglevel", "error", "-y", "-i", video, "-map", f"0:s:{i}",
+                 "-c:s", "srt", destino], timeout=120)
+        if destino.exists():
+            segs = leer_subtitulos(destino)
+            if segs:
+                return segs, f"subtítulos que trae el video (pista {i + 1})"
+    return [], ""
+
+
+def glob_escape(texto: str) -> str:
+    return re.sub(r"([\[\]*?])", r"[\1]", texto)
 
 
 def video_prueba(carpeta: Path) -> Path:
@@ -153,12 +405,13 @@ def modelo_listo(modelo: str = MODELO) -> bool:
     return (d / "model.bin").exists() and (d / "config.json").exists()
 
 
-def bajar_modelo(avisar=None, modelo: str = MODELO, url: str = URL_MODELO) -> Path:
+def bajar_modelo(avisar=None, modelo: str = MODELO, url: str | None = None) -> Path:
     """Baja el modelo una sola vez a esta computadora (no a Documentos). Primero de GitHub; si no se
     puede, de Hugging Face. Devuelve la carpeta o levanta el error con los dos motivos."""
     destino = carpeta_modelo(modelo)
     if modelo_listo(modelo):
         return destino
+    url = url or URLS_MODELO.get(modelo, URL_MODELO)
     errores = []
     tmp = Path(tempfile.mkdtemp(prefix="modelo_"))
     try:
@@ -208,7 +461,9 @@ def cargar_modelo(carpeta: Path):
     from faster_whisper import WhisperModel
     clave = str(carpeta)
     if clave not in _modelos:
-        _modelos[clave] = WhisperModel(clave, device="cpu", compute_type="int8")
+        # La mitad de los hilos del procesador (más que eso no acelera y traba la compu).
+        hilos = max(4, (os.cpu_count() or 4) // 2)
+        _modelos[clave] = WhisperModel(clave, device="cpu", compute_type="int8", cpu_threads=hilos)
     return _modelos[clave]
 
 
@@ -225,23 +480,81 @@ def leer_wav(wav: Path):
     return np.frombuffer(datos, dtype=np.int16).astype(np.float32) / 32768.0
 
 
+def _inventado(seg) -> bool:
+    """Frases que el modelo de voz suele inventar en silencios o música."""
+    t = sin_acentos(seg.text)
+    if "amara.org" in t or "subtitulos realizados por" in t or "subtitulado por" in t:
+        return True
+    return (getattr(seg, "no_speech_prob", 0) or 0) > 0.6 and (getattr(seg, "avg_logprob", 0) or 0) < -1.0
+
+
 def transcribir(wav: Path, carpeta_mod: Path, idioma: str | None, avisar=None, parar=lambda: False):
-    """Lista de (inicio, fin, texto) e idioma detectado."""
+    """Lista de (inicio, fin, texto, palabras) e idioma detectado. palabras = [(inicio, fin, palabra)].
+
+    Ajustes para oír mejor: no se arrastra el texto anterior (evita que repita frases en bucle),
+    filtro de silencios más suave (no corta el final de las frases) y se quitan frases inventadas."""
     m = cargar_modelo(carpeta_mod)
     audio = leer_wav(wav)
+    base = dict(language=idioma, beam_size=5, condition_on_previous_text=False, word_timestamps=True)
     try:
-        segs, info = m.transcribe(audio, language=idioma, vad_filter=True, beam_size=5)
+        segs, info = m.transcribe(audio, vad_filter=True,
+                                  vad_parameters=dict(min_silence_duration_ms=500, speech_pad_ms=400), **base)
     except Exception:  # noqa: BLE001 - sin filtro de silencios si ese paso falla
-        segs, info = m.transcribe(audio, language=idioma, beam_size=5)
+        segs, info = m.transcribe(audio, **base)
     total = max(1, int(info.duration or 1))
-    salida = []
+    salida, anterior, repetidas = [], None, 0
     for s in segs:
         if parar():
             break
-        salida.append((s.start, s.end, s.text.strip()))
         if avisar:
             avisar(min(total, int(s.end)), total, "Transcribiendo el audio, segundos")
+        texto = s.text.strip()
+        if not texto or _inventado(s):
+            continue
+        repetidas = repetidas + 1 if texto == anterior else 0
+        anterior = texto
+        if repetidas >= 2:  # la misma frase 3 veces seguidas: el modelo se trabó
+            continue
+        palabras = [(w.start, w.end, w.word.strip()) for w in (s.words or [])]
+        salida.append((s.start, s.end, texto, palabras))
     return salida, info.language
+
+
+def para_claude(nombre: str, duracion: float, op: Opciones, fotos: list, quitadas: int, senalados: list,
+                mos: list, segs: list, origen: str, nota: str, vueltas: list | None = None) -> str:
+    """El texto que se sube a Claude: cada mosaico con lo que se dijo en ese tramo."""
+    if op.escenas:
+        como = (f"cuando cambia la imagen y al menos uno cada {op.cada:g} segundos; "
+                f"se quitaron {quitadas} repetidos")
+    else:
+        como = f"uno cada {op.cada:g} segundos"
+    lineas = [f"VIDEO: {nombre}", f"Duración: {mmss(duracion)}",
+              f"Fotogramas: {len(fotos)} ({como})"]
+    if op.senalar and segs:
+        lineas.append(f"Fotogramas donde el que habla señala algo: {len(senalados)} (minuto en rojo con SEÑALA)")
+    lineas.append(f"Texto: {origen}" if origen else f"Texto: {nota}")
+    lineas += ["", "CÓMO LEERLO: cada bloque es una imagen de la carpeta mosaicos (hasta 9 fotogramas, "
+               "con el minuto en amarillo) y lo que se dijo mientras se ven esos fotogramas.", ""]
+    for k, (a, b, ruta) in enumerate(mos):
+        desde = 0.0 if k == 0 else a
+        hasta = mos[k + 1][0] if k + 1 < len(mos) else duracion + 1
+        cuadros = [f for f in fotos if a <= f[0] <= b]
+        marcas = ", ".join(mmss(f[0]) + (" (señala)" if len(f) > 2 and f[2] else "") for f in cuadros)
+        lineas.append(f"=== {ruta.name}  ({mmss(a)} a {mmss(b)}) ===")
+        lineas.append(f"Fotogramas: {marcas}")
+        hasta_img = mos[k + 1][0] if k + 1 < len(mos) else duracion + 1
+        for tv, igual in vueltas or []:
+            if a <= tv < hasta_img:
+                lineas.append(f"En {mmss(tv)} la imagen vuelve a ser la misma de {mmss(igual)} (no se repite el fotograma).")
+        dichos = [x for x in segs if desde <= x[0] < hasta]
+        if dichos:
+            lineas += [f"[{mmss(x[0])} - {mmss(x[1])}] {x[2]}" for x in dichos]
+        elif segs:
+            lineas.append("(No se habla en este tramo.)")
+        lineas.append("")
+    if not segs:
+        lineas += ["TEXTO DEL VIDEO:", nota]
+    return "\n".join(lineas).rstrip() + "\n"
 
 
 # ------------------------------------------------------------------ todo junto
@@ -250,57 +563,95 @@ def procesar_video(video, op: Opciones, t=None) -> dict:
     video = str(video)
     avisar = (lambda i, n, x: t.avisar(i, n, f"{Path(video).name}: {x}")) if t is not None else None
     parar = (lambda: t.parar) if t is not None else (lambda: False)
-    res = {"video": Path(video).name, "carpeta": None, "fotos": 0, "mosaicos": [], "frases": 0, "nota": ""}
+    res = {"video": Path(video).name, "carpeta": None, "fotos": 0, "mosaicos": [], "frases": 0, "nota": "",
+           "repetidos": 0, "senalados": 0, "origen": ""}
     dur, con_audio = info_video(video)
     if not dur:
         res["nota"] = "No se pudo leer como video."
         return res
     salida = carpeta_salida(video)
     res["carpeta"] = salida
-    ts = tiempos(dur, op.cada)
-    fotos = []
-    for i, tt in enumerate(ts, start=1):
-        if parar():
-            return res
-        if avisar:
-            avisar(i, len(ts), "fotogramas")
-        nombre = salida / "fotogramas" / f"{i:03d}_{mmss(tt).replace(':', 'm')}s.jpg"
-        nombre.parent.mkdir(exist_ok=True)
-        if fotograma(video, tt, nombre):
-            fotos.append((tt, nombre))
-    res["fotos"] = len(fotos)
-    res["mosaicos"] = mosaicos(fotos, salida / "mosaicos") if fotos else []
+    carpeta_fotos = salida / "fotogramas"
 
-    lineas, nota = [], ""
+    # 1) fotogramas: por escena y sin repetidos (si eso falla, uno cada N segundos como antes)
+    fotos, quitadas, vueltas = [], 0, []
+    if op.escenas:
+        if avisar:
+            avisar(0, 0, "Buscando los cambios de imagen...")
+        try:
+            fotos = fotogramas_por_escena(video, dur, op.cada, carpeta_fotos)
+            if avisar:
+                avisar(0, 0, "Quitando fotogramas repetidos...")
+            fotos, quitadas, vueltas = quitar_repetidos(fotos)
+            fotos = _reducir(fotos)
+        except Exception:  # noqa: BLE001
+            fotos, quitadas, vueltas = [], 0, []
+    if not fotos:
+        op = Opciones(**{**op.__dict__, "escenas": False})
+        fotos = fotogramas_fijos(video, dur, op.cada, carpeta_fotos, avisar, parar)
+    if parar():
+        return res
+    res["repetidos"] = quitadas
+
+    # 2) texto: subtítulos del video si los trae; si no, transcripción del audio
+    segs, origen, nota = [], "", ""
     if not op.transcribir:
         nota = "(No se pidió transcribir el audio.)"
-    elif not con_audio:
-        nota = "(El video no tiene audio.)"
     else:
-        wav = salida / "audio.wav"
-        error = sacar_audio(video, wav)
-        if error:
-            nota = f"(No se pudo sacar el audio: {error})"
-        else:
+        if op.subtitulos:
             try:
-                carpeta_mod = bajar_modelo(avisar, op.modelo)
-                if avisar:
-                    avisar(0, 0, "Cargando el modelo de voz...")
-                segs, _ = transcribir(wav, carpeta_mod, op.idioma, avisar, parar)
-                lineas = [f"[{mmss(a)} - {mmss(b)}] {txt}" for a, b, txt in segs if txt]
-                if not lineas:
-                    nota = "(No se reconoció voz en el audio.)"
-            except Exception as e:  # noqa: BLE001
-                nota = f"(La transcripción falló: {e}. El audio quedó en audio.wav.)"
+                segs, origen = subtitulos_del_video(video, salida, op.idioma)
+            except Exception:  # noqa: BLE001
+                segs, origen = [], ""
+        if not segs:
+            if not con_audio:
+                nota = "(El video no tiene audio.)"
+            else:
+                wav = salida / "audio.wav"
+                error = sacar_audio(video, wav)
+                if error:
+                    nota = f"(No se pudo sacar el audio: {error})"
+                else:
+                    try:
+                        carpeta_mod = bajar_modelo(avisar, op.modelo)
+                        if avisar:
+                            avisar(0, 0, "Cargando el modelo de voz...")
+                        segs, _ = transcribir(wav, carpeta_mod, op.idioma, avisar, parar)
+                        origen = f"transcrito del audio (modelo de voz {op.modelo})" if segs else ""
+                        if not segs:
+                            nota = "(No se reconoció voz en el audio.)"
+                    except Exception as e:  # noqa: BLE001
+                        nota = f"(La transcripción falló: {e}. El audio quedó en audio.wav.)"
+    if parar():
+        return res
+
+    # 3) un fotograma extra donde el que habla señala algo
+    senalados = []
+    if op.senalar and segs:
+        for i, (tt, _frase) in enumerate(momentos_senalados(segs), start=1):
+            tt = min(tt, max(0.0, dur - 0.3))
+            cerca = [k for k, f in enumerate(fotos) if abs(f[0] - tt) <= 1.0]
+            if cerca:
+                k = cerca[0]
+                fotos[k] = (fotos[k][0], fotos[k][1], True)
+            else:
+                nombre = carpeta_fotos / f"senala_{i:02d}_{mmss(tt).replace(':', 'm')}s.jpg"
+                if not fotograma(video, tt, nombre):
+                    continue
+                fotos.append((tt, nombre, True))
+            senalados.append(tt)
+        fotos.sort(key=lambda f: f[0])
+    res["fotos"], res["senalados"], res["origen"] = len(fotos), len(senalados), origen
+
+    # 4) mosaicos y los textos
+    res["mosaicos"] = mosaicos(fotos, salida / "mosaicos") if fotos else []
+    lineas = [f"[{mmss(x[0])} - {mmss(x[1])}] {x[2]}" for x in segs]
     res["frases"], res["nota"] = len(lineas), nota
     (salida / "transcripcion.txt").write_text("\n".join(lineas) or nota, encoding="utf-8")
-
-    texto = [f"VIDEO: {Path(video).name}", f"Duración: {mmss(dur)}",
-             f"Fotogramas: uno cada {op.cada:g} segundos ({len(fotos)} en total)", "",
-             "MOSAICOS (cada uno trae hasta 9 fotogramas, con el minuto en amarillo):"]
-    texto += [f"  {r.name}  ->  {mmss(a)} a {mmss(b)}" for a, b, r in res["mosaicos"]]
-    texto += ["", "TRANSCRIPCIÓN DEL AUDIO:"] + (lineas or [nota])
-    (salida / "PARA_CLAUDE.txt").write_text("\n".join(texto), encoding="utf-8")
+    (salida / "PARA_CLAUDE.txt").write_text(
+        para_claude(Path(video).name, dur, op, fotos, quitadas, senalados, res["mosaicos"], segs, origen, nota,
+                    vueltas),
+        encoding="utf-8")
     return res
 
 

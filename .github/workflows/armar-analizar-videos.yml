@@ -46,21 +46,37 @@ jobs:
       - name: Instalar librerias de Python
         run: python -m pip install -r requisitos_armado.txt faster-whisper==1.2.1 imageio-ffmpeg==0.8.2
 
-      # El modelo de voz se publica UNA vez en las Releases de este repo (modelo-voz): el programa lo baja
+      # Los modelos de voz se publican UNA vez en las Releases de este repo (modelo-voz): el programa los baja
       # de ahi la primera vez (misma red que las actualizaciones) y, si no puede, de Hugging Face.
-      - name: Publicar el modelo de voz (si todavia no esta)
+      # small = oido Normal; large-v3-turbo = oido Alto (desde la 1.1).
+      - name: Publicar los modelos de voz (si todavia no estan)
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $modelos = @{ "small" = "Systran/faster-whisper-small"; "large-v3-turbo" = "mobiuslabsgmbh/faster-whisper-large-v3-turbo" }
           gh release view modelo-voz *> $null
-          if ($LASTEXITCODE -eq 0) { Write-Output "El modelo de voz ya esta publicado."; exit 0 }
-          python -c "from huggingface_hub import snapshot_download; snapshot_download('Systran/faster-whisper-small', local_dir='faster-whisper-small')"
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          Remove-Item -Recurse -Force faster-whisper-small\.cache -ErrorAction SilentlyContinue
-          7z a -tzip -mx=1 faster-whisper-small.zip .\faster-whisper-small\* | Out-Null
-          "{0:N0} MB" -f ((Get-Item faster-whisper-small.zip).Length / 1MB)
-          gh release create modelo-voz faster-whisper-small.zip --title "Modelo de voz (faster-whisper small)" --notes "Modelo de voz que usa Analizar videos (Systran/faster-whisper-small, licencia MIT). No se descarga a mano: el programa lo baja solo la primera vez." --latest=false
+          $hay = ($LASTEXITCODE -eq 0)
+          $subidos = @()
+          if ($hay) { $subidos = gh release view modelo-voz --json assets --jq ".assets[].name" }
+          foreach ($m in $modelos.Keys) {
+            $zip = "faster-whisper-$m.zip"
+            if ($subidos -contains $zip) { Write-Output "$zip ya esta publicado."; continue }
+            $dir = "faster-whisper-$m"
+            python -c "import sys; from huggingface_hub import snapshot_download; snapshot_download(sys.argv[1], local_dir=sys.argv[2])" $modelos[$m] $dir
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            Remove-Item -Recurse -Force "$dir\.cache" -ErrorAction SilentlyContinue
+            7z a -tzip -mx=1 $zip ".\$dir\*" | Out-Null
+            "{0}: {1:N0} MB" -f $zip, ((Get-Item $zip).Length / 1MB)
+            if (-not $hay) {
+              gh release create modelo-voz $zip --title "Modelos de voz (faster-whisper)" --notes "Modelos de voz que usa Analizar videos: small (Systran/faster-whisper-small, MIT) y large-v3-turbo (mobiuslabsgmbh/faster-whisper-large-v3-turbo, MIT). No se descargan a mano: el programa los baja solo la primera vez." --latest=false
+              $hay = $true
+            } else {
+              gh release upload modelo-voz $zip --clobber
+            }
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            Remove-Item -Recurse -Force $dir, $zip
+          }
 
       - name: Pruebas
         shell: pwsh
@@ -73,11 +89,20 @@ jobs:
           DESCARGAS_LECTURA: ${{ secrets.DESCARGAS_LECTURA }}
         run: python ${{ env.CARPETA }}/empaquetar.py
 
-      - name: Probar el paquete (diagnostico sin Python, transcribiendo de verdad)
+      - name: Probar el paquete (diagnostico sin Python, transcribiendo de verdad con los dos modelos)
         shell: pwsh
         env:
           DIAG_VOZ: "1"
+          DIAG_MODELOS: "small,large-v3-turbo"
+          DIAG_PALABRA: "bridge"
         run: |
+          # Una frase en ingles dicha por la voz de Windows (no hay voces en espanol en el servidor).
+          Add-Type -AssemblyName System.Speech
+          $voz = New-Object System.Speech.Synthesis.SpeechSynthesizer
+          $env:DIAG_WAV = "$env:RUNNER_TEMP\voz.wav"
+          $voz.SetOutputToWaveFile($env:DIAG_WAV)
+          $voz.Speak("Good morning. As you can see, the bridge inspection is finished and the report is ready.")
+          $voz.Dispose()
           $app = "$env:CARPETA\dist_usb\$env:EXE"
           $p = Start-Process "$app\$env:EXE.exe" -ArgumentList "--diagnostico", "--silencioso" -Wait -PassThru
           Get-Content "$app\logs\diagnostico.txt"

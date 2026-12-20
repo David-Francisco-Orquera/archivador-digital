@@ -23,17 +23,21 @@ ETIQUETA = "analizar-videos"
 LEEME = f"""{NOMBRE.upper()} {VERSION} (portable)
 
 PARA QUE SIRVE
-Saca fotogramas de un video cada cierto tiempo, los junta en mosaicos de 9 con el minuto marcado
-y transcribe el audio. El resultado se sube a Claude para que analice el video.
+Saca un fotograma cada vez que cambia la imagen (y al menos uno cada cierto tiempo), quita los
+repetidos, saca uno extra cuando el que habla dice "como pueden ver" o "miren", los junta en
+mosaicos de 9 con el minuto marcado y transcribe el audio (o usa los subtitulos del video si los
+trae). PARA_CLAUDE.txt pone cada mosaico junto a lo que se dijo en ese tramo.
 
 USO
 1. Doble clic en {EXE}.exe (no instala nada; no necesita Python).
 2. Elija o arrastre los videos a la ventana (o arrástrelos encima del .exe).
-3. Elija cada cuántos segundos sacar un fotograma (10 por defecto) y pulse Analizar.
+3. Elija cada cuántos segundos sacar al menos un fotograma (10 por defecto), el oído para
+   transcribir (Normal o Alto, que entiende mejor pero tarda más) y pulse Analizar.
 4. Se abre la carpeta del resultado en Documentos\\{NOMBRE}. Suba a Claude el archivo
    PARA_CLAUDE.txt y las imágenes de la carpeta mosaicos.
 
-La primera vez que transcribe baja el modelo de voz (unos 460 MB) y lo deja en esta computadora;
+La primera vez que transcribe baja el modelo de voz (Normal unos 460 MB, Alto unos 1.600 MB) y lo
+deja en esta computadora;
 las siguientes veces funciona sin internet. Si no se puede bajar, igual salen los fotogramas.
 
 ACTUALIZAR
