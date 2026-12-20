@@ -27,8 +27,9 @@ EXTENSIONES = (".mp4", ".mov", ".avi", ".mkv", ".wmv", ".m4v", ".webm", ".3gp", 
 IDIOMAS = {"Español": "es", "Inglés": "en", "Portugués": "pt", "Detectar solo": None}
 MODELO = "small"
 MODELO_ALTO = "large-v3-turbo"
-# Calidad de oído: nombre en la ventana -> modelo de voz.
-CALIDADES = {"Normal (más rápida)": MODELO, "Alta (más lenta, entiende mejor)": MODELO_ALTO}
+# Calidad de oído: nombre en la ventana -> modelo de voz. El Alto va primero (es el que se usa si no
+# se elige otro): en las pruebas se equivocó en la mitad de palabras que el Normal y tardó solo ~1,4 veces más.
+CALIDADES = {"Alta (entiende mejor)": MODELO_ALTO, "Normal (más rápida, baja menos)": MODELO}
 # Copias de los modelos de voz en GitHub (la misma red que usan las actualizaciones). Si no se puede,
 # se bajan de Hugging Face, el sitio original del modelo.
 _RELEASE_MODELOS = "https://github.com/david-francisco-orquera/archivador-digital/releases/download/modelo-voz/"
@@ -65,7 +66,7 @@ class Opciones:
     cada: float = 10.0          # al menos un fotograma cada N segundos
     transcribir: bool = True
     idioma: str | None = "es"
-    modelo: str = MODELO
+    modelo: str = MODELO_ALTO
     escenas: bool = True        # además, uno cada vez que cambia la imagen, y sin repetidos
     senalar: bool = True        # uno extra donde el que habla señala algo
     subtitulos: bool = True     # usar los subtítulos del video si los trae
@@ -613,11 +614,19 @@ def procesar_video(video, op: Opciones, t=None) -> dict:
                     nota = f"(No se pudo sacar el audio: {error})"
                 else:
                     try:
-                        carpeta_mod = bajar_modelo(avisar, op.modelo)
+                        usado = op.modelo
+                        try:
+                            carpeta_mod = bajar_modelo(avisar, usado)
+                        except Exception as e_alto:  # noqa: BLE001 - si el Alto no baja, se usa el Normal
+                            if usado == MODELO:
+                                raise
+                            usado = MODELO
+                            carpeta_mod = bajar_modelo(avisar, usado)
+                            res["aviso"] = f"No se pudo bajar el oído Alto ({e_alto}); se usó el Normal."
                         if avisar:
                             avisar(0, 0, "Cargando el modelo de voz...")
                         segs, _ = transcribir(wav, carpeta_mod, op.idioma, avisar, parar)
-                        origen = f"transcrito del audio (modelo de voz {op.modelo})" if segs else ""
+                        origen = f"transcrito del audio (modelo de voz {usado})" if segs else ""
                         if not segs:
                             nota = "(No se reconoció voz en el audio.)"
                     except Exception as e:  # noqa: BLE001

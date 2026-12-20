@@ -74,8 +74,7 @@ class Ventana(vq.VentanaBase):
             "y las imágenes de la carpeta mosaicos.\n\nSaca un fotograma cada vez que cambia la imagen (sin "
             "repetidos), uno extra cuando el que habla dice \"como pueden ver\" o \"miren\", y si el video trae "
             "subtítulos los usa en vez de transcribir.\n\nLa primera vez que transcribe baja el modelo de voz "
-            "y lo guarda en esta computadora: el Normal pesa unos 460 MB y el Alto unos 1.600 MB (entiende "
-            "mejor, pero tarda más).")
+            "y lo guarda en esta computadora: el oído Alto pesa unos 1.430 MB y el Normal unos 460 MB.")
         self.cuerpo.addWidget(self.registro, 1)
 
         for a in sys.argv[1:]:
@@ -138,6 +137,8 @@ class Ventana(vq.VentanaBase):
                               f"Frases: {r['frases']}")
                 if r.get("origen"):
                     lineas.append(f"Texto: {r['origen']}")
+                if r.get("aviso"):
+                    lineas.append(r["aviso"])
                 lineas.append(f"Carpeta: {r['carpeta']}")
                 self.ultima = r["carpeta"]
             if r["nota"]:

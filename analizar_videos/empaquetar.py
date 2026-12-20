@@ -32,11 +32,11 @@ USO
 1. Doble clic en {EXE}.exe (no instala nada; no necesita Python).
 2. Elija o arrastre los videos a la ventana (o arrástrelos encima del .exe).
 3. Elija cada cuántos segundos sacar al menos un fotograma (10 por defecto), el oído para
-   transcribir (Normal o Alto, que entiende mejor pero tarda más) y pulse Analizar.
+   transcribir (Alto por defecto, entiende mejor; Normal es más rápido) y pulse Analizar.
 4. Se abre la carpeta del resultado en Documentos\\{NOMBRE}. Suba a Claude el archivo
    PARA_CLAUDE.txt y las imágenes de la carpeta mosaicos.
 
-La primera vez que transcribe baja el modelo de voz (Normal unos 460 MB, Alto unos 1.600 MB) y lo
+La primera vez que transcribe baja el modelo de voz (Alto unos 1.430 MB, Normal unos 460 MB) y lo
 deja en esta computadora;
 las siguientes veces funciona sin internet. Si no se puede bajar, igual salen los fotogramas.
 

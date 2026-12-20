@@ -152,3 +152,23 @@ def test_audio_limpio(tmp_path):
     assert nucleo.sacar_audio(v, tmp_path / "b.wav", limpiar=False) == ""
     assert len(nucleo.leer_wav(tmp_path / "a.wav")) == len(nucleo.leer_wav(tmp_path / "b.wav"))
     assert nucleo.URLS_MODELO[nucleo.MODELO_ALTO].endswith("faster-whisper-large-v3-turbo.zip")
+
+
+def test_si_el_oido_alto_no_baja_usa_el_normal(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANALIZAR_VIDEOS_DATOS", str(tmp_path / "trabajo"))
+    from app import nucleo
+    v = _video_colores(tmp_path, audio=True, nombre="sin red.mp4")
+    pedidos = []
+
+    def bajar(avisar=None, modelo=nucleo.MODELO, url=None):
+        pedidos.append(modelo)
+        if modelo == nucleo.MODELO_ALTO:
+            raise RuntimeError("sin red")
+        return tmp_path
+
+    monkeypatch.setattr(nucleo, "bajar_modelo", bajar)
+    monkeypatch.setattr(nucleo, "transcribir", lambda *a, **k: ([(1.0, 3.0, "miren la obra", [])], "es"))
+    r = nucleo.procesar_video(v, nucleo.Opciones(cada=3))
+    assert pedidos == [nucleo.MODELO_ALTO, nucleo.MODELO] and "se usó el Normal" in r["aviso"]
+    texto = (r["carpeta"] / "PARA_CLAUDE.txt").read_text(encoding="utf-8")
+    assert "modelo de voz small" in texto and "miren la obra" in texto
