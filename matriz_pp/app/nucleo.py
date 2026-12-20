@@ -477,4 +477,6 @@ def datos_web(p: Proyecto) -> dict:
             "con_contratos": bool(p.ruta_contratos), "fuentes": FU.lista(p), "otras_hojas": otras,
             "fi_clasificado": p.fi_clasificado, "areas": K.areas(p.fi_clasificado),
             "convenios_web": [{k: c.get(k) for k in ("fecha", "codigo", "parroquia", "relacion", "titulo", "ids",
-                                                     "es_pp", "obras", "tipo")} for c in p.convenios_web]}
+                                                     "es_pp", "obras", "tipo", "monto", "plazo_dias", "desde", "hasta",
+                                                     "para_que", "cuadra", "valor_matriz", "suscrito_con")}
+                              for c in p.convenios_web]}

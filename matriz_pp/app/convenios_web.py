@@ -158,9 +158,40 @@ def _codigos_matriz(p) -> dict:
     return out
 
 
-def vincular(datos: dict, p) -> list[dict]:
-    """Los convenios que nombran una de sus parroquias, con qué es cada uno. «es_pp» = está en sus matrices o FI."""
+def para_que(titulo: str) -> str:
+    """Lo que dice el título después de «PARA» (la mayoría dice ahí en qué se usa el dinero)."""
+    m = re.search(r"\bPARA\b\s+(.*)$", str(titulo or ""), re.I | re.S)
+    return re.sub(r"\s+", " ", m.group(1)).strip(" .\"“”") if m else ""
+
+
+def dinero(v: float) -> str:
+    """88627.97 -> «88.627,97» (como se escribe en Ecuador)."""
+    return f"{v:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _comparar(v: dict, obras_por_id: dict) -> None:
+    """Monto del convenio contra el valor de esas obras en su matriz (el año del convenio; si no hay, el total)."""
+    if v.get("monto") is None or not v.get("ids"):
+        v["cuadra"] = ""
+        return
+    os_ = [obras_por_id[i] for i in v["ids"] if i in obras_por_id]
+    del_anio = sum(float(o.valores.get(v["anio"]) or 0) for o in os_)
+    total = sum(float(x or 0) for o in os_ for x in o.valores.values())
+    valor, cual = (del_anio, str(v["anio"])) if del_anio else (total, "todos los años")
+    v["valor_matriz"], v["valor_matriz_de"] = round(valor, 2), cual
+    if not valor:
+        v["cuadra"] = "La matriz no tiene valor para esa obra"
+    elif abs(valor - v["monto"]) <= 1:
+        v["cuadra"] = "Coincide"
+    else:
+        v["cuadra"] = f"No coincide: la matriz tiene $ {dinero(valor)} ({cual})"
+
+
+def vincular(datos: dict, p, fichas: dict | None = None) -> list[dict]:
+    """Los convenios que nombran una de sus parroquias, con qué es cada uno. «es_pp» = está en sus matrices o FI.
+    Con la ficha y el PDF de cada uno (si ya se bajaron): monto, plazo, fechas, para qué es y si cuadra con la matriz."""
     convenios = (datos or {}).get("convenios") or []
+    fichas = leer_fichas() if fichas is None else fichas
     if not convenios or p is None:
         return []
     parroquias = p.parroquias() if hasattr(p, "parroquias") else sorted({o.parroquia for o in p.obras})
@@ -168,6 +199,7 @@ def vincular(datos: dict, p) -> list[dict]:
     obras = {}
     for o in getattr(p, "obras", None) or []:
         obras.setdefault(o.parroquia, []).append(o)
+    por_id = {o.id: o for o in getattr(p, "obras", None) or [] if hasattr(o, "id")}
     fis = []                                  # (parroquia como la escribe el FI, archivo, obra)
     for r in getattr(p, "fi_clasificado", None) or []:
         for f in r.get("filas") or []:
@@ -198,6 +230,11 @@ def vincular(datos: dict, p) -> list[dict]:
                              fi=del_fi[1])
                 else:
                     v["relacion"] = "No está en sus matrices ni en los FI (no parece del PP)"
+        f = fichas.get(clave_de(c)) or {}
+        v.update({k: f.get(k) for k in ("monto", "plazo", "plazo_dias", "desde", "hasta", "suscrito_con", "objeto",
+                                         "pdf", "aviso")})
+        v["para_que"] = v.get("objeto") or para_que(c["titulo"])
+        _comparar(v, por_id)
         out.append(v)
     out.sort(key=lambda v: (not v["es_pp"], v["parroquia"], v["fecha"]))
     return out
@@ -218,8 +255,11 @@ def para_sercop(convenios_pp: list[dict], descripcion: str, parroquia_pista: str
 
 # ------------------------------------------------------------------ Excel
 COLS = [("Año", "anio", 6), ("Fecha", "fecha", 11), ("Parroquia", "parroquia", 16), ("Código", "codigo", 15),
-        ("¿Qué es?", "relacion", 34), ("Obra en su matriz / FI", "obra", 40), ("Tipo", "tipo", 18),
-        ("Título del convenio (página del Municipio)", "titulo", 90)]
+        ("¿Qué es?", "relacion", 30), ("Obra en su matriz / FI", "obra", 36),
+        ("Monto del convenio", "monto", 15), ("Valor en su matriz", "valor_matriz", 15), ("¿Cuadra?", "cuadra", 30),
+        ("Plazo (días)", "plazo_dias", 9), ("Desde", "desde", 11), ("Hasta", "hasta", 11),
+        ("Suscrito con", "suscrito_con", 26), ("Para qué es el dinero", "para_que", 70), ("Tipo", "tipo", 18),
+        ("Título del convenio (página del Municipio)", "titulo", 70), ("PDF", "pdf", 30)]
 
 
 def excel(vinculados: list[dict], destino: Path, datos: dict | None = None) -> Path:
@@ -238,10 +278,17 @@ def excel(vinculados: list[dict], destino: Path, datos: dict | None = None) -> P
     cab = fila
     for v in pp + otros:
         fila += 1
-        d = {**v, "obra": "; ".join(v.get("obras") or []) + (f" ({v['fi']})" if v.get("fi") else "")}
+        d = {**v, "obra": "; ".join(v.get("obras") or []) + (f" ({v['fi']})" if v.get("fi") else ""),
+             "pdf": Path(v["pdf"]).name if v.get("pdf") else (v.get("aviso") or "")}
         for j, (_t, k, _a) in enumerate(COLS, 1):
-            F._celda(ws, fila, j, d.get(k), fondo=None if v["es_pp"] else F.REVISAR[1],
-                     negrita=k == "codigo", centro=k in ("anio", "fecha"))
+            fondo = None if v["es_pp"] else F.REVISAR[1]
+            if k == "cuadra" and str(d.get(k) or "").startswith("No coincide"):
+                fondo = "FDECEC"
+            F._celda(ws, fila, j, d.get(k), fondo=fondo, negrita=k == "codigo",
+                     formato=F.DINERO if k in ("monto", "valor_matriz") else None,
+                     centro=k in ("anio", "fecha", "desde", "hasta", "plazo_dias"))
+            if k == "pdf" and v.get("pdf"):
+                ws.cell(fila, j).hyperlink = Path(v["pdf"]).as_uri()
     F._fin_tabla(ws, cab, len(COLS), len(pp) + len(otros), col_fija=4)
     destino = Path(destino)
     destino.mkdir(parents=True, exist_ok=True)
@@ -285,15 +332,15 @@ window.__cw = window.__cw || (function () {
     return null;
   }
   return {
-    poner(anio) {
+    poner(anio, frase) {
       const ff = fila(document, "FECHA SUSCRIPCION"), ft = fila(document, "TITULO O FRASE"), fp = fila(document, "TIPO");
       if (!ff) return { ok: false, motivo: "No encontré «Fecha Suscripción»." };
-      if (ft) { const i = ft.querySelector("input"); if (i) escribir(i, ""); }
+      if (ft) { const i = ft.querySelector("input"); if (i) escribir(i, frase || ""); }
       if (fp) { const s = fp.querySelector("select"); if (s) elegir(s, "TODO"); }
       const s = ff.querySelector("select"); if (s) elegir(s, "IGUAL");
       const cajas = [...ff.querySelectorAll("input")].filter((i) => i.type !== "hidden" && visible(i));
       if (cajas.length < 3) return { ok: false, motivo: "La fecha no tiene las 3 cajas (día, mes, año)." };
-      escribir(cajas[0], ""); escribir(cajas[1], ""); escribir(cajas[2], String(anio));
+      escribir(cajas[0], ""); escribir(cajas[1], ""); escribir(cajas[2], anio ? String(anio) : "");
       return { ok: true };
     },
     buscar() {
@@ -333,6 +380,38 @@ window.__cw = window.__cw || (function () {
       const w = d.defaultView;
       if (typeof w.nm_gp_submit_rec !== "function") return false;
       w.nm_gp_submit_rec(desde); return true;
+    },
+    abrir(i) {                       // abre la ficha del convenio de la fila i (0 = la primera)
+      const d = grilla(); if (!d) return false;
+      const links = [];
+      for (const tr of d.querySelectorAll("tr")) {
+        const tds = [...tr.children].filter((x) => x.tagName === "TD");
+        if (tds.length === 3 && /^\d{1,2}\/\d{1,2}\/\d{4}$/.test(txt(tds[2]).trim())) links.push(tds[1].querySelector("a"));
+      }
+      const a = links[i]; if (!a) return false;
+      a.click(); return true;
+    },
+    ficha() {                        // «Detalle de Convenio»: etiqueta -> valor, y el enlace del PDF
+      for (const d of docs(document)) {
+        if (d === document || !/DETALLE DE CONVENIO/.test(norm(txt(d.body)))) continue;
+        const campos = {};
+        for (const tr of d.querySelectorAll("tr")) {
+          const tds = [...tr.children].filter((x) => x.tagName === "TD");
+          if (tds.length < 2) continue;
+          const k = norm(txt(tds[0])).replace(/:$/, "").trim();
+          if (k && k.length < 40 && !(k in campos)) campos[k] = txt(tds[1]).replace(/\s+/g, " ").trim();
+        }
+        const a = [...d.querySelectorAll("a")].find((x) => /\.PDF$/i.test(txt(x).trim()) || /nm_mostra_doc/.test(x.getAttribute("href") || ""));
+        return { hay: true, campos, pdf: a ? txt(a).trim() : "" };
+      }
+      return { hay: false };
+    },
+    abrirPdf() {
+      for (const d of docs(document)) {
+        const a = [...d.querySelectorAll("a")].find((x) => /nm_mostra_doc/.test(x.getAttribute("href") || "") || /\.PDF$/i.test(txt(x).trim()));
+        if (a) { a.click(); return true; }
+      }
+      return false;
     },
     pantalla() { return docs(document).map((d) => norm(txt(d.body)).slice(0, 3000)).join("\n---\n"); }
   };
@@ -398,7 +477,195 @@ class Busqueda:
         return [fila_de(f) for f in filas], total, ""
 
 
-def traer(t=None, anios=ANIOS, nav_preferido: str = "") -> dict:
+# ------------------------------------------------------------------ ficha y PDF de cada convenio
+def archivo_fichas() -> Path:
+    return carpeta() / "fichas.json"
+
+
+def leer_fichas() -> dict:
+    try:
+        return json.loads(archivo_fichas().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def guardar_fichas(fichas: dict) -> None:
+    archivo_fichas().write_text(json.dumps(fichas, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def clave_de(c: dict) -> str:
+    return c.get("clave") or f"{c.get('fecha')}|{L.norm(c.get('titulo'))[:120]}"
+
+
+def numero(texto) -> float | None:
+    """«USD $ 88.627,97 OCHENTA...» -> 88627.97 (también 88,627.97 y 20.000.00)."""
+    m = re.search(r"(\d{1,3}(?:[.,\s]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)", str(texto or ""))
+    if not m:
+        return None
+    t = m.group(1).replace(" ", "")
+    dec = re.search(r"[.,](\d{1,2})$", t)
+    entero = re.sub(r"[.,]", "", t[: dec.start()] if dec else t)
+    return round(float(entero + ("." + dec.group(1) if dec else "")), 2)
+
+
+def dias(texto) -> int | None:
+    m = re.search(r"\((\d+)\)", str(texto or "")) or re.search(r"(\d+)\s*D[IÍ]AS", str(texto or "").upper())
+    return int(m.group(1)) if m else None
+
+
+def fecha_ficha(texto) -> str:
+    m = re.search(r"(\d{1,2})[-/](\d{1,2})[-/](20\d\d)", str(texto or ""))
+    return f"{m.group(3)}-{int(m.group(2)):02d}-{int(m.group(1)):02d}" if m else ""
+
+
+def de_la_ficha(campos: dict) -> dict:
+    """Lo que dice la ficha de la página: monto, plazo, desde, hasta y con quién se firmó."""
+    g = lambda *ks: next((campos[k] for k in ks if campos.get(k)), "")   # noqa: E731
+    return {"monto": numero(g("MONTO")), "monto_texto": g("MONTO"), "plazo": g("PLAZO"), "plazo_dias": dias(g("PLAZO")),
+            "desde": fecha_ficha(g("DESDE")), "hasta": fecha_ficha(g("HASTA")),
+            "suscrito_con": g("SUSCRITO CON (NOMBRE)", "SUSCRITO CON NOMBRE")}
+
+
+_RX_CLAUSULA = re.compile(r"\bCL[AÁ]USULA\b", re.I)
+
+
+def del_texto(texto: str) -> dict:
+    """Del texto del PDF: el OBJETO (para qué es el dinero), y el monto y plazo si el PDF los dice."""
+    t = re.sub(r"[ \t]+", " ", str(texto or ""))
+    out = {"objeto": "", "monto_pdf": None, "plazo_pdf": None}
+    m = re.search(r"(?:CL[AÁ]USULA\s+[A-ZÁÉÍÓÚ]+\s*[.:\-–]*\s*)?\bOBJETO\b(?:\s+DEL\s+CONVENIO)?\s*[.:\-–]+", t, re.I)
+    if m:
+        resto = t[m.end():]
+        fin = _RX_CLAUSULA.search(resto)
+        obj = resto[: fin.start()] if fin else resto[:900]
+        out["objeto"] = re.sub(r"\s+", " ", obj).strip(" .-–:")[:900]
+    m = re.search(r"(?:MONTO|VALOR|CUANT[IÍ]A|SUMA)[^$\d]{0,120}(?:USD|US\$|\$)\s*\$?\s*([\d.,]+)", t, re.I)
+    if m:
+        out["monto_pdf"] = numero(m.group(1))
+    m = re.search(r"PLAZO[^\d(]{0,150}\(?(\d{1,4})\)?\s*D[IÍ]AS", t, re.I)
+    if m:
+        out["plazo_pdf"] = int(m.group(1))
+    return out
+
+
+def leer_pdf(ruta: Path, hojas: int = 4) -> dict:
+    """Texto de las primeras hojas (con OCR si es escaneado, como en Base de convenios) -> objeto, monto, plazo."""
+    try:
+        from piezas import leer_documentos
+        d = leer_documentos.leer(ruta)
+        if d.error:
+            return {"objeto": "", "aviso": d.error}
+        try:
+            texto = d.inicio(hojas)
+        finally:
+            d.cerrar()
+        r = del_texto(texto)
+        if not r["objeto"] and d.tipo.startswith("PDF escaneado") and not texto.strip():
+            r["aviso"] = "PDF escaneado sin lector de texto (OCR)"
+        return r
+    except Exception as e:  # noqa: BLE001
+        return {"objeto": "", "aviso": f"No se pudo leer el PDF: {e}"}
+
+
+def _ficha_y_pdf(b: "Busqueda", c: dict, inicio, descargas: Path, destino: Path) -> dict:
+    """Busca el convenio por su código (o el comienzo del título), abre su ficha, la lee y baja su PDF."""
+    inicio()
+    frase = c.get("codigo") or " ".join(c["titulo"].split()[:12])
+    r = b.js(f"window.__cw.poner(0, {json.dumps(frase)})")
+    if not r or not r.get("ok") or not b.js("window.__cw.buscar()"):
+        return {"aviso": "No se pudo buscar en la página."}
+    r = b.esperar(lambda x: x.get("vacio") or (x.get("filas") and x.get("total")), 40)
+    if not r or not r.get("filas"):
+        return {"aviso": "La página no lo encontró por su código."}
+    clave = L.norm(c["titulo"])[:80]
+    i = next((k for k, f in enumerate(r["filas"]) if L.norm(f["titulo"])[:80] == clave), 0)
+    if not b.js(f"window.__cw.abrir({i})"):
+        return {"aviso": "No se pudo abrir la ficha."}
+    fin = time.monotonic() + 40
+    f = None
+    while time.monotonic() < fin and not b.parado():
+        f = b.js("window.__cw.ficha()")
+        if f and f.get("hay") and f.get("campos"):
+            break
+        b._dormir(0.7)
+    if not f or not f.get("hay"):
+        return {"aviso": "La ficha no cargó."}
+    out = {**de_la_ficha(f["campos"]), "pdf_nombre": f.get("pdf", "")}
+    if f.get("pdf"):
+        antes = {p.name for p in descargas.glob("*")} if descargas.exists() else set()
+        eventos = getattr(b.tab, "eventos", None)
+        if isinstance(eventos, list):
+            eventos.clear()
+        if b.js("window.__cw.abrirPdf()"):
+            fin = time.monotonic() + 90
+            nuevo = None
+            while time.monotonic() < fin and not b.parado() and nuevo is None:
+                b._dormir(1)
+                listos = [p for p in descargas.glob("*") if p.name not in antes and p.suffix.lower() == ".pdf"]
+                nuevo = max(listos, key=lambda p: p.stat().st_mtime) if listos else None
+                if nuevo is None and time.monotonic() > fin - 75:      # el navegador lo mostró en vez de bajarlo
+                    nuevo = _pdf_mostrado(b, eventos, descargas)
+            if nuevo is not None:
+                destino.mkdir(parents=True, exist_ok=True)
+                nombre = rutas.nombre_archivo_seguro(c.get("codigo") or f"{c['fecha']} {c['titulo'][:60]}") + ".pdf"
+                final = destino / nombre
+                try:
+                    if final.exists():
+                        final.unlink()
+                    nuevo.replace(final)
+                    out["pdf"] = str(final)
+                    out.update({k: v for k, v in leer_pdf(final).items()})
+                except OSError as e:
+                    out["aviso"] = f"No se pudo guardar el PDF: {e}"
+            else:
+                out["aviso"] = "El PDF no se bajó a tiempo."
+    return out
+
+
+def _pdf_mostrado(b: "Busqueda", eventos, descargas: Path) -> Path | None:
+    """Si el navegador abrió el PDF en su visor (no lo bajó), lo pide otra vez desde la misma página y lo guarda."""
+    import base64
+    url = ""
+    for e in list(eventos or []):
+        r = (e.get("params") or {}).get("response") or {}
+        if e.get("method") == "Network.responseReceived" and "pdf" in str(r.get("mimeType", "")).lower():
+            url = r.get("url", "")
+    if not url:
+        return None
+    try:
+        datos = b.tab.evaluar(f"fetch({json.dumps(url)}, {{credentials: 'include'}}).then(r => r.arrayBuffer())"
+                              ".then(a => { let s = ''; const v = new Uint8Array(a); for (let i = 0; i < v.length; i++)"
+                              " s += String.fromCharCode(v[i]); return btoa(s); })", 90, promesa=True)
+    except Exception:  # noqa: BLE001
+        return None
+    if not datos:
+        return None
+    crudo = base64.b64decode(datos)
+    if not crudo.startswith(b"%PDF"):
+        return None
+    descargas.mkdir(parents=True, exist_ok=True)
+    ruta = descargas / f"visor {int(time.time())}.pdf"
+    ruta.write_bytes(crudo)
+    return ruta
+
+
+def _pdf_se_baja(perfil: Path) -> None:
+    """En el perfil del programa: que el navegador BAJE los PDF en vez de mostrarlos en su visor."""
+    pref = perfil / "Default" / "Preferences"
+    try:
+        d = json.loads(pref.read_text(encoding="utf-8")) if pref.exists() else {}
+    except (OSError, ValueError):
+        d = {}
+    d.setdefault("plugins", {})["always_open_pdf_externally"] = True
+    d.setdefault("download", {})["prompt_for_download"] = False
+    try:
+        pref.parent.mkdir(parents=True, exist_ok=True)
+        pref.write_text(json.dumps(d), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def traer(t=None, anios=ANIOS, nav_preferido: str = "", parroquias=()) -> dict:
     """Abre su navegador, baja los convenios de los años pedidos y los guarda. Devuelve un resumen."""
     from piezas import cdp
     parado = (lambda: bool(t is not None and getattr(t, "parar", False)))
@@ -406,7 +673,9 @@ def traer(t=None, anios=ANIOS, nav_preferido: str = "") -> dict:
     def aviso(texto, i=0):
         if t is not None:
             t.avisar(i, len(anios) + 1, texto)
-    nav = cdp.Navegador(rutas.carpeta_local() / "perfil_convenios", carpeta() / "bajando", nav_preferido)
+    perfil = rutas.carpeta_local() / "perfil_convenios"
+    _pdf_se_baja(perfil)
+    nav = cdp.Navegador(perfil, carpeta() / "bajando", nav_preferido)
     tab = nav.abrir()
     todos, por_anio, faltan = [], {}, []
     try:
@@ -438,7 +707,29 @@ def traer(t=None, anios=ANIOS, nav_preferido: str = "") -> dict:
                                                                    encoding="utf-8")
                 except OSError:
                     pass
+        ruta = guardar(todos, por_anio, faltan)
+        # ficha y PDF de los convenios de SUS parroquias (los que ya se leyeron antes no se repiten)
+        fichas = leer_fichas()
+        suyos = [c for c in leer(ruta).get("convenios", []) if parroquias and parroquia_en(c["titulo"], list(parroquias))]
+        pendientes = [c for c in suyos if not (fichas.get(clave_de(c)) or {}).get("monto")
+                      or not (fichas.get(clave_de(c)) or {}).get("pdf")]
+        for k, c in enumerate(pendientes, 1):
+            if parado():
+                faltan.append("fichas: se detuvo")
+                break
+            aviso(f"Ficha y PDF {k} de {len(pendientes)}: {c.get('codigo') or c['titulo'][:50]}", len(anios))
+            try:
+                fichas[clave_de(c)] = {**(fichas.get(clave_de(c)) or {}),
+                                       **_ficha_y_pdf(b, c, inicio, nav.descargas, carpeta() / "PDF"),
+                                       "leido": dt.datetime.now().isoformat(timespec="minutes")}
+            except Exception as e:  # noqa: BLE001  (un convenio raro no para a los demás)
+                fichas[clave_de(c)] = {"aviso": f"Error: {e}"}
+            guardar_fichas(fichas)
     finally:
         nav.cerrar()
     ruta = guardar(todos, por_anio, faltan)
-    return {"archivo": str(ruta), "n": len(todos), "por_anio": por_anio, "faltan": faltan}
+    fichas = leer_fichas()
+    return {"archivo": str(ruta), "n": len(todos), "por_anio": por_anio, "faltan": faltan,
+            "fichas": sum(1 for f in fichas.values() if f.get("monto") is not None),
+            "pdfs": sum(1 for f in fichas.values() if f.get("pdf")),
+            "objetos": sum(1 for f in fichas.values() if f.get("objeto"))}

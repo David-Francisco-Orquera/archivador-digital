@@ -56,5 +56,5 @@ el programa, cambia los archivos y lo vuelve a abrir. Sus datos (Documentos\\{NO
 
 if __name__ == "__main__":
     armar(Paquete(nombre=EXE, script=AQUI / "MatrizPP.pyw", carpeta=AQUI, version=VERSION, titulo=NOMBRE,
-                  leeme=LEEME, datos=[(AQUI / "web", "web")], con_tesseract=False, usa_office=True,
+                  leeme=LEEME, datos=[(AQUI / "web", "web")], con_tesseract=True, usa_office=True,
                   actualizacion={"repo": DESCARGAS, "etiqueta": ETIQUETA}))

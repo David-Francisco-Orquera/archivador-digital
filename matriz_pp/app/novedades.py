@@ -153,8 +153,11 @@ def desde_convenios(p) -> list[Novedad]:
             if _ya_dice(obs, c["codigo"]):
                 continue
             f = c["fecha"].split("-")
-            texto = (f"Convenio {c['codigo']} del {f[2]}/{f[1]}/{f[0]} (página del Municipio)" if len(f) == 3
-                     else f"Convenio {c['codigo']} (página del Municipio)")
+            texto = (f"Convenio {c['codigo']} del {f[2]}/{f[1]}/{f[0]}" if len(f) == 3 else f"Convenio {c['codigo']}")
+            if c.get("monto") is not None:
+                from .convenios_web import dinero
+                texto += f" por $ {dinero(c['monto'])}" + (f", {c['plazo_dias']} días" if c.get("plazo_dias") else "")
+            texto += " (página del Municipio)"
             out.append(Novedad(_clave("CONVENIO", oid, anio, c["codigo"]), oid, o.parroquia, o.hoja, o.fila, anio,
                                o.obra, "Convenio", texto, obs))
     return out

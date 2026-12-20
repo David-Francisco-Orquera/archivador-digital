@@ -1271,3 +1271,66 @@ def test_convenios_recorre_todas_las_paginas(tmp_path):
     assert len(CW.leer(ruta)["convenios"]) == 60                              # sin repetidos
     vacia = _PaginaConvenios(total=0)
     assert CW.Busqueda(vacia, dormir=lambda s: None).anio(2099, lambda: None)[:2] == ([], 0)
+
+
+def test_convenios_ficha_y_texto_del_pdf():
+    from app import convenios_web as CW
+    assert CW.numero("USD $ 88.627,97 OCHENTA Y OCHO MIL") == 88627.97
+    assert CW.numero("20.000.00 USD") == 20000.0 and CW.numero("$ 1,250.50") == 1250.5
+    f = CW.de_la_ficha({"MONTO": "USD $ 88.627,97 OCHENTA", "PLAZO": "QUINIENTOS DÍAS (500)", "DESDE": "24-11-2025",
+                        "HASTA": "08-04-2027", "SUSCRITO CON (NOMBRE)": "GADP RURAL DE LA CAROLINA"})
+    assert (f["monto"], f["plazo_dias"], f["desde"], f["hasta"]) == (88627.97, 500, "2025-11-24", "2027-04-08")
+    assert f["suscrito_con"] == "GADP RURAL DE LA CAROLINA"
+    texto = ("CLÁUSULA PRIMERA.- ANTECEDENTES: bla bla.\nCLÁUSULA SEGUNDA.- OBJETO: El presente convenio tiene por "
+             "objeto transferir recursos al GAD parroquial para el adoquinado de la vía Cuajara - Inviola.\n"
+             "CLÁUSULA TERCERA.- MONTO: El valor del convenio es de USD $ 88.627,97 incluido IVA. "
+             "CLÁUSULA CUARTA.- PLAZO: El plazo es de quinientos (500) días.")
+    d = CW.del_texto(texto)
+    assert d["objeto"].startswith("El presente convenio tiene por objeto transferir") and "Inviola" in d["objeto"]
+    assert d["monto_pdf"] == 88627.97 and d["plazo_pdf"] == 500
+    assert CW.para_que("CONVENIO NRO. 1 ENTRE X Y LA CAROLINA, PARA LA EJECUCIÓN DEL ADOQUINADO") == "LA EJECUCIÓN DEL ADOQUINADO"
+
+
+def test_convenios_monto_contra_la_matriz(datos):
+    from app import convenios_web as CW
+    from app import nucleo
+    wb = openpyxl.load_workbook(datos["parroquias"])
+    wb["PRUEBA NORTE"]["F5"] = "DA-UEC-2099-001 CONSORCIO FICTICIO ACTA PROVISIONAL CONVENIO 003-PSM-2099"
+    wb.save(datos["parroquias"])
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
+    conv = _convenios_prueba()
+    por = {c["codigo"]: c for c in conv["convenios"]}
+    fichas = {CW.clave_de(por["007-PS-2099"]): {"monto": 500.0, "plazo_dias": 60, "objeto": "Cubierta de la cancha"},
+              CW.clave_de(por["003-PSM-2099"]): {"monto": 2500.0}}
+    v = {c["codigo"]: c for c in CW.vincular(conv, p, fichas)}
+    assert v["007-PS-2099"]["cuadra"] == "Coincide" and v["007-PS-2099"]["para_que"] == "Cubierta de la cancha"
+    assert v["003-PSM-2099"]["cuadra"].startswith("No coincide: la matriz tiene $ 3.000,00")
+    assert v["009-PSM-2099"]["cuadra"] == "" and v["009-PSM-2099"]["para_que"].startswith("LA ORGANIZACIÓN")
+
+
+def test_convenios_abre_la_ficha_y_baja_el_pdf(tmp_path, monkeypatch):
+    from app import convenios_web as CW
+    bajadas = tmp_path / "bajando"
+    bajadas.mkdir()
+
+    class Pagina(_PaginaConvenios):
+        def evaluar(self, expr, espera=20):
+            llamada = expr.rsplit(";", 1)[-1]
+            if "abrir(" in llamada and "abrirPdf" not in llamada:
+                self.en_ficha = True
+                return True
+            if "ficha(" in llamada:
+                return {"hay": True, "pdf": "CONVENIO 7.pdf", "campos": {"MONTO": "USD $ 500,00", "PLAZO": "60 DÍAS",
+                                                                          "DESDE": "01-02-2099", "HASTA": "02-04-2099"}} \
+                    if getattr(self, "en_ficha", False) else {"hay": False}
+            if "abrirPdf(" in llamada:
+                (bajadas / "archivo_x.pdf").write_bytes(b"%PDF-1.4 prueba")
+                return True
+            return super().evaluar(expr, espera)
+
+    monkeypatch.setattr(CW, "leer_pdf", lambda ruta: {"objeto": "La cubierta de la cancha", "aviso": ""})
+    b = CW.Busqueda(Pagina(total=1), dormir=lambda s: None)
+    c = CW.fila_de({"titulo": "CONVENIO NRO. 001-PSM-2099 PARROQUIA X", "fecha": "01/02/2099"})
+    r = CW._ficha_y_pdf(b, c, lambda: None, bajadas, tmp_path / "PDF")
+    assert (r["monto"], r["plazo_dias"], r["objeto"]) == (500.0, 60, "La cubierta de la cancha")
+    assert Path(r["pdf"]).name == "001-PSM-2099.pdf" and Path(r["pdf"]).exists()

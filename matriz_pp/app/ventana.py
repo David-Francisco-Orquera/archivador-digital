@@ -933,12 +933,16 @@ class Ventana(vq.VentanaBase):
     # ------------------------------------------------------------------ convenios de la página del Municipio
     def traer_convenios(self):
         if not self.pregunta("Se abrirá su navegador en la página del Municipio (Documentos legales › Convenios) y el "
-                             "programa buscará los convenios de 2023, 2024, 2025 y 2026, año por año.\n\nSolo lee la "
-                             "lista: no cambia nada en la página. Puede seguir usando la computadora.\n\n¿Seguimos?"):
+                             "programa buscará los convenios de 2023, 2024, 2025 y 2026, año por año. De los de sus "
+                             "parroquias abre la ficha (monto, plazo, fechas) y baja el PDF para leer para qué es el "
+                             "dinero. La primera vez puede tardar bastante; las siguientes solo lee lo nuevo.\n\nSolo "
+                             "lee: no cambia nada en la página. Puede seguir usando la computadora.\n\n¿Seguimos?"):
             return
+        parroquias = self.proy.parroquias() if self.proy is not None else []
         self.tarjetas["convenios"].boton.setEnabled(False)
         self.tarjetas["convenios"].poner(False, "Buscando en la página del Municipio... mire la ventana del navegador")
-        self.en_segundo_plano(convenios_web.traer, al_terminar=self._convenios_listos, al_fallar=self._convenios_fallo)
+        self.en_segundo_plano(convenios_web.traer, parroquias=parroquias, al_terminar=self._convenios_listos,
+                              al_fallar=self._convenios_fallo)
 
     def _convenios_fallo(self, mensaje: str):
         self.tarjetas["convenios"].boton.setEnabled(True)
@@ -950,6 +954,10 @@ class Ventana(vq.VentanaBase):
         self.refrescar_tarjetas()
         anios = ", ".join(f"{a}: {v['leidos']}" for a, v in (res.get("por_anio") or {}).items())
         txt = f"Listo: {res['n']} convenios en la página del Municipio ({anios})."
+        if res.get("fichas"):
+            txt += (f"\n\nDe los de sus parroquias: {res['fichas']} fichas leídas (monto, plazo y fechas), "
+                    f"{res.get('pdfs', 0)} PDF bajados a Documentos\\MatrizPP\\Convenios\\PDF y {res.get('objetos', 0)} "
+                    "con el objeto (para qué es el dinero) leído del PDF.")
         if res.get("faltan"):
             txt += ("\n\nNo se pudo leer todo:\n- " + "\n- ".join(res["faltan"]) + "\n\nVuelva a pulsar «Traer de "
                     "la página...». Lo que vio el programa quedó en Documentos\\MatrizPP\\Convenios.")
@@ -962,6 +970,9 @@ class Ventana(vq.VentanaBase):
             self._poner_resumen(self.proy)
             conv = self.proy.convenios_web
             pp = sum(1 for c in conv if c["es_pp"])
+            dif = sum(1 for c in conv if str(c.get("cuadra") or "").startswith("No coincide"))
+            if dif:
+                txt += f"\n\n{dif} convenios tienen un monto distinto al de su matriz (en rojo en el Excel de convenios)."
             txt += (f"\n\nDe sus parroquias: {len(conv)}. De obras de su matriz o de un FI: {pp}. Los demás "
                     "(fiestas, clubes...) no son del Presupuesto Participativo.\n\nYa se usan para cruzar SmartGob y "
                     "el SERCOP. Pulse «Excel de convenios» para verlos.")
