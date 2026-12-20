@@ -36,7 +36,7 @@ class Ventana(vq.VentanaBase):
         self.cuerpo.addWidget(self.lista)
 
         op = QHBoxLayout()
-        op.addWidget(QLabel("Un fotograma cada"))
+        op.addWidget(QLabel("Fotogramas al cambiar la imagen y al menos uno cada"))
         self.cada = QSpinBox()
         self.cada.setRange(1, 300)
         self.cada.setValue(10)
@@ -53,6 +53,14 @@ class Ventana(vq.VentanaBase):
         op.addStretch(1)
         self.cuerpo.addLayout(op)
 
+        op2 = QHBoxLayout()
+        op2.addWidget(QLabel("Oído para transcribir:"))
+        self.calidad = QComboBox()
+        self.calidad.addItems(list(nucleo.CALIDADES))
+        op2.addWidget(self.calidad)
+        op2.addStretch(1)
+        self.cuerpo.addLayout(op2)
+
         fila2 = QHBoxLayout()
         self.b_analizar = self.boton("Analizar", self.analizar, fila2)
         self.boton("Abrir resultados", self.abrir_resultados, fila2)
@@ -63,8 +71,10 @@ class Ventana(vq.VentanaBase):
         self.registro.setReadOnly(True)
         self.registro.setPlainText(
             "1. Elija o arrastre los videos.\n2. Pulse Analizar.\n3. Suba a Claude el archivo PARA_CLAUDE.txt "
-            "y las imágenes de la carpeta mosaicos.\n\nLa primera vez que transcribe baja el modelo de voz "
-            "(unos 460 MB) y lo guarda en esta computadora.")
+            "y las imágenes de la carpeta mosaicos.\n\nSaca un fotograma cada vez que cambia la imagen (sin "
+            "repetidos), uno extra cuando el que habla dice \"como pueden ver\" o \"miren\", y si el video trae "
+            "subtítulos los usa en vez de transcribir.\n\nLa primera vez que transcribe baja el modelo de voz "
+            "y lo guarda en esta computadora: el oído Alto pesa unos 1.430 MB y el Normal unos 460 MB.")
         self.cuerpo.addWidget(self.registro, 1)
 
         for a in sys.argv[1:]:
@@ -106,7 +116,8 @@ class Ventana(vq.VentanaBase):
         if self.ocupado():
             return self.aviso("Ya está trabajando, espere a que termine.")
         op = nucleo.Opciones(cada=float(self.cada.value()), transcribir=self.audio.isChecked(),
-                             idioma=nucleo.IDIOMAS[self.idioma.currentText()])
+                             idioma=nucleo.IDIOMAS[self.idioma.currentText()],
+                             modelo=nucleo.CALIDADES[self.calidad.currentText()])
         self.b_analizar.setEnabled(False)
         self.registro.setPlainText("Trabajando... el avance se ve abajo.")
         self.en_segundo_plano(nucleo.procesar, videos, op, al_terminar=self.mostrar, al_fallar=self.fallo)
@@ -121,8 +132,13 @@ class Ventana(vq.VentanaBase):
         for r in resultados:
             lineas.append(f"=== {r['video']} ===")
             if r["carpeta"]:
-                lineas.append(f"Fotogramas: {r['fotos']}   Mosaicos: {len(r['mosaicos'])}   "
-                              f"Frases transcritas: {r['frases']}")
+                lineas.append(f"Fotogramas: {r['fotos']} (repetidos quitados: {r.get('repetidos', 0)}, "
+                              f"donde señala: {r.get('senalados', 0)})   Mosaicos: {len(r['mosaicos'])}   "
+                              f"Frases: {r['frases']}")
+                if r.get("origen"):
+                    lineas.append(f"Texto: {r['origen']}")
+                if r.get("aviso"):
+                    lineas.append(r["aviso"])
                 lineas.append(f"Carpeta: {r['carpeta']}")
                 self.ultima = r["carpeta"]
             if r["nota"]:
@@ -146,7 +162,9 @@ def diagnostico(silencioso: bool) -> int:
     dg.prueba("Leer duración y audio", lambda: nucleo.info_video(v)[0] and nucleo.info_video(v)[1])
     r = dg.prueba("Fotogramas y mosaicos", lambda: nucleo.procesar_video(
         v, nucleo.Opciones(cada=5, transcribir=False)))
-    dg.prueba("5 fotogramas, 1 mosaico", lambda: bool(r) and r["fotos"] == 5 and len(r["mosaicos"]) == 1)
+    dg.prueba("Fotogramas por escena y mosaico", lambda: bool(r) and 1 <= r["fotos"] <= 6
+              and len(r["mosaicos"]) == 1 and "cuando cambia la imagen" in
+              (r["carpeta"] / "PARA_CLAUDE.txt").read_text(encoding="utf-8"))
     dg.prueba("Sacar el audio", lambda: nucleo.sacar_audio(v, tmp / "a.wav") == "")
 
     def _motor_voz():
@@ -154,12 +172,23 @@ def diagnostico(silencioso: bool) -> int:
         import faster_whisper  # noqa: F401
         return f"ctranslate2 {ctranslate2.__version__}"
     dg.prueba("Motor de voz", _motor_voz)
-    if os.environ.get("DIAG_VOZ") == "1":  # solo en GitHub: baja el modelo y transcribe de verdad
-        def _transcribir():
-            mod = nucleo.bajar_modelo(url=os.environ.get("DIAG_URL_MODELO", nucleo.URL_MODELO))
-            segs, idioma = nucleo.transcribir(tmp / "a.wav", mod, None)
-            return f"modelo listo, idioma {idioma}, {len(segs)} frases"
-        dg.prueba("Transcribir con el modelo de voz", _transcribir)
+    if os.environ.get("DIAG_VOZ") == "1":  # solo en GitHub: baja los modelos y transcribe de verdad
+        # DIAG_WAV: una frase dicha por la voz de Windows; DIAG_PALABRA: una palabra que debe salir.
+        wav_voz = os.environ.get("DIAG_WAV")
+        palabra = os.environ.get("DIAG_PALABRA", "").lower()
+        for modelo in os.environ.get("DIAG_MODELOS", nucleo.MODELO).split(","):
+            def _transcribir(modelo=modelo):
+                mod = nucleo.bajar_modelo(modelo=modelo)
+                origen = Path(wav_voz) if wav_voz else tmp / "a.wav"
+                if wav_voz:
+                    nucleo.sacar_audio(str(origen), tmp / f"voz_{modelo}.wav")
+                    origen = tmp / f"voz_{modelo}.wav"
+                segs, idioma = nucleo.transcribir(origen, mod, "en" if wav_voz else None)
+                texto = " ".join(s[2] for s in segs)
+                if palabra and palabra not in texto.lower():
+                    raise AssertionError(f"no se oyó '{palabra}': {texto}")
+                return f"idioma {idioma}, {len(segs)} frases: {texto[:120]}"
+            dg.prueba(f"Transcribir con el modelo {modelo}", _transcribir)
     else:
         dg.prueba("Modelo de voz en esta PC", lambda: "listo" if nucleo.modelo_listo()
                   else "se baja la primera vez que transcribe", obligatoria=False)
