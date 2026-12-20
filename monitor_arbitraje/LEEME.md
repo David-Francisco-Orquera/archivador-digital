@@ -26,6 +26,7 @@ La primera vez pide poner la clave en `/opt/monitor_arbitraje/.env` (con `nano`)
 - `monitor-arbitraje revisar`: clave, créditos y próximos partidos
 - `monitor-arbitraje ligas`: ligas disponibles para `config.json`
 - `monitor-arbitraje informe 2026-12-20`: informe de ese día (Excel en `/opt/monitor_arbitraje/datos/informes`)
+- `monitor-arbitraje registro`: registro acumulado de todas las surebets ya jugadas y cuánto se habría ganado (también va en el informe diario, hoja "Registro acumulado", y con `/registro` en Telegram)
 - `monitor-arbitraje estado` / `registro`: si está corriendo y sus últimos mensajes
 
 ## Probar

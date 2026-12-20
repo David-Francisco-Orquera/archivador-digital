@@ -84,7 +84,7 @@ COL_LECTURAS = [("Lectura (Ecuador)", 19), ("Liga", 26), ("Motivo", 40), ("Parti
                 ("Quedan", 9), ("Error", 50)]
 
 
-def guardar(res: list[Resultado], lecturas: list, ruta: Path, huecos: list | None = None) -> Path:
+def guardar(res: list[Resultado], lecturas: list, ruta: Path, huecos: list | None = None, extra=None) -> Path:
     sure, amarillas = [], set()
     for r in res:
         p = r.partido
@@ -112,6 +112,8 @@ def guardar(res: list[Resultado], lecturas: list, ruta: Path, huecos: list | Non
     if huecos is not None:
         filas = [[pc, hora_ec(a), hora_ec(b), round((b - a).total_seconds() / 3600, 1)] for pc, a, b in huecos]
         hojas.insert(2, excel.Hoja("Casas de Ecuador sin datos", COL_HUECOS, filas))
+    if extra is not None:
+        hojas.insert(1, extra)
     return excel.guardar(hojas, ruta)
 
 
