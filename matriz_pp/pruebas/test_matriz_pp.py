@@ -1380,6 +1380,7 @@ def test_convenios_sin_ficha_se_avisa_y_solo_se_abren_los_del_pp(datos, tmp_path
             pass
     abiertos = []
     monkeypatch.setattr(cdp, "Navegador", Nav)
+    monkeypatch.setattr(CW.Busqueda, "js", lambda self, c, espera=20: True)   # sin esperar a una página real
     monkeypatch.setattr(CW, "_ficha_y_pdf", lambda b, c, *a: abiertos.append(c["codigo"]) or {"monto": 500.0, "v": CW.VERSION_FICHA})
     solo_pp = lambda lista: [x for x in CW.vincular({"convenios": lista}, p, fichas={}) if x["es_pp"]]  # noqa: E731
     r = CW.traer(anios=(2099,), elegir=solo_pp, solo_fichas=True)
@@ -1511,3 +1512,55 @@ def test_convenios_parroquia_y_obra_por_el_objeto_del_pdf(datos):
                                "suscrito_con": f"GAD PARROQUIAL {o.parroquia}"}}
     v = CW.vincular({"convenios": [c]}, p, fichas)
     assert v and v[0]["parroquia"] == o.parroquia and v[0]["es_pp"], v
+
+
+def test_convenios_modo_directo_sin_tocar_el_formulario(tmp_path, monkeypatch):
+    """David 21/12: «no se ha movido de ahí» (el formulario no buscaba). Ahora la lista, la ficha y el PDF se piden
+    como los pide la página (sitio ficticio tipo ScriptCase), sin escribir ni pulsar nada."""
+    import base64
+    from app import convenios_web as CW
+    from piezas import cdp, scriptcase, scriptcase_prueba
+    srv, base = scriptcase_prueba.arrancar()
+    try:
+        cli = scriptcase.Cliente()
+
+        class Tab:                      # imita la página: el fetch lo hace Python con cookies y Referer
+            def llamar(self, *a, **k):
+                return {}
+
+            def evaluar(self, expr, espera=20, promesa=False):
+                import json as _j
+                import re as _re
+                m = _re.search(r"\}\)\((.*)\)$", expr, _re.S)
+                url, cuerpo, ref = _j.loads("[" + m.group(1) + "]")
+                datos = None if cuerpo is None else __import__("urllib.parse").parse.parse_qsl(cuerpo, keep_blank_values=True)
+                b, tipo = cli(url, datos, ref)
+                return {"b64": base64.b64encode(b).decode(), "tipo": tipo, "estado": 200}
+
+        class Nav:
+            def __init__(self, *a, **k):
+                self.descargas = tmp_path / "bajando"
+
+            def abrir(self):
+                return Tab()
+
+            def cerrar(self):
+                pass
+        monkeypatch.setattr(cdp, "Navegador", Nav)
+        monkeypatch.setattr(CW, "carpeta", lambda: tmp_path)
+        monkeypatch.setattr(CW, "URL", base + "/sigm8/search_ad_convenio_lectura/")
+        monkeypatch.setattr(CW.Busqueda, "js", lambda self, c, espera=20: True)
+        monkeypatch.setattr(CW, "leer_pdf", lambda ruta: {"objeto": "Adoquinado de la calle", "aviso": ""})
+        quiero = [d for d in scriptcase_prueba.DOCS if d["fecha"].endswith("/2025")][:3]
+        elegir = lambda lista: [c for c in lista if c["titulo"] in {d["titulo"] for d in quiero}]  # noqa: E731
+        monkeypatch.setattr(CW, "orden_fichas", lambda lista, e, p: e(lista))
+        r = CW.traer(anios=(2024, 2025), elegir=elegir)
+        n = sum(1 for d in scriptcase_prueba.DOCS if d["fecha"][-4:] in ("2024", "2025"))
+        assert r["n"] == n and not r["faltan"], r
+        assert r["abiertos"] == 3 and r["pdfs"] == 3 and r["objetos"] == 3
+        f = CW.leer_fichas()[CW.clave_de(CW.fila_de(quiero[0]))]
+        assert f["monto"] and f["como"] == "directo" and "_doc.php" in f["link"]
+        assert "LISTA directa" in (tmp_path / "bitacora PDF.txt").read_text(encoding="utf-8")
+    finally:
+        srv.shutdown()
+        srv.server_close()

@@ -854,6 +854,120 @@ def _pdf_en_visor(perfil: Path) -> None:
 INTENTOS_PDF = 3
 
 
+# ------------------------------------------------------------------ modo directo (3.37): sin tocar el formulario
+# David 21/12: «no se ha movido de ahí» (foto: el formulario sin año y la lista de siempre, 1 a 10 de 3754). El
+# programa escribía en las cajitas y pulsaba «Buscar», pero la página no buscaba. Ahora, desde la misma página
+# abierta en su navegador (así responde desde Ecuador y con su sesión), se le piden los datos como los pide la
+# propia página (pieza scriptcase: lista completa de 1000 en 1000, ficha y PDF), sin escribir ni pulsar nada.
+_JS_PEDIR = r"""
+(async (url, cuerpo, ref) => {
+  try {
+    const op = { method: cuerpo === null ? "GET" : "POST", credentials: "include", referrerPolicy: "unsafe-url" };
+    if (cuerpo !== null) { op.body = cuerpo; op.headers = { "Content-Type": "application/x-www-form-urlencoded" }; }
+    try { if (ref && new URL(ref, location.href).origin === location.origin) op.referrer = new URL(ref, location.href).href; } catch (e) {}
+    const r = await fetch(url, op);
+    const v = new Uint8Array(await r.arrayBuffer()); let s = "";
+    for (let i = 0; i < v.length; i += 0x8000) s += String.fromCharCode.apply(null, v.subarray(i, i + 0x8000));
+    return { b64: btoa(s), tipo: r.headers.get("content-type") || "", estado: r.status };
+  } catch (e) { return { error: String(e) }; }
+})"""
+
+
+def pedir_en_pagina(tab, espera: float = 120):
+    """pedir(url, datos, referente) -> (bytes, tipo) hecho por la página abierta en el navegador (pieza scriptcase)."""
+    import base64
+    import urllib.parse
+    from piezas import scriptcase
+
+    def pedir(url, datos=None, referente=""):
+        cuerpo = urllib.parse.urlencode(datos) if datos is not None else None
+        r = tab.evaluar(f"{_JS_PEDIR}({json.dumps(url)}, {json.dumps(cuerpo)}, {json.dumps(referente)})",
+                        espera, promesa=True)
+        if not isinstance(r, dict):
+            raise scriptcase.ErrorSitio("La página no respondió.")
+        if r.get("error"):
+            raise scriptcase.ErrorSitio(f"La página no pudo pedir los datos ({r['error']}).")
+        if int(r.get("estado") or 200) >= 400:
+            raise scriptcase.ErrorSitio(f"El sitio respondió con error {r.get('estado')}.")
+        return base64.b64decode(r.get("b64") or ""), str(r.get("tipo") or "")
+    return pedir
+
+
+def _fila_scriptcase(f: dict) -> dict:
+    from piezas import scriptcase
+    campo = lambda palabra: next((v for k, v in f.items() if not k.startswith("_") and palabra in k), "")  # noqa: E731
+    return fila_de({"titulo": scriptcase.titulo_de(f), "fecha": campo("fecha"), "tipo": campo("tipo")})
+
+
+def lista_directa(sb, anios, aviso=lambda t: None, parado=lambda: False) -> tuple[list[dict], dict, int]:
+    """Toda la lista de convenios (1000 por pedido) -> (convenios de los años pedidos, por año, total)."""
+    todos, total = [], 0
+    for filas, total in sb.paginas(parado):
+        todos += [_fila_scriptcase(f) for f in filas]
+        aviso(f"Lista de convenios: {len(todos)} de {total}")
+    if total and len(todos) < total and not parado():
+        raise RuntimeError(f"Se leyeron {len(todos)} de {total} convenios.")
+    elegidos = [c for c in todos if c["anio"] in set(anios)]
+    por_anio = {str(a): {"pagina": sum(1 for c in elegidos if c["anio"] == a),
+                         "leidos": sum(1 for c in elegidos if c["anio"] == a)} for a in anios}
+    return elegidos, por_anio, total
+
+
+def ficha_directa(sb, fila_sc: dict, pedir) -> dict:
+    """Ficha + PDF de una fila de la página actual de la lista (sin abrir nada en pantalla)."""
+    from piezas import scriptcase
+    f = sb.ficha(fila_sc)
+    campos = {L.norm(e): v for e, v in f.campos}
+    out = {**de_la_ficha(campos), "pdf_nombre": f.archivo or ("PDF" if f.pdf else ""), "v": VERSION_FICHA}
+    if not f.pdf:
+        return out
+    out["link"] = f.pdf
+    try:
+        crudo, tipo = pedir(f.pdf, None, f.pdf.split("?")[0].rsplit("/", 1)[0] + "/")
+    except scriptcase.ErrorSitio as e:
+        _bitacora(f"{codigo_de(f.titulo)}: SIN PDF (directo) — {e}")
+        return {**out, "aviso": f"No se pudo leer el PDF: {e}"}
+    if not crudo.startswith(b"%PDF"):
+        _bitacora(f"{codigo_de(f.titulo)}: SIN PDF (directo) — llegó {tipo or 'otra cosa'} ({len(crudo) // 1024} KB)")
+        return {**out, "aviso": "No se pudo leer el PDF: el sitio devolvió una página en vez del PDF."}
+    _bitacora(f"{codigo_de(f.titulo) or f.titulo[:60]}: PDF leído directo ({len(crudo) // 1024} KB)")
+    return {**out, "como": "directo", **_leido(crudo)}
+
+
+def fichas_directas(sb, pedir, pendientes: list[dict], fichas: dict, aviso, parado, faltan: list) -> None:
+    """Abre las fichas pendientes en orden de prioridad: por cada grupo se recorre la lista (1000 por página) y se
+    abren las de esa página (los enlaces solo valen para la página mostrada)."""
+    orden = {clave_de(c): i for i, c in enumerate(pendientes)}
+    grupos = [set(list(orden)[i:i + 200]) for i in range(0, len(orden), 200)]
+    hechas = 0
+    for grupo in grupos:
+        for filas, _total in sb.paginas(parado):
+            for fs in filas:
+                if parado():
+                    faltan.append("fichas: se detuvo")
+                    return
+                c = _fila_scriptcase(fs)
+                k = clave_de(c)
+                if k not in grupo:
+                    continue
+                grupo.discard(k)
+                hechas += 1
+                aviso(f"Ficha y PDF {hechas} de {len(orden)}: {c.get('codigo') or c['titulo'][:50]}")
+                previa = fichas.get(k) or {}
+                try:
+                    nueva = ficha_directa(sb, fs, pedir)
+                    if "aviso" not in nueva:
+                        previa.pop("aviso", None)
+                except Exception as e:  # noqa: BLE001
+                    _bitacora(f"{c.get('codigo') or c['titulo'][:60]}: ERROR {e}")
+                    nueva = {"aviso": f"Error: {e}"}
+                fichas[k] = {**previa, **nueva, "intentos": int(previa.get("intentos") or 0) + 1,
+                             "leido": dt.datetime.now().isoformat(timespec="minutes")}
+                guardar_fichas(fichas)
+            if not grupo:
+                break
+
+
 def falta(f: dict) -> bool:
     """¿Hay que (volver a) abrir esta ficha? Nunca leída; leída sin monto ni PDF; o con PDF que no se pudo leer
     (hasta 3 intentos, para no quedarse en uno que el sitio nunca entrega)."""
@@ -896,6 +1010,7 @@ def traer(t=None, anios=ANIOS, nav_preferido: str = "", parroquias=(), elegir=No
     nav = cdp.Navegador(perfil, carpeta() / "bajando", nav_preferido)
     tab = nav.abrir()
     todos, por_anio, faltan, pendientes = [], {}, [], []
+    abiertos = 0
     try:
         b = Busqueda(tab, parado=parado)
         b.nav = nav
@@ -911,7 +1026,22 @@ def traer(t=None, anios=ANIOS, nav_preferido: str = "", parroquias=(), elegir=No
                                                        "!!document.querySelector('select')"):
                 time.sleep(0.5)
             time.sleep(1)
-        for i, anio in enumerate(() if solo_fichas else anios, 1):
+        sb = pedir = None
+        try:                                       # 3.37: primero sin tocar el formulario
+            inicio()
+            from piezas import scriptcase
+            pedir = pedir_en_pagina(tab)
+            sb = scriptcase.Buscador(URL, pedir=pedir)
+            if not solo_fichas:
+                aviso("Leyendo la lista completa de convenios...", 1)
+                todos, por_anio, _t = lista_directa(sb, anios, lambda x: aviso(x, 1), parado)
+                _bitacora(f"LISTA directa: {len(todos)} convenios de {', '.join(map(str, anios))} (de {_t} en total)")
+            else:
+                sb.abrir()
+        except Exception as e:  # noqa: BLE001
+            _bitacora(f"LISTA directa no funcionó ({e}); se usa el formulario de la página")
+            sb, todos, por_anio = None, [], {}
+        for i, anio in enumerate(() if (solo_fichas or sb is not None) else anios, 1):
             if parado():
                 faltan.append(f"{anio}: se detuvo")
                 break
@@ -951,6 +1081,15 @@ def traer(t=None, anios=ANIOS, nav_preferido: str = "", parroquias=(), elegir=No
             pass
         lista = leer(ruta).get("convenios", [])
         pendientes = [c for c in orden_fichas(lista, elegir, parroquias) if falta(fichas.get(clave_de(c)) or {})]
+        abiertos = len(pendientes)
+        if sb is not None and pendientes:
+            try:
+                fichas_directas(sb, pedir, pendientes, fichas, lambda x: aviso(x, len(anios)), parado, faltan)
+                pendientes = []
+            except Exception as e:  # noqa: BLE001
+                _bitacora(f"FICHAS directas no funcionaron ({e}); se usa la página")
+                fichas = leer_fichas()
+                pendientes = [c for c in pendientes if falta(fichas.get(clave_de(c)) or {})]
         for k, c in enumerate(pendientes, 1):
             if parado():
                 faltan.append("fichas: se detuvo")
@@ -973,7 +1112,7 @@ def traer(t=None, anios=ANIOS, nav_preferido: str = "", parroquias=(), elegir=No
         nav.cerrar()
     ruta = guardar(todos, por_anio, faltan)
     fichas = leer_fichas()
-    return {"abiertos": len(pendientes), "archivo": str(ruta), "n": len(todos), "por_anio": por_anio, "faltan": faltan,
+    return {"abiertos": abiertos, "archivo": str(ruta), "n": len(todos), "por_anio": por_anio, "faltan": faltan,
             "fichas": sum(1 for f in fichas.values() if f.get("monto") is not None),
             "pdfs": sum(1 for f in fichas.values() if f.get("pdf_leido")),
             "sin_pdf": sum(1 for f in fichas.values() if f.get("pdf_nombre") and not f.get("pdf_leido")),
