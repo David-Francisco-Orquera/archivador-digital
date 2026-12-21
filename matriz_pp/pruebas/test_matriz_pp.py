@@ -1881,6 +1881,30 @@ def test_obras_que_no_aparecen_en_ningun_lado(tmp_path, datos):
     assert res["revisado"] == {"quipux": True, "convenios": False, "smartgob": True}
     ruta = sin_rastro.excel(res, tmp_path / "Exportados")
     wb = openpyxl.load_workbook(ruta)
+    assert r["1"]["veredicto"] == sin_rastro.BIEN and r["2"]["veredicto"] == sin_rastro.NADA
+    assert "RESUMEN" in wb.sheetnames and "NO ESTÁN EN SU MATRIZ" in wb.sheetnames
     textos = [c.value for f in wb["NO APARECEN"].iter_rows() for c in f]
     assert por_num["2"].obra in textos and por_num["1"].obra not in textos and "No se revisó" in textos
     assert len(list(wb["TODAS"].iter_rows())) > len(list(wb["NO APARECEN"].iter_rows()))
+
+
+def test_revisar_mi_matriz_dice_que_no_cuadra(tmp_path, datos):
+    from app import nucleo, sin_rastro
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
+    por_num = {o.numero: o for o in p.obras}
+    o3 = por_num["3"]
+    p.quipux = [{"numero": "IMI-X-2025-0009-M", "tipo": "Cambio de priorización", "ids": [o3.id]},
+                {"numero": "IMI-X-2025-0010-M", "tipo": "Priorización", "parroquia": o3.parroquia, "ids": [],
+                 "asunto": "Priorización obra nueva"}]
+    p.convenios_web = [{"codigo": "001-PS-2025", "monto": 99999.0, "ids": [o3.id], "es_pp": True,
+                        "cuadra": "No coincide: la matriz tiene $ 1.000,00 (2025)"},
+                       {"codigo": "002-PS-2025", "titulo": "Convenio obra X", "es_pp": True, "ids": [],
+                        "parroquia": o3.parroquia, "relacion": "Está en un FI (todavía no en la matriz)"}]
+    res = sin_rastro.revisar(p, [])
+    r = next(f for f in res["filas"] if f["obra"].numero == "3")
+    assert r["veredicto"] == sin_rastro.REVISAR
+    assert any("001-PS-2025" in m and "no coincide" in m for m in r["motivos"])
+    assert any("cambio de priorización" in m for m in r["motivos"])
+    assert {x["fuente"] for x in res["fuera"]} == {"Convenio (página del Municipio)", "Quipux IMI-X-2025-0010-M"}
+    wb = openpyxl.load_workbook(sin_rastro.excel(res, tmp_path))
+    assert any("001-PS-2025" in str(c.value) for f in wb["REVISAR"].iter_rows() for c in f)
