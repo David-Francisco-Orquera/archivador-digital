@@ -1722,7 +1722,11 @@ def _avanzada_quipux(filas, pagina=1, paginas=1):
 FORM_AVANZADA = ('<form id="formulario" action="javascript:busqueda_buscar_documento()"><input type="text" '
                  'name="txt_texto" id="txt_texto" value=""><input type="hidden" name="txt_inst_codi" value="2">'
                  '<input type="hidden" name="txt_depe_codi" value="17"><input type="hidden" name="txt_usua_codi" '
-                 'value="4321"><select name="txt_estado"><option value="0" selected>Todos</option></select></form>'
+                 'value="4321"><select name="txt_estado"  id=\'txt_estado\'><option value="999">&lt;&lt; Todos'
+                 " &gt;&gt;</option><option value='0'>Archivado</option></select><select name=\"txt_categoria\">"
+                 "<option value=\"\">Seleccione</option><option value='1'>Extemporáneo</option></select>"
+                 '<SELECT NAME="txt_sino_firma"><OPTION VALUE="2" selected>Todos</OPTION><OPTION VALUE="0" >No'
+                 '</OPTION></SELECT></form>'
                  "<script>nuevoAjax('div_buscar_documentos', 'GET', 'busqueda_paginador.php', parametros);</script>")
 
 
@@ -1740,6 +1744,8 @@ class _AvanzadaFalsa:
             return {"ok": True, "status": 200, "data": FORM_AVANZADA}
         if "busqueda_paginador.php" in url:
             assert "txt_tipo_busqueda=avanzada" in url and "busqueda/busqueda_paginador.php" in url
+            if "txt_categoria=0" in url or "txt_estado=0&" in url:      # como el Quipux real: categoría 0 = nada
+                return {"ok": True, "status": 200, "data": _avanzada_quipux([])}
             if self.solo_su_area and "txt_depe_codi=0" in url:
                 return {"ok": True, "status": 200, "data": _avanzada_quipux([])}
             if "txt_texto=participativo" in url and "txt_fecha_desde=2099" in url:
@@ -1763,7 +1769,8 @@ def test_quipux_busqueda_avanzada_todas_las_paginas_y_areas(datos):
     tab = _AvanzadaFalsa()
     s = QX.Sesion(tab, QX.URL, dormir=lambda x: None)
     ruta, campos = QX.hallar_avanzada(s)
-    assert ruta == "busqueda/busqueda.php" and campos["txt_depe_codi"] == "17" and campos["txt_estado"] == "0"
+    assert ruta == "busqueda/busqueda.php" and campos["txt_depe_codi"] == "17" and campos["txt_estado"] == "999"
+    assert campos["txt_categoria"] == "" and campos["txt_sino_firma"] == "2"
     docs, faltan = QX.buscar_avanzada(s, ruta, campos, rangos=QX._rangos(2099, _dt.date(2099, 12, 31)))
     assert not faltan and len(docs) == 31                                   # 30 de la página 1 + 1 (la copia se junta)
     pedidos = [u for u in tab.pedidos if "paginador" in u]
@@ -1804,7 +1811,7 @@ def test_quipux_traer_usa_la_busqueda_avanzada(tmp_path, monkeypatch):
 
         def cerrar(self):
             pass
-    monkeypatch.setattr(QX, "_rangos_mensuales", lambda *a, **k: [("2099-01-01", "2099-12-31")])
+    monkeypatch.setattr(QX, "_rangos", lambda *a, **k: [("2099-01-01", "2099-12-31")])
     r = QX.traer(navegador=Nav(), dormir=lambda s: None)
     assert (QX.carpeta() / "busqueda_avanzada.txt").exists()
     assert r["bandejas"] == ["Búsqueda avanzada"] and r["n"] == 31 and not r["faltan"]

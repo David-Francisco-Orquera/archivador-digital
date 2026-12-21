@@ -42,6 +42,8 @@ TERMINOS = ("participativo", "prioriz", "PSM-", "-PS-", "cogesti")
 PAUSA = 0.6
 ESPERA_BLOQUEO = 25
 FRASE_BLOQUEO = "muchas peticiones"
+# la 1.ª página de cada búsqueda tarda en el Quipux real ~1 minuto (21/12: 57 s un mes, 78 s un año); las demás <1 s
+ESPERA_RESPUESTA = 300
 # las que no sirven para el historial (borradores y eliminados)
 SIN_HISTORIA = ("ELIMINAD", "ELABORACI", "NO ENVIAD")
 CONOCIDAS = {"10": "Archivados", "12": "Reasignados"}   # vistas en el diagnóstico de su Archivador Quipux
@@ -260,7 +262,7 @@ class Sesion:
                 raise QuipuxError("Se detuvo.")
             self._dormir(self.pausa)
             self.pedidos += 1
-            r = self.tab.evaluar(JS_PEDIR % json.dumps(url), 60, promesa=True) or {}
+            r = self.tab.evaluar(JS_PEDIR % json.dumps(url), ESPERA_RESPUESTA, promesa=True) or {}
             texto = str(r.get("data") or "")
             if FRASE_BLOQUEO in H.unescape(texto).lower():
                 if intento == 3:
@@ -289,10 +291,12 @@ class Sesion:
             q[getattr(self, "param_pagina", "adodb_next_page")] = str(pagina)
         q.update({"txt_tipo_busqueda": "avanzada", "txt_nume_documento": "", "rad_nume_docu_exacto": "1",
                   "txt_nume_referencia": "", "txt_usua_remitente": "", "txt_usua_destinatario": "",
-                  "txt_texto": texto[:70], "txt_tipo_documento": "0", "txt_categoria": "0", "txt_tipificacion": "0",
+                  "txt_texto": texto[:70], "txt_tipo_documento": "0", "txt_categoria": "", "txt_tipificacion": "",
                   "txt_fecha_desde": desde, "txt_fecha_hasta": hasta, "txt_inst_codi": "", "txt_depe_codi": "0",
-                  "txt_usua_codi": "0", "txt_estado": "0", "txt_tipo_fecha": "0", "txt_campo_metadato": "",
-                  "txt_sino_firma": "0", "txt_reporte": "0"})
+                  "txt_usua_codi": "0", "txt_estado": "999", "txt_tipo_fecha": "0", "txt_campo_metadato": "",
+                  "txt_sino_firma": "2", "txt_reporte": ""})
+        # 3.42 (visto en el Quipux real con la sesión de David, 21/12): «Todos» es estado 999 y firma 2, y categoría
+        # y tipificación van VACÍAS. Con categoría «0» Quipux no devuelve NADA (por eso salían solo los de antes).
         q.update({k: v for k, v in campos.items() if k in q and k not in ("txt_texto", "txt_fecha_desde",
                                                                          "txt_fecha_hasta")})
         return self.pedir(ruta.rsplit("/", 1)[0] + "/busqueda_paginador.php?" + urlencode(q))
@@ -375,10 +379,11 @@ def campos_avanzada(html: str) -> dict[str, str]:
             continue
         out.setdefault(n.group(1), H.unescape(v.group(1)) if v else "")
     for m in re.finditer(r"<select[^>]*name=['\"]?(\w+)[^>]*>(.*?)</select>", html or "", re.I | re.S):
-        sel = re.search(r"<option[^>]*selected[^>]*value=['\"]?([^'\" >]*)|<option[^>]*value=['\"]?([^'\" >]*)[^>]*"
-                        r"selected", m.group(2), re.I)
-        if sel:
-            out[m.group(1)] = sel.group(1) or sel.group(2) or ""
+        ops = re.findall(r"<option([^>]*)>", m.group(2), re.I)
+        valores = [(re.search(r"value=['\"]?([^'\" >]*)", o, re.I), re.search(r"\bselected\b", o, re.I)) for o in ops]
+        elegida = next((v for v, sel in valores if sel and v), None) or next((v for v, _ in valores if v), None)
+        if elegida is not None:                  # sin «selected» el navegador usa la PRIMERA opción (como Firefox)
+            out[m.group(1)] = elegida.group(1)
     return out
 
 
@@ -397,16 +402,18 @@ def hallar_avanzada(s: "Sesion", extra: list[str] | tuple = ()) -> tuple[str, di
 
 
 def buscar_avanzada(s: "Sesion", ruta: str, campos: dict, terminos=TERMINOS, rangos=None, aviso=lambda t: None,
-                    ya: dict | None = None, max_paginas: int = 200, diagnostico: Path | None = None,
+                    ya: dict | None = None, max_paginas: int = 1000, diagnostico: Path | None = None,
                     al_avanzar=None) -> tuple[list[dict], list[str]]:
-    """Busca cada término en la «Búsqueda Avanzada» de Quipux, MES por MES desde 2023 (3.41), todas las páginas.
+    """Busca cada término en la «Búsqueda Avanzada» de Quipux, AÑO por año desde 2023 (Quipux deja 12 meses), todas
+    las páginas (30 filas cada una; 2024 «participativo» = 100 páginas). Año por año y no mes por mes porque la
+    primera página de cada búsqueda tarda ~1 minuto en el Quipux real.
     Busca en todas las áreas; si así no sale nada, con el área y el servidor que trae la pantalla.
     Sigue pidiendo páginas mientras el paginador diga que hay más o mientras cada página llegue llena con
     documentos nuevos (por si Quipux escribe el paginador de otra forma). Anota en `diagnostico` lo que trajo cada
     búsqueda, para comparar con lo que Quipux dice que encontró."""
     docs: dict[str, dict] = dict(ya or {})
     faltan: list[str] = []
-    rangos = rangos or _rangos_mensuales()
+    rangos = rangos or _rangos()
     nombre = "Búsqueda avanzada"
     todas = {**campos, "txt_depe_codi": "0", "txt_usua_codi": "0"}
     usar, decidido = todas, False
@@ -414,9 +421,10 @@ def buscar_avanzada(s: "Sesion", ruta: str, campos: dict, terminos=TERMINOS, ran
     llena = 0                                     # cuántas filas trae una página llena (se aprende de la primera)
     for n_r, (desde, hasta) in enumerate(rangos, 1):
         for t in terminos:
-            aviso(f"Quipux · Búsqueda avanzada · {desde[:7]} · «{t}» ({len(docs)} documentos hasta ahora)")
             pagina, traidos, total, vistos = 1, 0, None, set()
             while pagina <= max_paginas:
+                aviso(f"Quipux · Búsqueda avanzada · {desde[:4]} · «{t}» · página {pagina} ({len(docs)} documentos "
+                      "hasta ahora; la primera página de cada búsqueda tarda ~1 minuto)")
                 try:
                     h = s.avanzada(ruta, usar, desde, hasta, t, pagina)
                     if pagina == 1:
@@ -466,7 +474,7 @@ def buscar_avanzada(s: "Sesion", ruta: str, campos: dict, terminos=TERMINOS, ran
                 if not otra:
                     break
                 pagina += 1
-            lineas.append(f"{desde[:7]}\t{t}\tpáginas {pagina}\tfilas {traidos}\tdistintos {len(vistos)}"
+            lineas.append(f"{desde[:10]}\t{t}\tpáginas {pagina}\tfilas {traidos}\tdistintos {len(vistos)}"
                           f"\tQuipux dice {total if total is not None else '?'}")
         if diagnostico is not None:
             _guardar_txt(diagnostico, "busqueda_avanzada.txt", "mes\ttérmino\tpáginas\tfilas\tdistintos\ttotal\n"
