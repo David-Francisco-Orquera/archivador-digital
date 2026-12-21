@@ -206,7 +206,10 @@ def vincular(datos: dict, p, fichas: dict | None = None) -> list[dict]:
             fis.append((L.norm(r.get("parroquia") or ""), r.get("fi"), f.get("obra") or ""))
     out = []
     for c in convenios:
-        par = parroquia_en(c["titulo"], parroquias)
+        f = ficha_buena(fichas.get(clave_de(c)))
+        # 3.36: si el título no dice la parroquia, la dice el PDF (objeto) o con quién se firmó
+        par = parroquia_en(c["titulo"], parroquias) or parroquia_en(
+            f"{f.get('suscrito_con') or ''} {f.get('objeto') or ''}", parroquias)
         if not par:
             continue
         v = {**c, "parroquia": par, "relacion": "", "es_pp": False, "obras": [], "ids": [], "fi": ""}
@@ -218,9 +221,14 @@ def vincular(datos: dict, p, fichas: dict | None = None) -> list[dict]:
         else:
             mejor = max(((_parecido(c["titulo"], o.obra, par, getattr(o, "barrio", "")), o) for o in obras.get(par, [])),
                         key=lambda x: x[0], default=(0.0, None))
+            por_objeto = max(((_parecido(f.get("objeto") or "", o.obra, par, getattr(o, "barrio", "")), o)
+                              for o in obras.get(par, [])), key=lambda x: x[0], default=(0.0, None))
             if mejor[0] >= 0.6:
                 v.update(relacion="Es una obra de su matriz (por el nombre)", es_pp=True, obras=[mejor[1].obra],
                          ids=[mejor[1].id])
+            elif f.get("objeto") and por_objeto[0] >= 0.6:
+                v.update(relacion="Es una obra de su matriz (por el objeto del PDF)", es_pp=True,
+                         obras=[por_objeto[1].obra], ids=[por_objeto[1].id])
             else:
                 del_fi = max(((_parecido(c["titulo"], ob, par), fi, ob) for pf, fi, ob in fis
                               if L.norm(par) and L.norm(par) in pf),
@@ -230,7 +238,6 @@ def vincular(datos: dict, p, fichas: dict | None = None) -> list[dict]:
                              fi=del_fi[1])
                 else:
                     v["relacion"] = "No está en sus matrices ni en los FI (no parece del PP)"
-        f = ficha_buena(fichas.get(clave_de(c)))
         v.update({k: f.get(k) for k in ("monto", "plazo", "plazo_dias", "desde", "hasta", "suscrito_con", "objeto",
                                          "link", "aviso")})
         v["para_que"] = v.get("objeto") or para_que(c["titulo"])
@@ -443,6 +450,34 @@ window.__cw = window.__cw || (function () {
       }
       return "";
     },
+    // 3.36: la dirección del PDF se arma como lo hace la página (nm_mostra_doc -> <form>_doc.php?...), desde el
+    // marco de la ficha: así el sitio recibe la referencia de su propia aplicación (si no, devuelve el formulario).
+    docUrl() {
+      for (const d of docs(document)) {
+        const html = d.documentElement ? d.documentElement.outerHTML : "";
+        const m = html.match(/nm_mostra_doc\(\s*'([^']*)'\s*,\s*'([^']*)'\s*,\s*'([^']*)'\s*\)/);
+        if (!m) continue;
+        const s = html.match(/_doc\.php\?script_case_init=(\d+)/) || html.match(/name=["']?script_case_init["']?[^>]*value=["']?(\d+)/i)
+          || html.match(/value=["']?(\d+)["']?[^>]*name=["']?script_case_init/i);
+        const nombre = m[2].replace(/ /g, "**Ecom**").replace(/#/g, "**Jvel**").replace(/\+/g, "**Plus**");
+        const q = new URLSearchParams({ script_case_init: s ? s[1] : "1", nm_cod_doc: m[1], nm_nome_doc: nombre, nm_cod_apl: m[3] });
+        return { url: new URL(m[3] + "_doc.php?" + q.toString(), d.baseURI).href, marco: docs(document).indexOf(d) };
+      }
+      return null;
+    },
+    bajar(url, marco) {              // pide el archivo desde el marco de la ficha (con su sesión) -> base64
+      const ds = docs(document), d = ds[marco] || ds[ds.length - 1] || document, w = d.defaultView || window;
+      return w.fetch(url, { credentials: "include" }).then((r) => r.arrayBuffer().then((a) => {
+        const v = new Uint8Array(a); let s = "";
+        for (let i = 0; i < v.length; i += 0x8000) s += String.fromCharCode.apply(null, v.subarray(i, i + 0x8000));
+        return { b64: btoa(s), tipo: r.headers.get("content-type") || "", estado: r.status, n: v.length };
+      })).catch((e) => ({ error: String(e) }));
+    },
+    marcoFicha() {
+      const ds = docs(document);
+      const i = ds.findIndex((d) => /DETALLE DE CONVENIO/.test(norm(txt(d.body))));
+      return i < 0 ? ds.length - 1 : i;
+    },
     pantalla() { return docs(document).map((d) => norm(txt(d.body)).slice(0, 3000)).join("\n---\n"); }
   };
 })();
@@ -587,9 +622,12 @@ def leer_pdf(ruta: Path, hojas: int = 4) -> dict:
             return {"objeto": "", "aviso": d.error}
         try:
             texto = d.inicio(hojas)
+            r = del_texto(texto)
+            if not r["objeto"] and texto.strip():          # el OBJETO a veces está más adentro
+                texto = d.inicio(hojas * 2)
+                r = del_texto(texto)
         finally:
             d.cerrar()
-        r = del_texto(texto)
         if not r["objeto"] and d.tipo.startswith("PDF escaneado") and not texto.strip():
             from piezas import ocr
             r["aviso"] = ocr.ULTIMO_ERROR or "PDF escaneado sin lector de texto (OCR)"
@@ -619,6 +657,7 @@ def ficha_buena(f: dict | None) -> dict:
 def _ficha_y_pdf(b: "Busqueda", c: dict, inicio, *_viejos) -> dict:
     """Busca el convenio por su código (o el comienzo del título), abre su ficha y lee su PDF en el visor."""
     inicio()
+    b.codigo_actual = c.get("codigo") or c["titulo"][:60]
     frase = c.get("codigo") or " ".join(c["titulo"].split()[:12])
     r = b.js(f"window.__cw.poner(0, {json.dumps(frase)})")
     if not r or not r.get("ok") or not b.js("window.__cw.buscar()"):
@@ -642,19 +681,95 @@ def _ficha_y_pdf(b: "Busqueda", c: dict, inicio, *_viejos) -> dict:
     if not f:
         return {"aviso": "No se abrió la ficha de este convenio."}
     out = {**de_la_ficha(f["campos"]), "pdf_nombre": f.get("pdf", ""), "v": VERSION_FICHA}
+    if f.get("pdf"):
+        out.update(_leer_pdf_del_convenio(b))
+    return out
+
+
+def _bitacora(texto: str) -> None:
+    """Lo que pasó con cada PDF, para saber dónde falla (Documentos\\MatrizPP\\Convenios\\bitacora PDF.txt)."""
+    try:
+        with open(carpeta() / "bitacora PDF.txt", "a", encoding="utf-8") as fh:
+            fh.write(f"{dt.datetime.now():%Y-%m-%d %H:%M:%S}  {texto}\n")
+    except OSError:
+        pass
+
+
+def _leer_pdf_del_convenio(b: "Busqueda") -> dict:
+    """David 21/12: «que los lea directamente del visualizador de ser posible y si no que los descargue».
+    1) Se pide el PDF como lo pide la página, desde el marco de la ficha (sin abrir nada).
+    2) Si no: se pulsa el enlace del PDF y se toma el que carga el visor (o la pestaña nueva que abra).
+    3) Si no: se deja que el navegador lo descargue, se lee con la herramienta de PDF (y OCR si es escaneado)
+       y se borra. Nunca quedan PDF guardados: en el Excel va el link."""
+    codigo = getattr(b, "codigo_actual", "")
+    problemas = []
+    d = b.js("window.__cw.docUrl()") or {}
+    url = str(d.get("url") or "") if isinstance(d, dict) else ""
+    if url:
+        crudo, motivo = _bajar_en_pagina(b, url, d.get("marco"))
+        if crudo:
+            _bitacora(f"{codigo}: PDF leído directo de la página ({len(crudo) // 1024} KB)")
+            return {"link": url, "como": "directo", **_leido(crudo)}
+        problemas.append(f"directo: {motivo}")
+    else:
+        problemas.append("directo: la ficha no trae la dirección del PDF")
+    nav = getattr(b, "nav", None)
+    antes_tabs = {t.get("id") for t in (nav.pestanas() if nav else [])}
+    antes_bajadas = _archivos_en(getattr(nav, "descargas", None))
     eventos = getattr(b.tab, "eventos", None)
     if isinstance(eventos, list):
         eventos.clear()
-    if f.get("pdf") and b.js("window.__cw.abrirPdf()"):
-        # David 20/12: «que lea el PDF de ese visor mismo», sin dejar archivos; en el Excel, solo el link.
-        crudo, url = _pdf_del_visor(b)
-        if url:
-            out["link"] = url
-        if crudo:
-            out.update(leer_pdf_bytes(crudo))
-        else:
-            out["aviso"] = "No se pudo leer el PDF del visor."
+    if not b.js("window.__cw.abrirPdf()"):
+        problemas.append("no encontré el enlace del PDF en la ficha")
+        _bitacora(f"{codigo}: SIN PDF — " + "; ".join(problemas))
+        return {"aviso": "No se pudo leer el PDF: " + "; ".join(problemas)}
+    crudo, url2, motivo = _pdf_del_visor(b, antes_tabs, antes_bajadas)
+    if crudo:
+        como = "descargado" if motivo == "descarga" else "visor"
+        _bitacora(f"{codigo}: PDF leído ({como}, {len(crudo) // 1024} KB)")
+        return {"link": url2 or url, "como": como, **_leido(crudo)}
+    problemas.append(motivo)
+    _bitacora(f"{codigo}: SIN PDF — " + "; ".join(problemas))
+    out = {"aviso": "No se pudo leer el PDF: " + "; ".join(problemas)}
+    if url2 or url:
+        out["link"] = url2 or url
     return out
+
+
+def _leido(crudo: bytes) -> dict:
+    r = leer_pdf_bytes(crudo)
+    r["pdf_leido"] = True
+    return r
+
+
+def _archivos_en(carpeta_) -> dict:
+    try:
+        return {x: x.stat().st_size for x in Path(carpeta_).iterdir() if x.is_file()} if carpeta_ else {}
+    except OSError:
+        return {}
+
+
+def _bajar_en_pagina(b: "Busqueda", url: str, marco=None) -> tuple[bytes | None, str]:
+    """Pide el archivo desde la página (con su sesión y desde el marco de la ficha). (bytes del PDF, motivo)."""
+    import base64
+    m = "null" if marco is None else str(int(marco))
+    try:
+        r = b.tab.evaluar(JS + f";window.__cw.bajar({json.dumps(url)}, {m})", 120, promesa=True)
+    except Exception as e:  # noqa: BLE001
+        return None, f"no respondió ({e})"
+    if not isinstance(r, dict):
+        return None, "no respondió"
+    if r.get("error"):
+        return None, f"error al pedirlo ({r['error']})"
+    try:
+        crudo = base64.b64decode(r.get("b64") or "")
+    except ValueError:
+        crudo = b""
+    if crudo.startswith(b"%PDF"):
+        return crudo, ""
+    if not crudo:
+        return None, f"llegó vacío (estado {r.get('estado')})"
+    return None, f"llegó una página en vez del PDF ({r.get('tipo') or 'sin tipo'}, {len(crudo) // 1024} KB)"
 
 
 def leer_pdf_bytes(crudo: bytes) -> dict:
@@ -667,37 +782,57 @@ def leer_pdf_bytes(crudo: bytes) -> dict:
 
 
 def url_pdf(eventos) -> str:
-    """La dirección del PDF que pidió el visor (la última respuesta que es un PDF)."""
+    """La dirección del PDF que pidió el visor (la última respuesta que es un PDF o un archivo del sitio)."""
     url = ""
     for e in list(eventos or []):
         r = (e.get("params") or {}).get("response") or {}
-        if e.get("method") == "Network.responseReceived" and "pdf" in str(r.get("mimeType", "")).lower():
-            url = r.get("url", "")
+        tipo, u = str(r.get("mimeType", "")).lower(), str(r.get("url", ""))
+        if e.get("method") == "Network.responseReceived" and ("pdf" in tipo or "octet-stream" in tipo
+                                                              or "_doc.php" in u or "/_lib/file/" in u):
+            url = u
     return url if url.startswith("http") else ""
 
 
-def _pdf_del_visor(b: "Busqueda", espera: float = 45) -> tuple[bytes | None, str]:
-    """Espera a que el visor de la página cargue el PDF y lo pide otra vez desde la misma página (sin descargas)."""
-    import base64
+def _pdf_del_visor(b: "Busqueda", antes_tabs=(), antes_bajadas=None, espera: float = 45
+                   ) -> tuple[bytes | None, str, str]:
+    """Tras pulsar el enlace del PDF: el que cargó el visor, el de una pestaña nueva o el que se descargó.
+    (bytes, dirección, motivo; motivo = «descarga» si vino de la carpeta de descargas)."""
     eventos = getattr(b.tab, "eventos", None)
+    nav = getattr(b, "nav", None)
+    antes_bajadas = antes_bajadas or {}
     fin = time.monotonic() + espera
-    url = ""
+    probadas, ultimo = set(), "el visor no mostró el PDF a tiempo"
     while time.monotonic() < fin and not b.parado():
-        url = url_pdf(eventos) or str(b.js("window.__cw.pdfUrl()") or "")
-        if url.startswith("http"):
-            break
-        url = ""
+        urls = [url_pdf(eventos), str(b.js("window.__cw.pdfUrl()") or "")]
+        nuevas = [t for t in (nav.pestanas() if nav else []) if t.get("id") not in antes_tabs]
+        urls += [str(t.get("url") or "") for t in nuevas]
+        for u in urls:
+            if u.startswith("http") and u not in probadas:
+                probadas.add(u)
+                crudo, motivo = _bajar_en_pagina(b, u, b.js("window.__cw.marcoFicha()"))
+                if crudo:
+                    for t in nuevas:
+                        nav.cerrar_pestana(t.get("id"))
+                    return crudo, u, ""
+                ultimo = f"visor: {motivo}"
+        for x, n in _archivos_en(getattr(nav, "descargas", None)).items():   # se descargó: leerlo y borrarlo
+            if x.suffix.lower() == ".pdf" and antes_bajadas.get(x) != n and n > 0:
+                try:
+                    crudo = x.read_bytes()
+                finally:
+                    try:
+                        x.unlink()
+                    except OSError:
+                        pass
+                for t in nuevas:
+                    nav.cerrar_pestana(t.get("id"))
+                if crudo.startswith(b"%PDF"):
+                    return crudo, "", "descarga"
+                ultimo = "el archivo descargado no es un PDF"
         b._dormir(1)
-    if not url:
-        return None, ""
-    try:
-        datos = b.tab.evaluar(f"fetch({json.dumps(url)}, {{credentials: 'include'}}).then(r => r.arrayBuffer())"
-                              ".then(a => { let s = ''; const v = new Uint8Array(a); for (let i = 0; i < v.length; i++)"
-                              " s += String.fromCharCode(v[i]); return btoa(s); })", 90, promesa=True)
-        crudo = base64.b64decode(datos) if datos else b""
-    except Exception:  # noqa: BLE001
-        crudo = b""
-    return (crudo, url) if crudo.startswith(b"%PDF") else (None, "")
+    for t in [t for t in (nav.pestanas() if nav else []) if t.get("id") not in antes_tabs]:
+        nav.cerrar_pestana(t.get("id"))
+    return None, "", ultimo
 
 
 def _pdf_en_visor(perfil: Path) -> None:
@@ -714,6 +849,36 @@ def _pdf_en_visor(perfil: Path) -> None:
         pref.write_text(json.dumps(d), encoding="utf-8")
     except OSError:
         pass
+
+
+INTENTOS_PDF = 3
+
+
+def falta(f: dict) -> bool:
+    """¿Hay que (volver a) abrir esta ficha? Nunca leída; leída sin monto ni PDF; o con PDF que no se pudo leer
+    (hasta 3 intentos, para no quedarse en uno que el sitio nunca entrega)."""
+    if not f.get("leido"):
+        return True
+    if f.get("monto") is None and not f.get("link"):
+        return int(f.get("intentos") or 1) < INTENTOS_PDF
+    if f.get("pdf_nombre") and not (f.get("objeto") or f.get("pdf_leido")):
+        return int(f.get("intentos") or 1) < INTENTOS_PDF
+    return False
+
+
+def orden_fichas(lista: list[dict], elegir=None, parroquias=()) -> list[dict]:
+    """David 21/12: «que revise TODOS los convenios en los años programados». Primero los de sus obras (PP),
+    luego los demás de sus parroquias y al final todos los otros; lo ya leído no se repite."""
+    vistos, out = set(), []
+    grupos = [list(elegir(lista)) if elegir else [],
+              [c for c in lista if parroquias and parroquia_en(c["titulo"], list(parroquias))], lista]
+    for g in grupos:
+        for c in g:
+            k = clave_de(c)
+            if k not in vistos:
+                vistos.add(k)
+                out.append(c)
+    return out
 
 
 def traer(t=None, anios=ANIOS, nav_preferido: str = "", parroquias=(), elegir=None, solo_fichas=False) -> dict:
@@ -733,6 +898,7 @@ def traer(t=None, anios=ANIOS, nav_preferido: str = "", parroquias=(), elegir=No
     todos, por_anio, faltan, pendientes = [], {}, [], []
     try:
         b = Busqueda(tab, parado=parado)
+        b.nav = nav
 
         def inicio():
             try:
@@ -784,23 +950,24 @@ def traer(t=None, anios=ANIOS, nav_preferido: str = "", parroquias=(), elegir=No
         except OSError:
             pass
         lista = leer(ruta).get("convenios", [])
-        suyos = list(elegir(lista)) if elegir else [c for c in lista
-                                                   if parroquias and parroquia_en(c["titulo"], list(parroquias))]
-        def falta(f):                     # nunca leída, o leída sin monto ni PDF (se vuelve a intentar)
-            return not f.get("leido") or (f.get("monto") is None and not f.get("link"))
-        pendientes = [c for c in suyos if falta(fichas.get(clave_de(c)) or {})]
+        pendientes = [c for c in orden_fichas(lista, elegir, parroquias) if falta(fichas.get(clave_de(c)) or {})]
         for k, c in enumerate(pendientes, 1):
             if parado():
                 faltan.append("fichas: se detuvo")
                 break
             aviso(f"Ficha y PDF {k} de {len(pendientes)}: {c.get('codigo') or c['titulo'][:50]}", len(anios))
             c = {x: c.get(x) for x in ("anio", "fecha", "tipo", "titulo", "codigo", "clave")}
+            previa = fichas.get(clave_de(c)) or {}
             try:
-                fichas[clave_de(c)] = {**(fichas.get(clave_de(c)) or {}),
-                                       **_ficha_y_pdf(b, c, inicio),
+                nueva = _ficha_y_pdf(b, c, inicio)
+                if "aviso" not in nueva:
+                    previa.pop("aviso", None)
+                fichas[clave_de(c)] = {**previa, **nueva, "intentos": int(previa.get("intentos") or 0) + 1,
                                        "leido": dt.datetime.now().isoformat(timespec="minutes")}
             except Exception as e:  # noqa: BLE001  (un convenio raro no para a los demás)
-                fichas[clave_de(c)] = {"aviso": f"Error: {e}", "leido": dt.datetime.now().isoformat(timespec="minutes")}
+                _bitacora(f"{c.get('codigo') or c['titulo'][:60]}: ERROR {e}")
+                fichas[clave_de(c)] = {**previa, "aviso": f"Error: {e}", "intentos": int(previa.get("intentos") or 0) + 1,
+                                       "leido": dt.datetime.now().isoformat(timespec="minutes")}
             guardar_fichas(fichas)
     finally:
         nav.cerrar()
@@ -808,5 +975,7 @@ def traer(t=None, anios=ANIOS, nav_preferido: str = "", parroquias=(), elegir=No
     fichas = leer_fichas()
     return {"abiertos": len(pendientes), "archivo": str(ruta), "n": len(todos), "por_anio": por_anio, "faltan": faltan,
             "fichas": sum(1 for f in fichas.values() if f.get("monto") is not None),
-            "pdfs": sum(1 for f in fichas.values() if f.get("link")),
+            "pdfs": sum(1 for f in fichas.values() if f.get("pdf_leido")),
+            "sin_pdf": sum(1 for f in fichas.values() if f.get("pdf_nombre") and not f.get("pdf_leido")),
+            "total_fichas": sum(1 for f in fichas.values() if f.get("leido")),
             "objetos": sum(1 for f in fichas.values() if f.get("objeto"))}

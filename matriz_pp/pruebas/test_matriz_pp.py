@@ -1319,9 +1319,9 @@ def test_convenios_abre_la_ficha_y_lee_el_pdf_del_visor(tmp_path, monkeypatch):
 
         def evaluar(self, expr, espera=20, **k):
             llamada = expr.rsplit(";", 1)[-1]
-            if expr.startswith("fetch("):
-                assert url in expr
-                return base64.b64encode(b"%PDF-1.4 prueba").decode()
+            if "bajar(" in llamada:
+                assert url in llamada and k.get("promesa")
+                return {"b64": base64.b64encode(b"%PDF-1.4 prueba").decode(), "tipo": "application/pdf"}
             if "abrir(" in llamada and "abrirPdf" not in llamada:
                 self.en_ficha = True
                 return True
@@ -1383,8 +1383,10 @@ def test_convenios_sin_ficha_se_avisa_y_solo_se_abren_los_del_pp(datos, tmp_path
     monkeypatch.setattr(CW, "_ficha_y_pdf", lambda b, c, *a: abiertos.append(c["codigo"]) or {"monto": 500.0, "v": CW.VERSION_FICHA})
     solo_pp = lambda lista: [x for x in CW.vincular({"convenios": lista}, p, fichas={}) if x["es_pp"]]  # noqa: E731
     r = CW.traer(anios=(2099,), elegir=solo_pp, solo_fichas=True)
-    assert sorted(abiertos) == sorted(x["codigo"] for x in faltan)           # los de fiestas no se abren
-    assert r["abiertos"] == len(faltan) and r["n"] == len(datos_web["convenios"])                      # el listado no se vuelve a recorrer
+    # David 21/12: se revisan TODOS los convenios, pero primero los de sus obras
+    assert abiertos[:len(faltan)] == [x["codigo"] for x in faltan]
+    assert len(abiertos) == len(datos_web["convenios"])
+    assert r["abiertos"] == len(datos_web["convenios"]) and r["n"] == len(datos_web["convenios"])     # el listado no se vuelve a recorrer
     assert all(f["monto"] == 500.0 and f["leido"] for f in CW.leer_fichas().values())
     abiertos.clear()
     CW.traer(anios=(2099,), elegir=solo_pp, solo_fichas=True)
@@ -1435,3 +1437,77 @@ def test_convenios_no_abre_otro_convenio(tmp_path):
     assert "monto" not in r and r["aviso"] == "No se abrió la ficha de este convenio."
     assert CW.es_este(c, "Convenio Nro. 001-PSM-2099 de transferencia") and not CW.es_este(c, "CONVENIO 161-DPCYG-2025")
     assert CW.ficha_buena({"monto": 1.0}) == {}               # las fichas viejas se vuelven a leer
+
+
+def test_convenios_pdf_directo_y_si_no_descargado(tmp_path, monkeypatch):
+    """David 21/12: «que los lea directamente del visualizador de ser posible y si no que los descargue»."""
+    import base64
+    from app import convenios_web as CW
+    monkeypatch.setattr(CW, "carpeta", lambda: tmp_path)
+    bajadas = tmp_path / "bajando"
+    bajadas.mkdir()
+    doc = "https://municipio.ejemplo/sigm8/form_ad_documento_convenio_pdf_lectura/x_doc.php?nm_cod_doc=0"
+
+    class Nav:
+        descargas = bajadas
+        cerradas = []
+
+        def pestanas(self):
+            return []
+
+        def cerrar_pestana(self, i):
+            self.cerradas.append(i)
+
+    class Pagina(_PaginaConvenios):
+        eventos = []
+        directo_sirve = True
+        clics = 0
+
+        def evaluar(self, expr, espera=20, **k):
+            llamada = expr.rsplit(";", 1)[-1]
+            if "docUrl(" in llamada:
+                return {"url": doc, "marco": 1}
+            if "bajar(" in llamada:
+                if self.directo_sirve:
+                    return {"b64": base64.b64encode(b"%PDF-1.4 directo").decode(), "tipo": "application/pdf"}
+                return {"b64": base64.b64encode(b"<html>formulario</html>").decode(), "tipo": "text/html"}
+            if "abrirPdf(" in llamada:          # el navegador lo descarga
+                self.clics += 1
+                (bajadas / "CONVENIO 7.pdf").write_bytes(b"%PDF-1.4 descargado")
+                return True
+            if "pdfUrl(" in llamada or "marcoFicha(" in llamada:
+                return ""
+            return super().evaluar(expr, espera)
+
+    leidos = []
+    monkeypatch.setattr(CW, "leer_pdf", lambda ruta: leidos.append(Path(ruta).read_bytes()) or
+                        {"objeto": "Adoquinado", "aviso": ""})
+    pag = Pagina(total=1)
+    b = CW.Busqueda(pag, dormir=lambda s: None)
+    b.nav = Nav()
+    r = CW._leer_pdf_del_convenio(b)
+    assert (r["como"], r["link"], r["objeto"], r["pdf_leido"]) == ("directo", doc, "Adoquinado", True)
+    assert pag.clics == 0 and leidos == [b"%PDF-1.4 directo"]                 # sin abrir el visor
+    pag.directo_sirve = False
+    r = CW._leer_pdf_del_convenio(b)
+    assert r["como"] == "descargado" and leidos[-1] == b"%PDF-1.4 descargado"
+    assert not list(bajadas.iterdir())                                         # el descargado se borra
+    texto = (tmp_path / "bitacora PDF.txt").read_text(encoding="utf-8")
+    assert "directo" in texto and "descargado" in texto
+    # lo que falló se vuelve a intentar (hasta 3 veces); lo leído no
+    assert CW.falta({"leido": "x", "pdf_nombre": "a.pdf", "monto": 1.0, "intentos": 1})
+    assert not CW.falta({"leido": "x", "pdf_nombre": "a.pdf", "monto": 1.0, "intentos": 3})
+    assert not CW.falta({"leido": "x", "pdf_nombre": "a.pdf", "monto": 1.0, "pdf_leido": True})
+
+
+def test_convenios_parroquia_y_obra_por_el_objeto_del_pdf(datos):
+    """Si el título no nombra la parroquia ni la obra, sirve lo que dice el PDF."""
+    from app import convenios_web as CW
+    from app import nucleo
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
+    o = p.obras[0]
+    c = CW.fila_de({"titulo": "CONVENIO NRO. 555-ZZ-2099 DE COOPERACIÓN", "fecha": "01/02/2099"})
+    fichas = {CW.clave_de(c): {"v": CW.VERSION_FICHA, "objeto": f"{o.obra} {getattr(o, 'barrio', '')}",
+                               "suscrito_con": f"GAD PARROQUIAL {o.parroquia}"}}
+    v = CW.vincular({"convenios": [c]}, p, fichas)
+    assert v and v[0]["parroquia"] == o.parroquia and v[0]["es_pp"], v

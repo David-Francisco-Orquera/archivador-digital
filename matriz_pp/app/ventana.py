@@ -942,9 +942,11 @@ class Ventana(vq.VentanaBase):
                               "programa sabe cuáles convenios son de sus obras y abre la ficha y el PDF de esos.")
         if not solo_fichas and not self.pregunta(
                 "Se abrirá su navegador en la página del Municipio (Documentos legales › Convenios) y el programa "
-                "buscará los convenios de 2023, 2024, 2025 y 2026, año por año. De los que son de sus obras abre la "
-                "ficha (monto, plazo, fechas) y lee el PDF en el visor de la página para sacar para qué es el dinero (no guarda archivos). La primera vez puede "
-                "tardar bastante (unos 30 segundos por convenio); las siguientes solo lee lo nuevo.\n\nSolo lee: no "
+                "buscará los convenios de 2023, 2024, 2025 y 2026, año por año. Después abre la ficha de CADA convenio "
+                "(monto, plazo, fechas) y lee su PDF directo de la página (si no se puede, lo descarga, lo lee y lo "
+                "borra) para sacar para qué es el dinero. Empieza por los de sus obras, sigue con los de sus "
+                "parroquias y termina con todos los demás.\n\nLa primera vez tarda bastante (son muchos convenios): "
+                "puede pararlo cuando quiera y la próxima vez sigue donde se quedó, sin repetir lo ya leído.\n\nSolo lee: no "
                 "cambia nada en la página. Puede seguir usando la computadora.\n\n¿Seguimos?"):
             return
         self._despues_convenios = despues
@@ -964,10 +966,13 @@ class Ventana(vq.VentanaBase):
         self.refrescar_tarjetas()
         anios = ", ".join(f"{a}: {v['leidos']}" for a, v in (res.get("por_anio") or {}).items())
         txt = f"Listo: {res['n']} convenios en la página del Municipio ({anios})."
-        if res.get("fichas"):
-            txt += (f"\n\nDe los de sus parroquias: {res['fichas']} fichas leídas (monto, plazo y fechas), "
-                    f"{res.get('pdfs', 0)} PDF leídos en el visor de la página (no se guardan; el Excel trae su link) y {res.get('objetos', 0)} "
-                    "con el objeto (para qué es el dinero) leído del PDF.")
+        if res.get("total_fichas"):
+            txt += (f"\n\nFichas revisadas: {res['total_fichas']} de {res['n']} convenios ({res['fichas']} con monto). "
+                    f"PDF leídos: {res.get('pdfs', 0)} (no se guardan; el Excel trae su link); "
+                    f"{res.get('objetos', 0)} con el objeto (para qué es el dinero).")
+            if res.get("sin_pdf"):
+                txt += (f"\n{res['sin_pdf']} PDF no se pudieron leer: se vuelven a intentar la próxima vez. Lo que pasó "
+                        "con cada uno queda en Documentos\\MatrizPP\\Convenios\\bitacora PDF.txt.")
         if res.get("faltan"):
             txt += ("\n\nNo se pudo leer todo:\n- " + "\n- ".join(res["faltan"]) + "\n\nVuelva a pulsar «Traer de "
                     "la página...». Lo que vio el programa quedó en Documentos\\MatrizPP\\Convenios.")
