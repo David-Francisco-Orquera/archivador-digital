@@ -584,3 +584,62 @@ def test_ocr_dice_por_que_falla(monkeypatch):
         cmd, 1, b"", b"Error opening data file\nFailed loading language 'spa'"))
     assert ocr.ocr_imagen(b"png") == ""
     assert "Failed loading language 'spa'" in ocr.ULTIMO_ERROR
+
+
+def test_firefox_habla_webdriver_bidi(monkeypatch, tmp_path):
+    """Firefox (Quipux solo funciona en Firefox): se abre visible con perfil propio y se maneja por WebDriver BiDi."""
+    import json as _j
+    from piezas import cdp, firefox, sin_consola
+    abiertos = []
+
+    class Proc:
+        def poll(self):
+            return 0
+
+    monkeypatch.setattr(sin_consola, "abrir", lambda args, visible=False: abiertos.append((args, visible)) or Proc())
+
+    class WSFalso:
+        def __init__(self, url, tiempo=10):
+            self.url, self.salida, self.pendientes = url, [], []
+
+        def enviar(self, texto, opcode=1):
+            d = _j.loads(texto)
+            self.salida.append(d)
+            m = d["method"]
+            res = {}
+            if m == "browsingContext.getTree":
+                res = {"contexts": [{"context": "c1", "url": "https://sitio.ejemplo/index_frames.php", "children": []}]}
+            elif m == "script.evaluate":
+                assert d["params"]["awaitPromise"] and d["params"]["target"] == {"context": "c1"}
+                res = {"type": "success", "result": {"type": "string", "value": _j.dumps({"ok": True, "n": 3})}}
+            self.pendientes += [_j.dumps({"type": "event", "method": "log.entryAdded", "params": {}}),
+                                _j.dumps({"type": "success", "id": d["id"], "result": res})]
+
+        def recibir(self, espera):
+            return self.pendientes.pop(0) if self.pendientes else None
+
+        def cerrar(self):
+            pass
+
+    monkeypatch.setattr(firefox, "WS", WSFalso)
+    monkeypatch.setattr(firefox, "puerto_libre", lambda: 4444)
+    ff = firefox.Firefox(tmp_path / "perfil", tmp_path / "bajadas", exe="firefox.exe").abrir("https://sitio.ejemplo/")
+    args, visible = abiertos[0]
+    assert visible and "--remote-debugging-port=4444" in args and "--no-remote" in args
+    assert args[-1] == "https://sitio.ejemplo/" and ff.ws.url == "ws://127.0.0.1:4444/session"
+    assert "browser.shell.checkDefaultBrowser" in (tmp_path / "perfil" / "user.js").read_text(encoding="utf-8")
+    assert ff.contextos() == [{"context": "c1", "url": "https://sitio.ejemplo/index_frames.php"}]
+    tab = firefox.PestanaFirefox(ff, "c1")
+    assert tab.evaluar("fetch('x').then(r => r.status)", promesa=True) == {"ok": True, "n": 3}
+    assert ff.eventos                                         # los eventos no se confunden con las respuestas
+    ff.cerrar()
+    assert ff.ws is None
+    monkeypatch.setenv("FIREFOX_EXE", "")
+    monkeypatch.setenv("ProgramFiles", str(tmp_path / "nada"))
+    monkeypatch.setenv("ProgramFiles(x86)", str(tmp_path / "nada"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "nada"))
+    try:
+        firefox.Firefox(tmp_path / "p", tmp_path / "b")
+        raise AssertionError("debía avisar que no hay Firefox")
+    except cdp.CDPError as e:
+        assert "Firefox" in str(e)

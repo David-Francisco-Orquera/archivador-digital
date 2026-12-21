@@ -1025,7 +1025,7 @@ class Ventana(vq.VentanaBase):
             return self.aviso("Primero pulse «Ver mi tablero» (con la matriz de parroquias del recuadro 1): así el "
                               "programa sabe cuáles Quipux son de sus obras.")
         if not self.pregunta(
-                "Se abrirá su navegador en Quipux. Entre con SU usuario y clave en esa ventana (el programa no los "
+                "Se abrirá Firefox en Quipux. Entre con SU usuario y clave en esa ventana (el programa no los "
                 "ve ni los guarda).\n\nDespués el programa busca en sus bandejas, de 2023 a hoy, los documentos "
                 "sobre el Presupuesto Participativo, las priorizaciones y sus convenios. Solo lee las listas: no "
                 "marca nada como leído y no cambia nada en Quipux. Puede tardar unos minutos.\n\n¿Seguimos?"):

@@ -377,46 +377,75 @@ def excel(vinculados: list[dict], destino: Path, datos: dict | None = None) -> P
 
 
 # ------------------------------------------------------------------ el recorrido completo (en la PC de David)
-def _pestana_quipux(nav, host: str):
-    """La pestaña donde está Quipux (Quipux abre su propia ventana al entrar)."""
-    from piezas import cdp
-    for p_ in nav.pestanas():
-        if host in str(p_.get("url", "")) and p_.get("webSocketDebuggerUrl"):
-            return cdp.Pestana(p_["webSocketDebuggerUrl"])
-    return None
+class _Navegador:
+    """Firefox (Quipux «se abre en Firefox»: en Brave no se ve nada, David 21/12); si no hay Firefox, Brave/Chrome/
+    Edge. Las dos cosas se ven igual para el resto: `pestanas()` -> [{"url", "tab"}], `cerrar()`."""
+
+    def __init__(self, url: str, nav_preferido: str = ""):
+        from piezas import firefox
+        perfil = rutas.carpeta_local()
+        if not nav_preferido and firefox.buscar_firefox():
+            self.ff = firefox.Firefox(perfil / "perfil_quipux_firefox", carpeta() / "bajando").abrir(url)
+            self.cdp = None
+        else:
+            from piezas import cdp
+            self.ff = None
+            self.cdp = cdp.Navegador(perfil / "perfil_quipux", carpeta() / "bajando", nav_preferido)
+            tab = self.cdp.abrir()
+            try:
+                tab.llamar("Page.navigate", {"url": url}, 30)
+            except Exception:  # noqa: BLE001
+                pass
+            self.cdp.al_frente()
+
+    def pestanas(self) -> list[dict]:
+        if self.ff is not None:
+            from piezas import firefox
+            return [{"url": c["url"], "tab": firefox.PestanaFirefox(self.ff, c["context"])}
+                    for c in self.ff.contextos()]
+        from piezas import cdp
+        out = []
+        for p_ in self.cdp.pestanas():
+            if p_.get("webSocketDebuggerUrl"):
+                out.append({"url": p_.get("url", ""), "ws": p_["webSocketDebuggerUrl"],
+                            "tab": None, "_cdp": cdp})
+        return out
+
+    def tab(self, p_: dict):
+        if p_.get("tab") is not None:
+            return p_["tab"]
+        p_["tab"] = p_["_cdp"].Pestana(p_["ws"])
+        return p_["tab"]
+
+    def cerrar(self) -> None:
+        (self.ff or self.cdp).cerrar()
 
 
 def traer(t=None, nav_preferido: str = "", recorridos: bool = False, url: str = URL, espera_entrada: float = 900,
-          dormir=time.sleep) -> dict:
-    """Abre su navegador en Quipux, espera a que la persona entre con su usuario y lee las bandejas."""
+          dormir=time.sleep, navegador=None) -> dict:
+    """Abre Firefox en Quipux, espera a que la persona entre con su usuario y lee las bandejas."""
     from urllib.parse import urlparse
-
-    from piezas import cdp
     parado = (lambda: bool(t is not None and getattr(t, "parar", False)))
 
     def aviso(texto, i=0, n=0):
         if t is not None:
             t.avisar(i, n or 1, texto)
     host = urlparse(url).netloc
-    nav = cdp.Navegador(rutas.carpeta_local() / "perfil_quipux", carpeta() / "bajando", nav_preferido)
-    tab = nav.abrir()
+    nav = navegador or _Navegador(url, nav_preferido)
     faltan, docs, bandejas, rec = [], [], {}, {}
     try:
-        try:
-            tab.llamar("Page.navigate", {"url": url}, 30)
-        except Exception:  # noqa: BLE001
-            pass
-        nav.al_frente()
         aviso("Entre a Quipux con su usuario y clave en la ventana del navegador (el programa no los ve)...")
         fin = time.monotonic() + espera_entrada
         s = None
-        while time.monotonic() < fin and not parado():
+        while s is None and time.monotonic() < fin and not parado():
             dormir(3)
-            pq = _pestana_quipux(nav, host) or tab
-            prueba = Sesion(pq, url, dormir=dormir, parado=parado)
-            if prueba.entro():
-                s = prueba
-                break
+            for p_ in nav.pestanas():
+                if host not in str(p_.get("url", "")):
+                    continue
+                prueba = Sesion(nav.tab(p_), url, dormir=dormir, parado=parado)
+                if prueba.entro():
+                    s = prueba
+                    break
         if s is None:
             raise QuipuxError("No se pudo entrar a Quipux (pasaron 15 minutos o se detuvo). Vuelva a pulsar "
                               "«Traer de Quipux...» y entre con su usuario en la ventana del navegador.")

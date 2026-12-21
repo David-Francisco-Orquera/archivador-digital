@@ -1663,3 +1663,36 @@ def test_quipux_busca_todas_las_paginas_y_arma_el_historial(datos, tmp_path):
     assert "RECORRIDO" in ws.sheetnames
     textos = [c.value for f in ws["QUIPUX PP"].iter_rows() for c in f if c.value]
     assert "IMI-PCIS-2099-00500-M" in textos and "01/06/2099" in textos
+
+
+def test_quipux_traer_entra_con_la_sesion_y_lee_las_bandejas(tmp_path, monkeypatch):
+    """Recorrido completo con un navegador inventado: espera la sesión, saca las bandejas del menú y busca."""
+    from app import quipux_web as QX
+
+    class Pestana(_QuipuxFalso):
+        def evaluar(self, expr, espera=20, promesa=False):
+            if "index_frames.php\"" in expr:
+                self.pedidos.append("menu")
+                return {"ok": True, "status": 200, "data": "<a href=\"javascript:llamarListado('Enviados', 3)\">Enviados"
+                        "</a><a href=\"javascript:llamarListado('Eliminados', 9)\">Eliminados</a>"}
+            return super().evaluar(expr, espera, promesa)
+
+    tab = Pestana()
+
+    class Nav:
+        cerrado = False
+
+        def pestanas(self):
+            return [{"url": "about:blank", "tab": None},
+                    {"url": "https://docs3.ibarra.gob.ec:8056/index_frames.php", "tab": tab}]
+
+        def tab(self, p_):
+            return p_["tab"]
+
+        def cerrar(self):
+            Nav.cerrado = True
+    monkeypatch.setattr(QX, "_rangos", lambda *a, **k: [("2099-01-01", "2099-12-31")])
+    r = QX.traer(navegador=Nav(), dormir=lambda s: None)
+    assert Nav.cerrado and r["bandejas"] == ["Enviados", "Eliminados"] and r["n"] == 21
+    assert "menu" in tab.pedidos and not any("carpeta=9" in u for u in tab.pedidos if u != "menu")
+    assert len(QX.leer()["documentos"]) == 21
