@@ -799,12 +799,21 @@ def _citadoEn(ent: EntradaIndice, buscador: "Buscador", lector: "LectorGrandes",
     from salida import extraer_documento as ed
     b = ed.preparar(ent.documento, ent.fecha, excluir=[convenio])
     fuertes = [k for k in b.codigos if not ed.esDebil(k)]
+    por_numero = None
     if not fuertes and b.numeros:
-        return []   # «Oficio Nro. 999»: lo que lo distingue es su número, no sus palabras
-    palabras = [] if fuertes else ed.palabrasCita(ent.documento, [convenio])
-    if not fuertes and not ed.necesarias(palabras)[0]:
+        # «Acta Nro. 011»: su tipo pegado a su número («ACTA NRO. 011-2023» arriba de la
+        # Resolución GAD-MI-071-2023-SG que la cita; caso David 2026-12-21)
+        if not b.tipo:
+            return []
+        tipo_c = re.escape(ed.claveCodigo(b.tipo).strip("_"))
+        por_numero = re.compile(rf"_{tipo_c}_(?:(?:nr0|n0|n|num|numer0)_)?0*(?:{'|'.join(b.numeros)})_")
+    palabras = [] if (fuertes or por_numero) else ed.palabrasCita(ent.documento, [convenio])
+    if not (fuertes or por_numero) and not ed.necesarias(palabras)[0]:
         return []
-    if fuertes:
+    if por_numero is not None:
+        def filtro(todo):
+            return bool(por_numero.search(todo))
+    elif fuertes:
         def filtro(todo):
             return any(k in todo for k in fuertes)
     elif ent.fecha is not None:
@@ -839,7 +848,12 @@ def _citadoEn(ent: EntradaIndice, buscador: "Buscador", lector: "LectorGrandes",
         # la hoja 5 del mismo expediente son dos lugares distintos; David 2026-12-21)
         grupos: dict = {}
         for n, t in enumerate(textos):
-            if fuertes:
+            if por_numero is not None:
+                m = por_numero.search(ed.claveCodigo(t or ""))
+                if not m:
+                    continue
+                f = ed.fraseCodigo(t or "", [m.group(0).strip("_").replace("_", " ")])
+            elif fuertes:
                 k = ed.claveCodigo(t or "")
                 if not any(c in k for c in fuertes):
                     continue
@@ -1275,7 +1289,12 @@ def _verificarPiezas(ent: EntradaIndice, piezas: list, faltan: list, buscador: "
             propio = ed.esTrabajoPropio(origen.name) and not ed.pideTrabajoPropio(ent.documento)
             if propio:
                 ok, que = False, f"su propio informe ({origen.stem})"
-        if ok is False and not propio and ed.nombreTieneNumero(b, origen.stem):
+        primera_t = (todo[0][(pags2 or paginas or [0])[0]]
+                     if isinstance(todo, tuple) and todo[0] else "")
+        if ok is False and not propio and ed.nombreTieneNumero(b, origen.stem) and \
+                not ed.otroTipoPropio(b, primera_t or ""):
+            # (si la hoja tiene su propio título de OTRO tipo —«Acta Nro. 011.pdf» que es la
+            # Resolución GAD-MI-071-2023-SG—, el nombre no manda; caso David 2026-12-21)
             # el NOMBRE del archivo dice que es ese documento (lo nombró usted u otro chat) y el
             # OCR no deja confirmarlo («DGV1I», «IMI-malla»): se entrega para revisar
             ok = None

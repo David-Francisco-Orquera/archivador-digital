@@ -113,13 +113,48 @@ def pieDeOtro(texto: str) -> tuple[str, str] | None:
     return None
 
 
+_NRO_TOKENS = {"n", "nr0", "n0", "num", "numer0", "nro"}
+
+
+def otroTipoPropio(b: "Busqueda", texto: str) -> str:
+    """El tipo del título propio de la hoja si es OTRO que el del índice («resolucion» cuando el
+    índice pide un acta); '' si coincide o no se sabe."""
+    tipo = tipoPropio(texto)[0]
+    return tipo if (tipo and b.tipo and not _tipoCompatible(tipo, b.tipo)) else ""
+
+
+def esLineaIdentificador(lineas: list[str], i: int, k: str) -> bool:
+    """¿El renglón i lleva el número k como TÍTULO del documento? «CONTRATO N° 041-GPI-PS-2021»,
+    «Memorando Nro. IMI-PS-2026-01403-M», o el número solo debajo de «Memorando Nro.». No vale
+    a media frase: «PRESUPUESTO, la suma del saldo sobrante del CONTRATO N° 041-GPI-PS-2021 del
+    proyecto» (caso David 2026-12-21, fila 5 del 029)."""
+    kc = claveCodigo(lineas[i])
+    j = kc.find(k)
+    if j < 0:
+        return False
+    previas = [x for x in kc[:j + 1].strip("_").split("_") if x]
+    if not previas:
+        anterior = claveCodigo(lineas[i - 1]).strip("_").split("_") if i else []
+        largo_resto = len(kc) - j - len(k)
+        return (bool(anterior) and anterior[-1] in _NRO_TOKENS) or largo_resto <= 12
+    if len(previas) > 6:
+        return False
+    if len(previas) <= 3 and re.match(r"^\W*[A-Za-zÁÉÍÓÚÑáéíóúñ. ]{2,30}:\s*\S", lineas[i]):
+        return True       # ficha: «Detalle: CE-2022-0956», «No. Contrato: 041-…»
+    primera = textoNorm(previas[0]).strip("_").replace("0", "o")
+    return (any(primera.startswith(t[:5]) for t in TIPOS + _PLURALES)
+            or all(x in _NRO_TOKENS for x in previas))
+
+
 def mencionPropia(k: str, texto: str, lineas_max: int = 15) -> bool:
     """¿El número k aparece en la hoja como IDENTIFICADOR PROPIO (en las primeras ~15 líneas, en
-    un renglón que no lo cita)? Regla de David 2026-12-21: «Extraído» solo si es su número."""
+    un renglón que no lo cita y como título)? Regla de David 2026-12-21: «Extraído» solo si es
+    su número."""
     lineas = [x for x in (texto or "").splitlines() if x.strip()]
     for i, linea in enumerate(lineas[:lineas_max]):
         if _buscar(k, claveCodigo(linea)) and not esLineaDeCita(lineas, i) \
-                and not _RE_CITA.search(linea) and not _esValorDeCampo(lineas, i):
+                and not _RE_CITA.search(linea) and not _esValorDeCampo(lineas, i) \
+                and (esDebil(k) or esLineaIdentificador(lineas, i, k)):
             return True
     return False
 
@@ -141,7 +176,8 @@ def dondeSeCita(textos: list[str], n: int, mostrados: list[str] = ()) -> tuple[s
     else:
         for i in range(n, max(-1, n - MAX_HOJAS_DOCUMENTO), -1):
             if pareceInicio(textos[i] or ""):
-                doc = queEs(textos[i] or "")
+                tit = tipoPropio(textos[i] or "")[1]
+                doc = " ".join(tit.strip(" |").split()) if tit else queEs(textos[i] or "")
                 break
     clausula = ""
     lineas = (textos[n] if 0 <= n < len(textos) else "").splitlines()
@@ -337,9 +373,30 @@ def preparar(documento: str, fecha: date | None, excluir: list[str] = ()) -> Bus
     b = Busqueda(documento=documento, fecha=fecha)
     excl = {claveCodigo(x) for x in excluir if x}
     sin_fechas = re.sub(r"\b\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b", " ", documento or "")
+    # «Memorando IMI-OP-2026-01116-M (… que con Memorando IMI-PS-2026-01403-M la consideró
+    # viable)»: lo de entre paréntesis describe; ese otro número no es el de ESTE documento
+    # (caso David 2026-12-21, fila 48 del 029). Solo si fuera del paréntesis ya hay un número.
+    parentesis, nivel, desde = [], 0, 0
+    for i, ch in enumerate(sin_fechas + ")"):      # un «(» sin cerrar llega hasta el final
+        if ch == "(":
+            if nivel == 0:
+                desde = i
+            nivel += 1
+        elif ch == ")" and nivel:
+            nivel -= 1
+            if nivel == 0:
+                parentesis.append((desde, i + 1))
+
+    def _enParentesis(m) -> bool:
+        return any(a <= m.start() < z for a, z in parentesis)
+    fuera = [m for m in _RE_CODIGO.finditer(sin_fechas) if not _enParentesis(m)
+             and re.search(r"\d", m.group(0)) and re.search(r"[A-Za-z]", m.group(0))
+             and len(claveCodigo(m.group(0)).strip("_").split("_")) >= 3]
     for m in _RE_CODIGO.finditer(sin_fechas):
         c = m.group(0)
         if not re.search(r"\d", c) or _RE_FECHA.match(c.replace(" ", "")):
+            continue
+        if fuera and _enParentesis(m):
             continue
         k = claveCodigo(c)
         partes = [p for p in k.strip("_").split("_") if p]
@@ -744,13 +801,14 @@ def tipoPropio(texto: str) -> tuple[str, str]:
                 or re.match(r"\W*\w+\s*:", linea)                       # «Comprobante: CE»
                 or re.match(r"de_(?:egreso|pago|retencion|ingreso)", resto)
                 or (len(linea) <= 70 and re.search(r"\bN(?:ro|o|º|°)\.?\s*:?\s*(?:\d|$)", linea))):
-            if primera == "acta" and i + 1 < len(lineas) and \
-                    textoNorm(lineas[i + 1]).startswith("_sesion"):
+            if primera == "acta" and ("_sesion" in n or (i + 1 < len(lineas) and
+                                                         "_sesion" in textoNorm(lineas[i + 1]))):
                 # «ACTA NRO. 011-2023 / SESION EXTRAORDINARIA – 21 DE ABRIL» arriba de una
                 # «RESOLUCIÓN NRO. GAD-MI-071-2023-SG»: la sesión es la referencia, el documento
                 # es la resolución (caso David 2026-12-21: el acta salía repetida)
-                for sig in lineas[i + 2:]:
-                    if textoNorm(sig).startswith("_resolucion_") and re.search(r"\d", sig):
+                for sig in lineas[i + 1:i + 10]:
+                    if re.match(r"_?resoluci[o0]n_", textoNorm(sig).lstrip("_")) and \
+                            re.search(r"\d", sig):
                         return "resolucion", sig
             return primera, linea
     return "", ""
@@ -848,7 +906,7 @@ def verificar(b: Busqueda, textos: list[str]) -> tuple[bool | None, str]:
         # diga «Memorando» (IMI-PS-2023-00654-M, caso David 2026-12-14)
         return True, que
     if b.tipo and propio and not _tipoCompatible(propio, b.tipo):
-        return False, que
+        return False, (" ".join(tit[1].strip(" |").split()) if propio == "resolucion" else que)
     # El número que pide el índice tiene que estar en el TÍTULO del documento. Un memorando
     # «PCIS-2020-01251-M» que dice «Con Memorando SC-2020-00557-M…» no es el SC (caso David
     # 2026-12-07), ni el «Oficio Nº 105-2021» es el «Proceso MCO-GADAMB-2021-002» que menciona.
@@ -866,8 +924,8 @@ def verificar(b: Busqueda, textos: list[str]) -> tuple[bool | None, str]:
             # de su título es otro documento que lo cita (caso David 2026-12-07)
             return False, que
     enc = claveCodigo(" ".join(encabezado(t) for t in primeras))
-    if any(_buscar(k, enc) for k in fuertes):
-        return True, que          # IMI-OC-2021-00254-M en el encabezado: es ese documento
+    if any(mencionPropia(k, t, LINEAS_ENCABEZADO) for k in fuertes for t in primeras):
+        return True, que          # IMI-OC-2021-00254-M arriba, como título: es ese documento
     if any(_buscar(k, cod) for k in fuertes) and tipo_ok is not False:
         # más abajo, pero el tipo coincide: vale solo si el número es SU identificador (arriba, no
         # dentro de un párrafo «Mediante oficio Nro. X, de 20 de julio…»). Regla David 2026-12-21
@@ -1003,6 +1061,14 @@ def comprobar(b: Busqueda, textos: list[str], paginas: list[int] | None
         if comp:
             hojas, que = comp
             ok, que2 = verificar(b, [textos[i] for i in hojas[:2]])
+            fuertes = [k for k in b.codigos if not esDebil(k)]
+            if ok is not False and fuertes and not any(
+                    mencionPropia(k, textos[i]) for k in fuertes for i in hojas[:2]) and any(
+                    _buscar(k, claveCodigo(textos[i] or "")) for k in fuertes for i in pags):
+                # el número estaba en un párrafo de las hojas halladas y el documento que las
+                # contiene no lo lleva como suyo: ese documento solo lo CITA (caso David
+                # 2026-12-21: el oficio 0043-O dentro del Documento técnico 004-SPC-GPI-2023)
+                ok = False
             return ok, que2 or que, hojas, True
         ok, que = verificar(b, [textos[i] for i in pags[:2]])
         return (None if ok else ok), que, paginas, False   # pedazo sin inicio: no se puede afirmar
