@@ -141,6 +141,45 @@ def leer_lista(html: str) -> tuple[list[dict], int, int]:
     return docs, total, paginas
 
 
+def leer_avanzada(html: str, pagina: int = 1) -> tuple[list[dict], bool]:
+    """Los resultados de la «Búsqueda Avanzada» (busqueda/busqueda_paginador.php) -> (documentos, ¿hay otra página?).
+    Cada fila trae mostrar_documento("ID","NÚMERO"); las filas con «→» son copias del mismo documento que le llegaron
+    a otra persona (se juntan con el original y se anota quién más lo tiene)."""
+    cab: list[str] = []
+    m = re.search(r"No\.\s*Documento", html, re.I)
+    if m:
+        cab = [L.norm(c) for c in _celdas(_fila_en(html, m.start()))]
+
+    def col(celdas, *nombres):
+        for i, c in enumerate(cab):
+            if any(c.startswith(n) for n in nombres) and i < len(celdas):
+                return celdas[i]
+        return ""
+    docs: dict[str, dict] = {}
+    for m in re.finditer(r"mostrar_documento\(\s*[\"']([^\"']+)[\"']\s*,\s*[\"']([^\"']*)[\"']", html):
+        fila = _fila_en(html, m.start())
+        if not fila:
+            continue
+        celdas = _celdas(fila)
+        num = H.unescape(m.group(2)).strip() or col(celdas, "NO. DOCUMENTO").replace("→", "").strip()
+        copia = "→" in (col(celdas, "NO. DOCUMENTO") or (celdas[0] if celdas else ""))
+        fecha = col(celdas, "FECHA DOCUMENTO") or next((c for c in celdas if re.match(r"\d{4}-\d{2}-\d{2}", c)), "")
+        quien = ", ".join(x for x in (col(celdas, "USUARIO ACTUAL"), col(celdas, "AREA ACTUAL")) if x)
+        d = docs.get(num)
+        if d is None:
+            d = docs[num] = {"id": m.group(1), "numero": num, "fecha": fecha[:10],
+                             "referencia": col(celdas, "NO. DE REFERENCIA"), "asunto": col(celdas, "ASUNTO"),
+                             "de": col(celdas, "DE"), "para": col(celdas, "PARA"),
+                             "tipo_doc": col(celdas, "TIPO DE DOCUMENTO"), "estado": col(celdas, "ESTADO"),
+                             "comentario": "", "carpeta": "", "lo_tienen": []}
+        elif not copia and d["id"] != m.group(1):
+            continue
+        if quien and quien not in d["lo_tienen"]:
+            d["lo_tienen"].append(quien)
+    hay_mas = str(pagina + 1) in re.findall(r"adodb_next_page=(\d+)", html)
+    return list(docs.values()), hay_mas
+
+
 def leer_recorrido(html: str) -> list[dict]:
     """El recorrido de un documento (verradicado.php ... &menu_ver=1): quién lo pasó a quién, cuándo y qué dijo."""
     m = re.search(r"<th[^>]*>\s*(?:<[^>]+>\s*)*Acci(?:ó|&oacute;|o)n", html, re.I)
@@ -218,6 +257,22 @@ class Sesion:
         from urllib.parse import urlencode
         return self.pedir("cuerpo_paginador.php?" + urlencode(q))
 
+    def avanzada(self, ruta: str, campos: dict, desde: str, hasta: str, texto: str, pagina: int = 1) -> str:
+        """Una página de la «Búsqueda Avanzada», pedida igual que la pide la pantalla de Quipux."""
+        from urllib.parse import urlencode
+        q = {"orderNo": "", "orderTipo": "desc"}
+        if pagina > 1:
+            q["adodb_next_page"] = str(pagina)
+        q.update({"txt_tipo_busqueda": "avanzada", "txt_nume_documento": "", "rad_nume_docu_exacto": "1",
+                  "txt_nume_referencia": "", "txt_usua_remitente": "", "txt_usua_destinatario": "",
+                  "txt_texto": texto[:70], "txt_tipo_documento": "0", "txt_categoria": "0", "txt_tipificacion": "0",
+                  "txt_fecha_desde": desde, "txt_fecha_hasta": hasta, "txt_inst_codi": "", "txt_depe_codi": "0",
+                  "txt_usua_codi": "0", "txt_estado": "0", "txt_tipo_fecha": "0", "txt_campo_metadato": "",
+                  "txt_sino_firma": "0", "txt_reporte": "0"})
+        q.update({k: v for k, v in campos.items() if k in q and k not in ("txt_texto", "txt_fecha_desde",
+                                                                         "txt_fecha_hasta")})
+        return self.pedir(ruta.rsplit("/", 1)[0] + "/busqueda_paginador.php?" + urlencode(q))
+
     def entro(self) -> bool:
         """¿Ya hay sesión? (la lista de una bandeja responde con «registros encontrados»)."""
         try:
@@ -267,6 +322,89 @@ def buscar(s: Sesion, bandejas: dict[str, str], terminos=TERMINOS, rangos=None, 
     return list(docs.values()), faltan
 
 
+RUTAS_AVANZADA = ("busqueda/busqueda.php",)
+
+
+def campos_avanzada(html: str) -> dict[str, str]:
+    """Los valores que trae el formulario de la Búsqueda Avanzada (institución, área, servidor y los combos)."""
+    out: dict[str, str] = {}
+    for m in re.finditer(r"<input[^>]*>", html or "", re.I):
+        t = m.group(0)
+        n = re.search(r"name=['\"]?([\w]+)", t)
+        v = re.search(r"value=['\"]([^'\"]*)['\"]", t)
+        if not n or "radio" in t.lower() and "checked" not in t.lower():
+            continue
+        out.setdefault(n.group(1), H.unescape(v.group(1)) if v else "")
+    for m in re.finditer(r"<select[^>]*name=['\"]?(\w+)[^>]*>(.*?)</select>", html or "", re.I | re.S):
+        sel = re.search(r"<option[^>]*selected[^>]*value=['\"]?([^'\" >]*)|<option[^>]*value=['\"]?([^'\" >]*)[^>]*"
+                        r"selected", m.group(2), re.I)
+        if sel:
+            out[m.group(1)] = sel.group(1) or sel.group(2) or ""
+    return out
+
+
+def hallar_avanzada(s: "Sesion", extra: list[str] | tuple = ()) -> tuple[str, dict] | None:
+    """Abre (solo lee) la pantalla de la Búsqueda Avanzada y devuelve (ruta, valores del formulario)."""
+    for ruta in list(extra) + list(RUTAS_AVANZADA):
+        try:
+            h = s.pedir(ruta)
+        except QuipuxError:
+            raise
+        except Exception:  # noqa: BLE001
+            continue
+        if "busqueda_paginador" in h or "txt_tipo_busqueda" in h or 'name="txt_texto"' in h:
+            return ruta, campos_avanzada(h)
+    return None
+
+
+def buscar_avanzada(s: "Sesion", ruta: str, campos: dict, terminos=TERMINOS, rangos=None, aviso=lambda t: None,
+                    ya: dict | None = None, max_paginas: int = 200) -> tuple[list[dict], list[str]]:
+    """Busca cada término en la «Búsqueda Avanzada» de Quipux, año por año (no deja más de 12 meses), todas las
+    páginas. Busca en todas las áreas; si así no sale nada, con el área y el servidor que trae la pantalla."""
+    docs: dict[str, dict] = dict(ya or {})
+    faltan: list[str] = []
+    rangos = rangos or _rangos()
+    nombre = "Búsqueda avanzada"
+    todas = {**campos, "txt_depe_codi": "0", "txt_usua_codi": "0"}
+    usar, decidido = todas, False
+    for desde, hasta in rangos:
+        for t in terminos:
+            aviso(f"Quipux · Búsqueda avanzada · {desde[:4]} · «{t}»")
+            pagina = 1
+            while pagina <= max_paginas:
+                try:
+                    filas, hay_mas = leer_avanzada(s.avanzada(ruta, usar, desde, hasta, t, pagina), pagina)
+                    if filas:
+                        decidido = True
+                    elif not decidido and pagina == 1 and campos.get("txt_depe_codi") not in (None, "", "0"):
+                        decidido = True    # se prueba una sola vez: ¿esta cuenta solo deja buscar en su área?
+                        filas, hay_mas = leer_avanzada(s.avanzada(ruta, campos, desde, hasta, t, pagina), pagina)
+                        if filas:
+                            usar = campos
+                except QuipuxError:
+                    raise
+                except Exception as e:  # noqa: BLE001
+                    faltan.append(f"{nombre} {desde[:4]} «{t}»: {e}")
+                    break
+                for d in filas:
+                    k = d["numero"] or d["id"]
+                    viejo = docs.get(k)
+                    if viejo:
+                        if nombre not in viejo.setdefault("bandejas", []):
+                            viejo["bandejas"].append(nombre)
+                        for q in d.get("lo_tienen") or []:
+                            if q not in viejo.setdefault("lo_tienen", []):
+                                viejo["lo_tienen"].append(q)
+                        for c in ("referencia", "tipo_doc"):
+                            viejo[c] = viejo.get(c) or d.get(c, "")
+                    else:
+                        docs[k] = {**d, "bandejas": [nombre]}
+                if not hay_mas:
+                    break
+                pagina += 1
+    return list(docs.values()), faltan
+
+
 # ------------------------------------------------------------------ qué es cada Quipux y de qué obra
 _RX_CAMBIO = re.compile(r"REPRIORIZ|CAMBIO\S* DE (LA )?PRIORIZ|MODIFICA\S* (DE )?(LA )?PRIORIZ|REFORMA|"
                         r"SUSTITU|REEMPLAZ|CAMBIO DE OBRA|CAMBIO DE PROYECTO")
@@ -283,6 +421,16 @@ def que_es(asunto: str) -> str:
     if "PARTICIPATIV" in a:
         return "Presupuesto Participativo"
     return "Otro"
+
+
+def link(d: dict) -> str:
+    """El enlace para abrir ese Quipux (desde su bandeja, o como lo abre la Búsqueda Avanzada)."""
+    if not d.get("id"):
+        return ""
+    if d.get("carpeta"):
+        return f"{URL}verradicado.php?verrad={d['id']}&carpeta={d['carpeta']}"
+    from urllib.parse import quote
+    return f"{URL}verradicado.php?verrad={d['id']}&textrad={quote(d.get('numero', ''))}&menu_ver_tmp=3&tipo_ventana=popup"
 
 
 def vincular(datos: dict, p) -> list[dict]:
@@ -320,7 +468,7 @@ def vincular(datos: dict, p) -> list[dict]:
         es_pp = ("PARTICIPATIV" in a or "PRIORIZ" in a or bool(v["ids"]) or (cod in conv) or (cod in codigos))
         if not es_pp:
             continue
-        v["link"] = f"{URL}verradicado.php?verrad={d.get('id')}&carpeta={d.get('carpeta', '')}" if d.get("id") else ""
+        v["link"] = link(d)
         out.append(v)
     out.sort(key=lambda v: (v.get("fecha", ""), v.get("numero", "")), reverse=True)
     return out
@@ -329,7 +477,8 @@ def vincular(datos: dict, p) -> list[dict]:
 # ------------------------------------------------------------------ Excel
 COLS = [("Fecha", "fecha", 11), ("Número", "numero", 22), ("¿Qué es?", "tipo", 22), ("Parroquia", "parroquia", 16),
         ("Obra en su matriz", "obra", 40), ("Asunto", "asunto", 70), ("De", "de", 30), ("Para", "para", 30),
-        ("Estado", "estado", 12), ("Bandejas", "bandejas", 20), ("Quipux", "link", 14)]
+        ("Estado", "estado", 12), ("Lo tiene ahora", "lo_tienen", 34), ("Dónde se encontró", "bandejas", 20),
+        ("Quipux", "link", 14)]
 
 
 def excel(vinculados: list[dict], destino: Path, datos: dict | None = None) -> Path:
@@ -346,7 +495,8 @@ def excel(vinculados: list[dict], destino: Path, datos: dict | None = None) -> P
     for v in vinculados:
         fila += 1
         d = {**v, "fecha": CW.fecha_corta(v.get("fecha")), "obra": "; ".join(v.get("obras") or []),
-             "bandejas": ", ".join(v.get("bandejas") or []), "link": "Abrir en Quipux" if v.get("link") else ""}
+             "bandejas": ", ".join(v.get("bandejas") or []), "lo_tienen": "; ".join(v.get("lo_tienen") or []),
+             "link": "Abrir en Quipux" if v.get("link") else ""}
         for j, (_t, k, _a) in enumerate(COLS, 1):
             F._celda(ws, fila, j, d.get(k), fondo="FDECEC" if v["tipo"] == "Cambio de priorización" else None,
                      negrita=k == "numero", centro=k == "fecha")
@@ -449,7 +599,7 @@ def traer(t=None, nav_preferido: str = "", recorridos: bool = False, url: str = 
         if s is None:
             raise QuipuxError("No se pudo entrar a Quipux (pasaron 15 minutos o se detuvo). Vuelva a pulsar "
                               "«Traer de Quipux...» y entre con su usuario en la ventana del navegador.")
-        aviso("Ya entró. Buscando sus bandejas...")
+        aviso("Ya entró. Buscando la Búsqueda Avanzada...")
         menu = ""
         for p_ in nav.pestanas():
             if host in str(p_.get("url", "")):
@@ -466,8 +616,18 @@ def traer(t=None, nav_preferido: str = "", recorridos: bool = False, url: str = 
                 raise
             except Exception:  # noqa: BLE001
                 pass
-        bandejas = bandejas_del_menu(menu)
-        if not bandejas:                         # sin menú: se prueba qué carpetas responden con una lista
+        previo = {(d.get("numero") or d.get("id")): d for d in leer().get("documentos") or []}
+        extra = [u for u in re.findall(r"""(?:src|href|location\.href)\s*=\s*['"]?([^'" >]*busqueda[^'" >]*\.php)""",
+                                       menu, re.I) if "paginador" not in u]
+        av = hallar_avanzada(s, extra)
+        if av:                                   # lo principal: la Búsqueda Avanzada (todas las áreas)
+            aviso("Buscando en la Búsqueda Avanzada de Quipux...")
+            docs, faltan = buscar_avanzada(s, av[0], av[1], aviso=aviso, ya=previo)
+            bandejas = {"avanzada": "Búsqueda avanzada"}
+        else:
+            faltan.append("No se encontró la pantalla de Búsqueda Avanzada: se buscó solo en sus bandejas.")
+            bandejas = bandejas_del_menu(menu)
+        if not av and not bandejas:                         # sin menú: se prueba qué carpetas responden con una lista
             for n in range(0, 31):
                 try:
                     h = s.lista(str(n), f"{dt.date.today().year}-01-01", dt.date.today().isoformat(), "zzzzq")
@@ -477,8 +637,9 @@ def traer(t=None, nav_preferido: str = "", recorridos: bool = False, url: str = 
                     continue
                 if "registros encontrados" in h.lower():
                     bandejas[str(n)] = CONOCIDAS.get(str(n), f"Bandeja {n}")
-        previo = {(d.get("numero") or d.get("id")): d for d in leer().get("documentos") or []}
-        docs, faltan = buscar(s, bandejas, aviso=aviso, ya=previo)
+        if not av:
+            docs, mas = buscar(s, bandejas, aviso=aviso, ya=previo)
+            faltan += mas
         guardar(docs, bandejas, faltan)
         if recorridos:
             ya = leer().get("recorridos") or {}
@@ -490,8 +651,7 @@ def traer(t=None, nav_preferido: str = "", recorridos: bool = False, url: str = 
                     break
                 aviso(f"Recorrido {i} de {len(pp)}: {d.get('numero')}")
                 try:
-                    rec[d["id"]] = leer_recorrido(s.pedir(f"verradicado.php?verrad={d['id']}&carpeta="
-                                                          f"{d.get('carpeta', '')}&menu_ver=1"))
+                    rec[d["id"]] = leer_recorrido(s.pedir(link(d).replace(URL, "") + "&menu_ver=1"))
                 except QuipuxError:
                     raise
                 except Exception as e:  # noqa: BLE001

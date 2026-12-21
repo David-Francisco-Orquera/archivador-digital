@@ -1696,3 +1696,115 @@ def test_quipux_traer_entra_con_la_sesion_y_lee_las_bandejas(tmp_path, monkeypat
     assert Nav.cerrado and r["bandejas"] == ["Enviados", "Eliminados"] and r["n"] == 21
     assert "menu" in tab.pedidos and not any("carpeta=9" in u for u in tab.pedidos if u != "menu")
     assert len(QX.leer()["documentos"]) == 21
+
+
+def _avanzada_quipux(filas, pagina=1, paginas=1):
+    """Resultados inventados de la «Búsqueda Avanzada» de Quipux, con la forma de busqueda_paginador.php."""
+    cols = ["No. Documento", " ", "Fecha Documento", "No. de Referencia", "Asunto", "Usuario Actual", "Área Actual",
+            "De", "Para", "Tipo de Documento", "Estado", "Firma Digital"]
+    h = "<table><tr>" + "".join(f"<th><a href='javascript:paginador_reload_div(\"orderNo={i}\")'>{c} </a></th>"
+                                for i, c in enumerate(cols)) + "</tr>"
+    for i, (num, fecha, asunto, copia) in enumerate(filas):
+        idd = f"2099000{abs(hash(num)) % 10**8:08d}{i}"
+        h += ("<tr class='listado1'><td><span>" + ("&nbsp;&nbsp;<b>→</b>&nbsp;" if copia else "") + num +
+              f"</span></td><td><a href='javascript:mostrar_documento(\"{idd}\",\"{num}\")'><img></a></td>"
+              f"<td><a href='https://docs3.ibarra.gob.ec:8056/verradicado.php?verrad={idd}&amp;textrad=&amp;13'>"
+              f"<font>{fecha} 10:00:00 (GMT-5)</font></a></td><td>&nbsp;</td><td>{asunto}</td>"
+              f"<td>{'Persona Dos' if copia else 'Persona Uno'}</td><td>{'AREA DOS' if copia else 'AREA UNO'}</td>"
+              "<td>Persona Uno (IMI)</td><td>Persona Dos (IMI)</td><td>Memorando</td>"
+              f"<td>{'Archivado' if copia else 'Enviado'}</td><td>SI</td></tr>")
+    pager = " ".join(str(n) if n == pagina else
+                     f"<a href=\"javascript:paginador_reload_div('orderNo=&amp;orderTipo=desc&amp;adodb_next_page={n}');"
+                     f"\">{n}</a>" for n in range(1, paginas + 1))
+    return h + f"</table><table><tr><th><center><code>|&lt;</code> {pager}</center></th></tr></table>"
+
+
+FORM_AVANZADA = ('<form id="formulario" action="javascript:busqueda_buscar_documento()"><input type="text" '
+                 'name="txt_texto" id="txt_texto" value=""><input type="hidden" name="txt_inst_codi" value="2">'
+                 '<input type="hidden" name="txt_depe_codi" value="17"><input type="hidden" name="txt_usua_codi" '
+                 'value="4321"><select name="txt_estado"><option value="0" selected>Todos</option></select></form>'
+                 "<script>nuevoAjax('div_buscar_documentos', 'GET', 'busqueda_paginador.php', parametros);</script>")
+
+
+class _AvanzadaFalsa:
+    """Quipux con sesión: la pantalla de Búsqueda Avanzada y sus resultados (en todas las áreas)."""
+    def __init__(self, solo_su_area=False):
+        self.pedidos, self.solo_su_area = [], solo_su_area
+
+    def evaluar(self, expr, espera=20, promesa=False):
+        import json as _j
+        import re as _re
+        url = _j.loads(_re.search(r"\)\((\".*\")\)\s*$", expr.strip()).group(1))
+        self.pedidos.append(url)
+        if url.endswith("busqueda/busqueda.php"):
+            return {"ok": True, "status": 200, "data": FORM_AVANZADA}
+        if "busqueda_paginador.php" in url:
+            assert "txt_tipo_busqueda=avanzada" in url and "busqueda/busqueda_paginador.php" in url
+            if self.solo_su_area and "txt_depe_codi=0" in url:
+                return {"ok": True, "status": 200, "data": _avanzada_quipux([])}
+            if "txt_texto=participativo" in url and "txt_fecha_desde=2099" in url:
+                if "adodb_next_page=2" in url:
+                    filas = [("IMI-PCIS-2099-00500-M", "2099-06-01", "Presupuesto participativo: cubierta de la "
+                              "cancha del barrio tres, parroquia Prueba Norte", False),
+                             ("IMI-PCIS-2099-00500-M", "2099-06-01", "Presupuesto participativo: cubierta de la "
+                              "cancha del barrio tres, parroquia Prueba Norte", True)]
+                    return {"ok": True, "status": 200, "data": _avanzada_quipux(filas, 2, 2)}
+                filas = [(f"IMI-OTRA-2099-{i:04d}-M", "2099-05-02", f"Presupuesto participativo informe {i}", False)
+                         for i in range(30)]
+                return {"ok": True, "status": 200, "data": _avanzada_quipux(filas, 1, 2)}
+            return {"ok": True, "status": 200, "data": _avanzada_quipux([])}
+        return {"ok": True, "status": 200, "data": "<html>menu</html>"}
+
+
+def test_quipux_busqueda_avanzada_todas_las_paginas_y_areas(datos):
+    import datetime as _dt
+    from app import nucleo
+    from app import quipux_web as QX
+    tab = _AvanzadaFalsa()
+    s = QX.Sesion(tab, QX.URL, dormir=lambda x: None)
+    ruta, campos = QX.hallar_avanzada(s)
+    assert ruta == "busqueda/busqueda.php" and campos["txt_depe_codi"] == "17" and campos["txt_estado"] == "0"
+    docs, faltan = QX.buscar_avanzada(s, ruta, campos, rangos=QX._rangos(2099, _dt.date(2099, 12, 31)))
+    assert not faltan and len(docs) == 31                                   # 30 de la página 1 + 1 (la copia se junta)
+    pedidos = [u for u in tab.pedidos if "paginador" in u]
+    assert all("txt_depe_codi=0" in u and "txt_usua_codi=0" in u for u in pedidos)   # todas las áreas
+    assert len(pedidos) == 2 + 3 * 1                                       # 2 páginas + 1 por cada otro término
+    assert any("adodb_next_page=2" in u for u in pedidos) and not any("adodb_next_page=3" in u for u in pedidos)
+    d = next(x for x in docs if x["numero"] == "IMI-PCIS-2099-00500-M")
+    assert d["fecha"] == "2099-06-01" and d["lo_tienen"] == ["Persona Uno, AREA UNO", "Persona Dos, AREA DOS"]
+    assert d["estado"] == "Enviado" and d["bandejas"] == ["Búsqueda avanzada"] and d["de"] == "Persona Uno (IMI)"
+    QX.guardar(docs, {"avanzada": "Búsqueda avanzada"}, faltan)
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
+    q = next(x for x in p.quipux if x["numero"] == "IMI-PCIS-2099-00500-M")
+    assert q["obras"] == ["Cubierta de cancha"] and "menu_ver_tmp=3" in q["link"] and "textrad=IMI-PCIS" in q["link"]
+    # si la cuenta solo puede buscar en su área, usa el área y el servidor que trae la pantalla
+    tab2 = _AvanzadaFalsa(solo_su_area=True)
+    s2 = QX.Sesion(tab2, QX.URL, dormir=lambda x: None)
+    docs2, _ = QX.buscar_avanzada(s2, ruta, campos, terminos=("participativo",),
+                                  rangos=[("2099-01-01", "2099-12-31")])
+    assert len(docs2) == 31 and any("txt_depe_codi=17" in u for u in tab2.pedidos)
+
+
+def test_quipux_traer_usa_la_busqueda_avanzada(tmp_path, monkeypatch):
+    from app import quipux_web as QX
+
+    class Pestana(_AvanzadaFalsa):
+        def evaluar(self, expr, espera=20, promesa=False):
+            if "cuerpo_paginador.php" in expr:                              # la prueba de que ya entró
+                return {"ok": True, "status": 200, "data": "registros encontrados: <b>0</b>"}
+            return super().evaluar(expr, espera, promesa)
+    tab = Pestana()
+
+    class Nav:
+        def pestanas(self):
+            return [{"url": "https://docs3.ibarra.gob.ec:8056/index_frames.php", "tab": tab}]
+
+        def tab(self, p_):
+            return p_["tab"]
+
+        def cerrar(self):
+            pass
+    monkeypatch.setattr(QX, "_rangos", lambda *a, **k: [("2099-01-01", "2099-12-31")])
+    r = QX.traer(navegador=Nav(), dormir=lambda s: None)
+    assert r["bandejas"] == ["Búsqueda avanzada"] and r["n"] == 31 and not r["faltan"]
+    assert not any("busqRadicados=participativo" in u for u in tab.pedidos)   # no hizo falta mirar las bandejas

@@ -493,4 +493,4 @@ def datos_web(p: Proyecto) -> dict:
                                                      "para_que", "cuadra", "valor_matriz", "suscrito_con", "link")}
                               for c in p.convenios_web],
             "quipux": [{k: q.get(k) for k in ("fecha", "numero", "tipo", "parroquia", "asunto", "de", "para", "estado",
-                                               "ids", "obras", "link", "bandejas", "recorrido")} for q in p.quipux]}
+                                               "ids", "obras", "link", "bandejas", "recorrido", "lo_tienen", "referencia")} for q in p.quipux]}

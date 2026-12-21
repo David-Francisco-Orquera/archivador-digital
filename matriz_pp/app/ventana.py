@@ -1026,9 +1026,10 @@ class Ventana(vq.VentanaBase):
                               "programa sabe cuáles Quipux son de sus obras.")
         if not self.pregunta(
                 "Se abrirá Firefox en Quipux. Entre con SU usuario y clave en esa ventana (el programa no los "
-                "ve ni los guarda).\n\nDespués el programa busca en sus bandejas, de 2023 a hoy, los documentos "
-                "sobre el Presupuesto Participativo, las priorizaciones y sus convenios. Solo lee las listas: no "
-                "marca nada como leído y no cambia nada en Quipux. Puede tardar unos minutos.\n\n¿Seguimos?"):
+                "ve ni los guarda).\n\nDespués el programa usa la «Búsqueda Avanzada» de Quipux (todas las áreas, año por "
+                "año de 2023 a hoy) para hallar los documentos sobre el Presupuesto Participativo, las "
+                "priorizaciones y sus convenios. Solo lee las listas: no marca nada como leído y no cambia nada en "
+                "Quipux. Puede tardar unos minutos.\n\n¿Seguimos?"):
             return
         rec = self.pregunta(
             "¿Leer también el recorrido de cada documento del PP (quién lo pasó a quién y qué comentó)?\n\n"
@@ -1047,7 +1048,9 @@ class Ventana(vq.VentanaBase):
     def _quipux_listo(self, res: dict):
         self.tarjetas["quipux"].boton.setEnabled(True)
         self.refrescar_tarjetas()
-        txt = f"Listo: {res['n']} documentos de Quipux en {len(res.get('bandejas') or [])} bandejas."
+        donde = res.get("bandejas") or []
+        txt = (f"Listo: {res['n']} documentos de Quipux con la Búsqueda Avanzada." if "Búsqueda avanzada" in donde
+               else f"Listo: {res['n']} documentos de Quipux en {len(donde)} bandejas.")
         if res.get("recorridos"):
             txt += f" Recorrido leído de {res['recorridos']}."
         if self.proy is not None:
