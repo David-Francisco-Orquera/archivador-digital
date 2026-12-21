@@ -84,6 +84,7 @@ class Resultado:
     observacion: str = ""
     citado: str = ""  # numerales del informe final que citan este documento
     candidatos: list = field(default_factory=list)  # salida/candidatos.Candidato (no encontrados)
+    hojas: list | None = None  # hojas (0-based) del origen que se sacaron; None = archivo entero
 
 
 # ============================================================ utilidades nombre
@@ -787,9 +788,10 @@ def _noHallado(ent: EntradaIndice, convenio: str) -> str:
 
 
 def _citadoEn(ent: EntradaIndice, buscador: "Buscador", lector: "LectorGrandes", convenio: str,
-              resultados: list, maximo: int = 3) -> list[tuple]:
+              resultados: list, maximo: int = 8) -> list[tuple]:
     """¿Qué PDF de las carpetas CITAN este documento? Lista de (pdf, «hoja n», resultado de la
-    entrega que copió ese pdf o None, frase donde lo cita), los entregados primero.
+    entrega que copió ese pdf o None, frase donde lo cita, (documento que cita, cláusula)), los
+    entregados primero. Se listan TODOS los lugares (hasta `maximo`; David 2026-12-21).
     1) por su número fuerte (IMI-OP-2026-00086-O);
     2) si no tiene número, por lo que dice y su fecha: «con fecha 14 de agosto de 2024 se
        aprobaron los estudios definitivos» (caso David 2026-12-15). Una obligación («se
@@ -815,10 +817,14 @@ def _citadoEn(ent: EntradaIndice, buscador: "Buscador", lector: "LectorGrandes",
 
         def filtro(todo):
             return any("_" + f.replace("o", "0") in todo for f in primera)
-    entregados = {r.origen: r for r in resultados if r.destino is not None and r.origen is not None}
+    entregados: dict = {}
+    for r in resultados:
+        if r.destino is not None and r.origen is not None:
+            entregados.setdefault(r.origen, []).append(r)
     pdfs = [p for _, p in buscador.por_ext.get("pdf", [])
             if p in buscador.manuales or not any(_CARPETAS_SALIDA.match(x) for x in p.parent.parts)]
     pdfs.sort(key=lambda p: (p not in entregados, buscador.orden[p]))
+    mostrados = [b.mostrar(c) for c in fuertes]
     salida: list[tuple] = []
     for p in pdfs:
         if not filtro(lector.claveTodo(p)):
@@ -829,40 +835,54 @@ def _citadoEn(ent: EntradaIndice, buscador: "Buscador", lector: "LectorGrandes",
         textos = leido[0]
         if ed.esTrabajoPropio(p.name, textos[0] if textos else ""):
             continue        # el propio informe de cierre cita todo: no es respaldo
-        hojas, frase = [], ""
+        # cada documento del PDF que lo cita va aparte (el convenio en la hoja 3 y un oficio en
+        # la hoja 5 del mismo expediente son dos lugares distintos; David 2026-12-21)
+        grupos: dict = {}
         for n, t in enumerate(textos):
             if fuertes:
                 k = ed.claveCodigo(t or "")
-                if any(c in k for c in fuertes):
-                    hojas.append(n)
-                    if not frase:
-                        frase = ed.fraseCodigo(t or "", [b.mostrar(c) for c in fuertes])
+                if not any(c in k for c in fuertes):
+                    continue
+                f = ed.fraseCodigo(t or "", mostrados)
             else:
                 f = ed.citaEnTexto(palabras, ent.fecha, t or "")
-                if f:
-                    hojas.append(n)
-                    frase = frase or f
-        if not hojas:
-            continue
-        r = entregados.get(p)
-        if r is not None and r.destino is not None and not r.destino.exists():
-            r = None
-        salida.append((p, "hoja " + ed.rangoTexto(hojas[:3]), r, frase))
+                if not f:
+                    continue
+            donde = ed.dondeSeCita(textos, n, mostrados)
+            g = grupos.setdefault(donde[0], [[], f, donde])
+            g[0].append(n)
+            g[1] = g[1] or f
+        for hojas, frase, donde in grupos.values():
+            # la entrega que copió ESAS hojas (no otro documento sacado del mismo expediente)
+            r = next((x for x in entregados.get(p, []) if x.hojas is None or hojas[0] in x.hojas),
+                     None)
+            if r is not None and r.destino is not None and not r.destino.exists():
+                r = None
+            salida.append((p, "hoja " + ed.rangoTexto(hojas[:3]), r, frase, donde))
         if len(salida) >= maximo:
             break
     return salida
 
 
+def _lugarCita(c: tuple) -> str:
+    """«Convenio N° 029-GPI-PS-2023, cláusula primera, hoja 11 de «1755….pdf»»."""
+    p, hojas = c[0], c[1]
+    doc, clausula = c[4] if len(c) > 4 else ("", "")
+    return ", ".join(x for x in (doc, clausula, f"{hojas} de «{p.name}»") if x)
+
+
 def _textoCita(citas: list[tuple]) -> str:
-    """«lo cita «a.pdf» (hoja 3): «… frase …»; también «b.pdf» (hoja 2)»."""
-    p, hojas, r, frase = citas[0]
-    t = f"lo cita «{p.name}» ({hojas})"
+    """«Citado en Convenio N° 029-GPI-PS-2023, cláusula primera, hoja 11 de «a.pdf»: «… frase …»;
+    también citado en …» (todos los lugares, David 2026-12-21)."""
+    c0 = citas[0]
+    r, frase = c0[2], c0[3]
+    t = f"Citado en {_lugarCita(c0)}"
     if frase:
         t += f": «…{frase[:220]}…»"
     if r is not None and r.destino is not None:
         t += f". Ese documento va en la entrega como «{r.destino.name}»"
     if len(citas) > 1:
-        t += ". También lo citan " + "; ".join(f"«{c[0].name}» ({c[1]})" for c in citas[1:])
+        t += ". También citado en " + "; ".join(_lugarCita(c) for c in citas[1:])
     return t + "."
 
 
@@ -1526,9 +1546,30 @@ def nombreSugerido(convenio: str, padre: str | Path | None = None) -> str:
 _RE_ARCHIVO_ENTREGA = re.compile(r"^(\d+(-\d+)? - |00_INDICE_|0+_)")
 
 
-def _fechaLeida(origen: Path, paginas, lector: "LectorGrandes", obs: str) -> tuple[date | None, str]:
+FECHA_POR_REVISAR = "Fecha por revisar"
+# una fecha en un renglón que nombra otro documento es la de ESE documento (lo cita)
+_RE_LINEA_CITA_FECHA = re.compile(
+    r"\b(?:mediante|seg[uú]n|referencia|citad[oa]|oficio|memorando|resoluci[oó]n|contrato|"
+    r"convenio|informe|acta|n(?:ro|o|º|°)\.?\s*:?\s*\w*\d)", re.IGNORECASE)
+
+
+def _aniosDelNumero(documento: str) -> set[int]:
+    """Años que trae el número del documento: «Contrato 041-GPI-PS-2021» -> {2021}."""
+    from salida import extraer_documento as ed
+    anios = set()
+    for m in ed._RE_CODIGO.finditer(documento or ""):
+        for a in re.findall(r"(?<!\d)(20\d\d)(?!\d)", m.group(0)):
+            anios.add(int(a))
+    return anios
+
+
+def _fechaLeida(origen: Path, paginas, lector: "LectorGrandes", obs: str,
+                ent: EntradaIndice | None = None) -> tuple[date | None, str]:
     """Fecha leída de la primera hoja del documento (facturas: «Fecha de emisión» o la de
-    autorización del SRI) cuando ni el índice ni el nombre del archivo la dan."""
+    autorización del SRI) cuando ni el índice ni el nombre del archivo la dan.
+    Regla David 2026-12-21: solo la línea de fecha del PROPIO documento («Ibarra, 22 de abril de
+    2026», «FECHA: …» en el encabezado), nunca una fecha de un documento citado en el texto; y si
+    el año no es el del número del documento (…-2021), «Fecha por revisar» en vez de usarla."""
     if origen.suffix.lower() != ".pdf":
         return None, obs
     try:
@@ -1537,12 +1578,21 @@ def _fechaLeida(origen: Path, paginas, lector: "LectorGrandes", obs: str) -> tup
         if not texto.strip():
             return None, obs
         from extraccion.metadatos import ExtractorMetadatos
-        v = ExtractorMetadatos().extraerFecha(texto).get("valor")
+        r = ExtractorMetadatos().extraerFecha(texto)
+        v = r.get("valor")
+        conf = r.get("confianza")
+        frag = r.get("fragmento") or ""
+        if conf != "alta" and _RE_LINEA_CITA_FECHA.search(frag):
+            v = None     # fecha de un documento citado en el texto: no es la suya
         f = date.fromisoformat(v) if v else None
     except Exception:
         return None, obs
     if not f or not (2000 <= f.year <= date.today().year):
         return None, obs
+    anios = _aniosDelNumero(ent.documento) if ent is not None else set()
+    if anios and f.year not in anios:
+        return None, (f"{FECHA_POR_REVISAR}: el documento dice {fechaLegible(f)}, pero su número es "
+                      f"de {'/'.join(map(str, sorted(anios)))}; no se usó esa fecha. " + obs).strip()
     return f, (f"Fecha {fechaLegible(f)} leída del propio documento (el índice no la da). "
                + obs).strip()
 
@@ -1977,7 +2027,7 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                                          or ent.documento or origen.stem) + ".pdf")
                 f_n = ent.fecha or _fechaDelArchivo(ent, origen)
                 if not f_n:
-                    f_n, obs = _fechaLeida(origen, paginas, lector, obs)
+                    f_n, obs = _fechaLeida(origen, paginas, lector, obs, ent)
                 nombre = nombreLegible(pre, base, f_n, sin_fecha=True)
             else:
                 if nombres_reales.get((origen, ())):
@@ -1987,8 +2037,10 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                     base = Path(_nombreSerio(ent, origen, len(finales), lector) + origen.suffix.lower())
                 f_n = _fechaDelArchivo(ent, origen)
                 if not f_n:
-                    f_n, obs = _fechaLeida(origen, None, lector, obs)
+                    f_n, obs = _fechaLeida(origen, None, lector, obs, ent)
                 nombre = nombreLegible(pre, base, f_n, sin_fecha=True)
+            if obs.startswith(FECHA_POR_REVISAR) and estado in ("Copiado", EXTRAIDO):
+                estado = EXTRAIDO_REVISAR if paginas is not None else "Copiado - revisar"
             extra = 2
             while nombre.lower() in usados:
                 base = Path(nombre)
@@ -2002,7 +2054,7 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
             else:
                 shutil.copy2(origen, final)  # COPIA: el original queda intacto
             usados_origen.add(origen)
-            res = Resultado(ent, ped, estado, origen, final, obs)
+            res = Resultado(ent, ped, estado, origen, final, obs, hojas=paginas)
             entregados[(origen, tuple(paginas or ()))] = res
             if marcador:
                 marcador.marcar(res, nom_doc)
@@ -2031,13 +2083,13 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                 r.observacion += (" Ojo: no se encontró en las carpetas qué documento lo cita; "
                                   "revise que el índice diga cuál es.")
             continue
-        if r.estado not in ("No encontrado", NO_COINCIDE) or _RE_PROCESO.match(r.entrada.documento or ""):
+        if r.estado not in ("No encontrado", NO_COINCIDE, NO_ADENTRO) or _RE_PROCESO.match(r.entrada.documento or ""):
             continue      # (lo hallado era OTRO documento que lo cita: también cita indirecta)
         avance(f"Buscando quién cita «{r.entrada.documento[:50]}»…")
         c = _citadoEn(r.entrada, buscador, lector, convenio, resultados)
         if c:
             r_c = c[0][2]
-            o = (f"No se tiene el documento como archivo propio: {_textoCita(c)} Cita indirecta: "
+            o = (f"No se tiene el documento como archivo propio. {_textoCita(c)} Cita indirecta: "
                  "el respaldo es ese documento; no hace falta conseguirlo. Revise la frase.")
             resultados[i] = Resultado(r.entrada, r.pedido, CITA_INDIRECTA, c[0][0],
                                       r_c.destino if r_c is not None else None, o)

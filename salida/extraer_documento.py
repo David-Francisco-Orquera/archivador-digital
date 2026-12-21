@@ -49,7 +49,8 @@ def encabezado(texto: str) -> str:
     """Primeras lineas de la pagina, sin las que citan otros documentos."""
     lineas = [x for x in (texto or "").splitlines() if x.strip()][:LINEAS_ENCABEZADO]
     return "\n".join(x for i, x in enumerate(lineas)
-                     if not _RE_CITA.search(x) and not _esValorDeCampo(lineas, i))
+                     if not _RE_CITA.search(x) and not _esValorDeCampo(lineas, i)
+                     and not esLineaDeCita(lineas, i))
 
 
 def _esValorDeCampo(lineas: list[str], i: int) -> bool:
@@ -59,6 +60,107 @@ def _esValorDeCampo(lineas: list[str], i: int) -> bool:
         return False
     tipo = textoNorm(lineas[i]).strip("_").split("_")[0]
     return tipo in TIPOS and ("_" + tipo) not in textoNorm(lineas[i - 1])
+
+
+# ------------------------------------------------------------------------------------------
+# Cita vs. identificador propio (caso David 2026-12-21, convenio 029-GPI-PS-2023): en la cláusula
+# primera del convenio un renglón empieza «oficio Nro. GPI-NA-DGF-2022-0043-O, de 20 de julio de
+# 2022, (criterio…)». Eso es una CITA dentro de un párrafo, no el título del oficio.
+_RE_CONECTOR_FINAL = re.compile(
+    r"(?:\b(?:y|e|o|al|del|el|la|los|las|con|mediante|seg[uú]n|referencia|citad[oa]|en|a|de|"
+    r"fecha|sobre|ante|por|que|y/o)|[,;(])\s*$", re.IGNORECASE)
+_RE_CITA_TRAS_NUMERO = re.compile(
+    r"(?:N(?:ro|o|º|°)?\.?\s*:?\s*)?[A-Za-z0-9]+(?:\s?[-/–]\s?[A-Za-z0-9]+)+\s*,?\s*"
+    r"(?:de\s+fecha|del?\s+\d{1,2}\s+de\s+[a-záéíóú]+|de\s+\d{1,2}\s+de\b|arriba\s+citad|"
+    r"suscrit|dirigid|mediante|en\s+el\s+que|en\s+la\s+que|con\s+el\s+cual)",
+    re.IGNORECASE)
+_RE_PIE_OTRO = re.compile(
+    r"(?:^|\s)(convenio|contrato|adenda|addendum)\s*(?:N\s?[º°o.]|Nro\.?|No\.)\s*:?\s*"
+    r"([A-Za-z0-9]+(?:\s?[-/–]\s?[A-Za-z0-9]+)+)", re.IGNORECASE)
+LINEAS_PIE = 8
+
+
+def esLineaDeCita(lineas: list[str], i: int) -> bool:
+    """¿El renglón i nombra un documento DENTRO de un párrafo (lo cita) en vez de ser su título?
+    - empieza con minúscula («oficio Nro. …»): sigue una frase del renglón anterior;
+    - el renglón anterior termina con «y», «al», «mediante», «según», una coma…;
+    - después del número viene «, de 20 de julio de 2022», «de fecha», «arriba citado»…"""
+    linea = (lineas[i] or "").strip()
+    if not linea:
+        return False
+    primera = next((c for c in linea if c.isalpha()), "")
+    if primera and primera.islower():
+        return True
+    if i and _RE_CONECTOR_FINAL.search((lineas[i - 1] or "").strip()):
+        return True
+    return bool(_RE_CITA_TRAS_NUMERO.search(linea)) and not re.match(
+        r"\W*(?:[A-ZÁÉÍÓÚÑ ]{3,},\s*)?\d{1,2}\s+de\s+", linea)   # «Ibarra, 20 de julio…» es su fecha
+
+
+def pieDeOtro(texto: str) -> tuple[str, str] | None:
+    """Pie de página que dice de qué documento es la hoja: «3  Convenio N° 029-GPI-PS-2023 - (itb)».
+    Devuelve (tipo, línea) o None. Solo convenios, contratos y adendas (llevan el número en el pie
+    de cada hoja)."""
+    lineas = [x.strip() for x in (texto or "").splitlines() if x.strip()]
+    # el pie va al final de una hoja llena; lo de arriba (encabezado, ficha) no es pie
+    for linea in lineas[max(LINEAS_ENCABEZADO, len(lineas) - LINEAS_PIE):][::-1]:
+        if len(linea) > 90:
+            continue          # un renglón largo es del cuerpo, no el pie
+        m = _RE_PIE_OTRO.search(linea)
+        if m and re.search(r"\d", m.group(2)) and re.search(r"[A-Za-z]", m.group(2)):
+            tipo = textoNorm(m.group(1)).strip("_")
+            return ("adenda" if tipo == "addendum" else tipo), " ".join(linea.split())
+    return None
+
+
+def mencionPropia(k: str, texto: str, lineas_max: int = 15) -> bool:
+    """¿El número k aparece en la hoja como IDENTIFICADOR PROPIO (en las primeras ~15 líneas, en
+    un renglón que no lo cita)? Regla de David 2026-12-21: «Extraído» solo si es su número."""
+    lineas = [x for x in (texto or "").splitlines() if x.strip()]
+    for i, linea in enumerate(lineas[:lineas_max]):
+        if _buscar(k, claveCodigo(linea)) and not esLineaDeCita(lineas, i) \
+                and not _RE_CITA.search(linea) and not _esValorDeCampo(lineas, i):
+            return True
+    return False
+
+
+_RE_CLAUSULA = re.compile(
+    r"CL[ÁA]USULA\s+(PRIMERA|SEGUNDA|TERCERA|CUARTA|QUINTA|SEXTA|S[EÉ]PTIMA|OCTAVA|NOVENA|"
+    r"D[EÉ]CIMA(?:\s+\w+)?|\d+)", re.IGNORECASE)
+
+
+def dondeSeCita(textos: list[str], n: int, mostrados: list[str] = ()) -> tuple[str, str]:
+    """(documento que cita, cláusula) para la hoja n (0-based): el documento por el pie de la hoja
+    («Convenio N° 029-GPI-PS-2023») o por el título de la primera hoja de ese documento; la
+    cláusula, la última «CLÁUSULA …» antes de la cita (en esa hoja o en las anteriores)."""
+    doc = ""
+    pie = pieDeOtro(textos[n] if 0 <= n < len(textos) else "")
+    if pie:
+        doc = re.sub(r"^\W*\d{0,3}\W*", "", pie[1])
+        doc = re.split(r"\s+-\s+\(|\s+\(", doc)[0].strip(" -")
+    else:
+        for i in range(n, max(-1, n - MAX_HOJAS_DOCUMENTO), -1):
+            if pareceInicio(textos[i] or ""):
+                doc = queEs(textos[i] or "")
+                break
+    clausula = ""
+    lineas = (textos[n] if 0 <= n < len(textos) else "").splitlines()
+    claves = [claveCodigo(m).strip("_") for m in mostrados if m]
+    hasta = next((j + 1 for j, x in enumerate(lineas)
+                  if claves and any(c and c in claveCodigo(x) for c in claves)), len(lineas))
+    for i in range(n, max(-1, n - 15), -1):
+        pie_i = pieDeOtro(textos[i] or "") if i < n else None
+        if pie_i and (not pie or claveCodigo(_RE_PIE_OTRO.search(pie_i[1]).group(2))
+                      != claveCodigo(_RE_PIE_OTRO.search(pie[1]).group(2))):
+            break        # hoja de otro documento: su cláusula no es la de esta cita
+        texto_i = "\n".join(lineas[:hasta]) if i == n else (textos[i] or "")
+        hallados = list(_RE_CLAUSULA.finditer(texto_i))
+        if hallados:
+            clausula = "cláusula " + hallados[-1].group(1).lower()
+            break
+        if not pie and pareceInicio(textos[i] or ""):
+            break        # primera hoja del documento que cita: no se sigue hacia atrás
+    return doc, clausula
 
 
 def _sinTildes(t: str) -> str:
@@ -623,6 +725,8 @@ def tipoPropio(texto: str) -> tuple[str, str]:
             # documento CITA esa resolución, no es ella (caso David 2026-12-17, informe del
             # administrador)
             continue
+        if esLineaDeCita(lineas, i):
+            continue     # «oficio Nro. X, de 20 de julio…» a media cláusula: lo cita (2026-12-21)
         n = textoNorm(linea).strip("_")
         primera = n.split("_")[0]
         if primera not in TIPOS_PROPIOS:
@@ -640,6 +744,14 @@ def tipoPropio(texto: str) -> tuple[str, str]:
                 or re.match(r"\W*\w+\s*:", linea)                       # «Comprobante: CE»
                 or re.match(r"de_(?:egreso|pago|retencion|ingreso)", resto)
                 or (len(linea) <= 70 and re.search(r"\bN(?:ro|o|º|°)\.?\s*:?\s*(?:\d|$)", linea))):
+            if primera == "acta" and i + 1 < len(lineas) and \
+                    textoNorm(lineas[i + 1]).startswith("_sesion"):
+                # «ACTA NRO. 011-2023 / SESION EXTRAORDINARIA – 21 DE ABRIL» arriba de una
+                # «RESOLUCIÓN NRO. GAD-MI-071-2023-SG»: la sesión es la referencia, el documento
+                # es la resolución (caso David 2026-12-21: el acta salía repetida)
+                for sig in lineas[i + 2:]:
+                    if textoNorm(sig).startswith("_resolucion_") and re.search(r"\d", sig):
+                        return "resolucion", sig
             return primera, linea
     return "", ""
 
@@ -702,6 +814,16 @@ def verificar(b: Busqueda, textos: list[str]) -> tuple[bool | None, str]:
                any(("_" + w) in cabeza for w in _SINONIMOS.get(b.tipo, (b.tipo,))))
     cod = claveCodigo(" ".join(primeras))
     fuertes = [k for k in b.codigos if not esDebil(k)]
+    # Pie de otro documento («Convenio N° 029-GPI-PS-2023 - (itb)» en cada hoja del convenio): la
+    # hoja es de ESE documento; si no es el que se busca, solo lo cita (caso David 2026-12-21: el
+    # oficio 0043-O y el contrato 041-GPI-PS-2021 salían con hojas de la cláusula primera)
+    pie = pieDeOtro(primeras[0]) if primeras else None
+    if pie:
+        en_pie = claveCodigo(pie[1])
+        suyo = any(_buscar(k, en_pie) for k in b.codigos) or (
+            not b.codigos and b.tipo and _tipoCompatible(pie[0], b.tipo))
+        if not suyo:
+            return False, re.sub(r"^\W*\d{0,3}\W*", "", pie[1])
     # Caso David (2026-12-07): el índice dice «Contrato 003-MCO-GADAM-2021» y la hoja es un
     # MEMORANDO que cita ese contrato arriba. Si la hoja tiene su propio título de otro tipo,
     # no es el documento (aunque lleve el número: «INFORME … CONTRATO Nº 003» no es el contrato).
@@ -747,7 +869,11 @@ def verificar(b: Busqueda, textos: list[str]) -> tuple[bool | None, str]:
     if any(_buscar(k, enc) for k in fuertes):
         return True, que          # IMI-OC-2021-00254-M en el encabezado: es ese documento
     if any(_buscar(k, cod) for k in fuertes) and tipo_ok is not False:
-        return True, que          # más abajo, pero el tipo coincide (o no se sabe)
+        # más abajo, pero el tipo coincide: vale solo si el número es SU identificador (arriba, no
+        # dentro de un párrafo «Mediante oficio Nro. X, de 20 de julio…»). Regla David 2026-12-21
+        if any(mencionPropia(k, t) for k in fuertes for t in primeras):
+            return True, que
+        return False, que or "otro documento que solo lo cita"
     # "Nro. 001-2022" lo tienen el acta, el oficio y el informe de ese año: también el tipo
     numero = (any(_buscar(k, cod) for k in b.codigos if esDebil(k)) or
               any(re.search(patronNumero(n, b.tipo), enc) for n in b.numeros))
@@ -1064,9 +1190,17 @@ def citaEnTexto(palabras: list[tuple[str, ...]], fecha: date | None, texto: str)
         "|".join(map(re.escape, propias[0])), "|".join(map(re.escape, propias[1]))))
     for m in r.finditer(t):
         a, b = max(0, m.start() - 90), m.end() + 90
-        if _RE_HECHO.search(t[a:b]) and not _RE_OBLIGACION.search(t[a:b]):
+        # «Mediante Acta de asamblea parroquial la comunidad priorizó…» (cláusula primera del
+        # convenio 029, David 2026-12-21): «mediante / con / según» justo antes también es cita
+        antes = t[max(0, m.start() - 25):m.start() + 1]
+        if (_RE_HECHO.search(t[a:b]) or _RE_INTRO_CITA.search(antes)) and \
+                not _RE_OBLIGACION.search(t[a:b]):
             return _frase(t, a, b)
     return None
+
+
+_RE_INTRO_CITA = re.compile(r"_(?:mediante|segun|con_(?:el_|la_)?|en_referencia_a(?:l)?|"
+                            r"de_acuerdo_(?:al|a_la|con))_(?:[a-z]+_){0,2}$")
 
 
 def datosDelConvenio(textos: list[str], convenio: str = "") -> list[tuple[str, str]]:
