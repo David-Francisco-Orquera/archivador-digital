@@ -1862,3 +1862,25 @@ def test_quipux_avanzada_sigue_total_de_quipux():
     assert QX.total_avanzada("Registros encontrados: <b>1.234</b>") == 1234
     assert QX.hay_otra_pagina("Página 1 / 3", 1) and not QX.hay_otra_pagina("Página 3 / 3", 3)
     assert QX.hay_otra_pagina("x adodb_next_page=7 y", 6) and QX.param_pagina("a busq_next_page=2") == "busq_next_page"
+
+
+def test_obras_que_no_aparecen_en_ningun_lado(tmp_path, datos):
+    """David 21/12: de su matriz 1, qué obras no aparecen ni en Quipux, ni en convenios, ni en SmartGob."""
+    from app import nucleo, sin_rastro
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
+    rep = _reporte_obras(tmp_path / "aux 2025.xlsx", 2025, [
+        ("0000001", "AH/ 001 CASA COMUNAL", "PAGO.- CONTRATO NO. DA-UEC-2099-001", 3000.0, 3000.0)])
+    por_num = {o.numero: o for o in p.obras}
+    p.quipux = [{"numero": "IMI-X-2025-0001-M", "ids": [por_num["3"].id]}]
+    p.convenios_web = []
+    res = sin_rastro.revisar(p, [rep])
+    r = {f["obra"].numero: f for f in res["filas"]}
+    assert not r["1"]["ninguno"] and r["1"]["smartgob"].startswith("Pagada")
+    assert not r["3"]["ninguno"] and r["3"]["quipux"] == ["IMI-X-2025-0001-M"]
+    assert r["2"]["ninguno"]
+    assert res["revisado"] == {"quipux": True, "convenios": False, "smartgob": True}
+    ruta = sin_rastro.excel(res, tmp_path / "Exportados")
+    wb = openpyxl.load_workbook(ruta)
+    textos = [c.value for f in wb["NO APARECEN"].iter_rows() for c in f]
+    assert por_num["2"].obra in textos and por_num["1"].obra not in textos and "No se revisó" in textos
+    assert len(list(wb["TODAS"].iter_rows())) > len(list(wb["NO APARECEN"].iter_rows()))

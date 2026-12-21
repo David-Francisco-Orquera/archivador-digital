@@ -20,7 +20,7 @@ from piezas import ventana_qt as vq
 from piezas.caducidad import Caducidad
 from piezas.diagnostico import Diagnostico
 
-from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, convenios_web, excel3, ficticio, fuentes, novedades, nucleo, pagos_smartgob, pantalla, quipux_web, sercop, servidor, smartgob, vista_excel  # noqa: F401
+from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, convenios_web, excel3, ficticio, fuentes, novedades, nucleo, pagos_smartgob, pantalla, quipux_web, sercop, sin_rastro, servidor, smartgob, vista_excel  # noqa: F401
 
 rutas.NOMBRE = NOMBRE
 FILTRO_XLSX = "Excel (*.xlsx *.xlsm)"
@@ -215,6 +215,10 @@ class Ventana(vq.VentanaBase):
         self.b_qx.setToolTip("Los Quipux del Presupuesto Participativo con su parroquia y obra; en rojo los cambios "
                              "de priorización")
         self.b_qx.clicked.connect(lambda: self.excel_quipux())
+        self.b_nada = self.tarjetas["quipux"].agregar_boton("Obras que no aparecen")
+        self.b_nada.setToolTip("Las obras de su matriz de parroquias que no aparecen ni en Quipux, ni en los convenios de "
+                               "la página del Municipio, ni en SmartGob")
+        self.b_nada.clicked.connect(lambda: self.excel_sin_rastro())
         lp.addLayout(grilla)
 
         # ---- Paso 2
@@ -1065,7 +1069,8 @@ class Ventana(vq.VentanaBase):
             con_obra = sum(1 for q in qx if q.get("ids"))
             txt += (f"\n\nDel Presupuesto Participativo: {len(qx)}; {cambios} son cambios de priorización y "
                     f"{con_obra} se unieron a una obra de su matriz (se ven en la ficha de la obra y en Novedades)."
-                    "\n\nPulse «Excel de Quipux» para ver el historial.")
+                    "\n\nPulse «Excel de Quipux» para ver el historial, y «Obras que no aparecen» para ver qué obras "
+                    "de su matriz no salen ni en Quipux, ni en convenios, ni en SmartGob.")
         if res.get("faltan"):
             txt += "\n\nNo se pudo leer todo:\n- " + "\n- ".join(res["faltan"][:8])
         self.aviso(txt)
@@ -1084,6 +1089,22 @@ class Ventana(vq.VentanaBase):
         self.en_segundo_plano(lambda t: quipux_web.excel(proy.quipux or quipux_web.vincular(datos, proy),
                                                          rutas.carpeta_trabajo() / "Exportados", datos),
                               al_terminar=listo)
+
+    def excel_sin_rastro(self):
+        if self.proy is None:
+            return self.aviso("Primero elija la matriz de parroquias (recuadro 1) y pulse «Ver mi tablero».")
+        proy, sg = self.proy, self._archivos_smartgob()
+
+        def trabajo(t):
+            res = sin_rastro.revisar(proy, sg, proy.avisos)
+            return res, sin_rastro.excel(res, rutas.carpeta_trabajo() / "Exportados")
+
+        def listo(r):
+            res, ruta = r
+            n = sum(1 for f in res["filas"] if f["ninguno"])
+            self.estado.setText(f"{n} de {len(res['filas'])} obras no aparecen en ningún lado: {Path(ruta).name}")
+            self._abrir_archivo(ruta)
+        self.en_segundo_plano(trabajo, al_terminar=listo)
 
     def excel_convenios(self, preguntar: bool = True):
         if self.proy is None:
