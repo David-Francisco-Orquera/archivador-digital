@@ -176,6 +176,7 @@ def crearIndicePdf(ruta: str | Path, titulo: str, subtitulos: list[str], tablas:
             for ln in list(pag.get_links()):
                 if _RE_URI.match(ln.get("uri") or ""):
                     pag.delete_link(ln)
+            _textoSimple(pag)
             for (k, _), r in grupos.items():
                 e = enlaces[k]
                 r = r + (-1, -1, 1, 1)
@@ -241,6 +242,38 @@ def _arreglarToUnicode(doc) -> None:
                 doc.update_stream(x, nuevo.encode("latin-1"))
         except Exception:
             continue
+
+
+_CAMBIOS = str.maketrans({"\xa0": " ", "\xad": "-", "\u2013": "-", "\u2014": "-",
+                          "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
+                          "\u2022": "-", "\u2026": "...", "\u2010": "-", "\u2011": "-"})
+
+
+def _textoSimple(pag) -> None:
+    """Rehace todo el texto de la hoja con Helvetica básica (sin letra incrustada).
+
+    La vista previa de Quipux (2026-12-21) muestra letras corridas con CUALQUIER letra
+    incrustada tipo «Identity-H» (la que usa PyMuPDF), sea Nimbus o Arial: «%PDVNFOUP» en
+    vez de «Documento». Helvetica básica la entiende todo visor. Arial y Helvetica miden
+    igual, así que el texto queda en el mismo lugar. Borra los enlaces: ponerlos después."""
+    import pymupdf as fitz
+    trozos = []
+    for b in pag.get_text("dict")["blocks"]:
+        for ln in b.get("lines", []):
+            for sp in ln["spans"]:
+                if sp["text"].strip():
+                    trozos.append(sp)
+    pag.add_redact_annot(pag.rect)
+    pag.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE,
+                         graphics=fitz.PDF_REDACT_LINE_ART_NONE,
+                         text=fitz.PDF_REDACT_TEXT_REMOVE)
+    for sp in trozos:
+        negrita = bool(sp["flags"] & 16) or "bold" in sp["font"].lower()
+        c = sp["color"]
+        color = ((c >> 16 & 255) / 255, (c >> 8 & 255) / 255, (c & 255) / 255)
+        texto = sp["text"].translate(_CAMBIOS).encode("latin-1", "replace").decode("latin-1")
+        pag.insert_text(sp["origin"], texto, fontname="hebo" if negrita else "helv",
+                        fontsize=sp["size"], color=color)
 
 
 def _clave(nombre: str) -> str:
