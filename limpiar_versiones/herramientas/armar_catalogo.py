@@ -35,6 +35,8 @@ VERSION_EN_CODIGO = {
     "base-convenios": "base_convenios/bc/__init__.py",
     "limpiar-versiones": "limpiar_versiones/app/__init__.py",
     "envio-whatsapp": "envio_whatsapp/app/__init__.py",
+    "matriz-ordenanzas": "matriz_ordenanzas/app/__init__.py",
+    "explorador-sitios": "explorador_sitios/app/__init__.py",
 }
 
 

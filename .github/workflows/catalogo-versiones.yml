@@ -7,12 +7,12 @@ on:
   workflow_run:
     workflows: ["Armar paquete portable", "Armar Registro de Personas", "Armar Generador de convenios",
                 "Armar Generador de invitaciones", "Armar Base de convenios", "Armar Envio WhatsApp",
-                "Armar Limpiar versiones"]
+                "Armar Limpiar versiones", "Armar Matriz de ordenanzas", "Armar Explorador de sitios"]
     types: [completed]
   schedule:
     - cron: "17 11 * * *"   # 06:17 en Ecuador
   push:
-    branches: [main, claude/project-thread-qhda9v]
+    branches: [main]
     paths:
       - "limpiar_versiones/herramientas/armar_catalogo.py"
       - "limpiar_versiones/app/programas.py"
