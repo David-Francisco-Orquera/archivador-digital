@@ -20,7 +20,7 @@ from piezas import ventana_qt as vq
 from piezas.caducidad import Caducidad
 from piezas.diagnostico import Diagnostico
 
-from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, convenios_web, excel3, ficticio, fuentes, novedades, nucleo, pagos_smartgob, pantalla, sercop, servidor, smartgob, vista_excel  # noqa: F401
+from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, convenios_web, excel3, ficticio, fuentes, novedades, nucleo, pagos_smartgob, pantalla, quipux_web, sercop, servidor, smartgob, vista_excel  # noqa: F401
 
 rutas.NOMBRE = NOMBRE
 FILTRO_XLSX = "Excel (*.xlsx *.xlsm)"
@@ -175,6 +175,10 @@ class Ventana(vq.VentanaBase):
                 6, "Convenios del Municipio", "Los convenios 2023 a 2026 de la página del Municipio (Documentos "
                 "legales › Convenios). El programa los busca solo y se queda con los de sus parroquias.",
                 "Traer de la página...", extensiones=(".json",), opcional=True),
+            "quipux": pantalla.TarjetaArchivo(
+                7, "Quipux del Presupuesto Participativo", "Los oficios y memorandos de Quipux sobre el PP, las "
+                "priorizaciones y sus cambios: el historial de cada obra. Usted entra con su usuario; el programa "
+                "solo lee.", "Traer de Quipux...", extensiones=(".json",), opcional=True),
         }
         for i, (k, t) in enumerate(self.tarjetas.items()):
             grilla.addWidget(t, i // 2, i % 2)
@@ -206,6 +210,11 @@ class Ventana(vq.VentanaBase):
         self.b_conv = self.tarjetas["convenios"].agregar_boton("Excel de convenios")
         self.b_conv.setToolTip("Los convenios de sus parroquias y qué es cada uno: obra de su matriz, de un FI o no es del PP")
         self.b_conv.clicked.connect(lambda: self.excel_convenios())
+        self.tarjetas["quipux"].boton.clicked.connect(lambda: self.traer_quipux())
+        self.b_qx = self.tarjetas["quipux"].agregar_boton("Excel de Quipux")
+        self.b_qx.setToolTip("Los Quipux del Presupuesto Participativo con su parroquia y obra; en rojo los cambios "
+                             "de priorización")
+        self.b_qx.clicked.connect(lambda: self.excel_quipux())
         lp.addLayout(grilla)
 
         # ---- Paso 2
@@ -500,6 +509,13 @@ class Ventana(vq.VentanaBase):
         else:
             self.tarjetas["convenios"].poner(False, "Todavía no se bajaron: pulse «Traer de la página...»")
         self.b_conv.setEnabled(bool(dc.get("convenios")))
+        dq = quipux_web.leer()
+        if dq.get("documentos"):
+            self.tarjetas["quipux"].poner(True, f"{len(dq['documentos'])} Quipux leídos el "
+                                          f"{str(dq.get('bajado', ''))[:10]}")
+        else:
+            self.tarjetas["quipux"].poner(False, "Todavía no se leyó: pulse «Traer de Quipux...»")
+        self.b_qx.setEnabled(bool(dq.get("documentos")))
         self.b_grande.setEnabled(bool(par))
         self.lb_grande.setText("Se abre en su navegador (Edge, Chrome o el que tenga). No necesita internet."
                                if par else "Primero elija la matriz de parroquias (recuadro 1).")
@@ -1002,6 +1018,69 @@ class Ventana(vq.VentanaBase):
         else:
             txt += "\n\nElija la matriz de parroquias (recuadro 1) para ver cuáles son de sus obras."
         self.aviso(txt)
+
+    # ------------------------------------------------------------------ Quipux (historial del PP)
+    def traer_quipux(self):
+        if self.proy is None:
+            return self.aviso("Primero pulse «Ver mi tablero» (con la matriz de parroquias del recuadro 1): así el "
+                              "programa sabe cuáles Quipux son de sus obras.")
+        if not self.pregunta(
+                "Se abrirá su navegador en Quipux. Entre con SU usuario y clave en esa ventana (el programa no los "
+                "ve ni los guarda).\n\nDespués el programa busca en sus bandejas, de 2023 a hoy, los documentos "
+                "sobre el Presupuesto Participativo, las priorizaciones y sus convenios. Solo lee las listas: no "
+                "marca nada como leído y no cambia nada en Quipux. Puede tardar unos minutos.\n\n¿Seguimos?"):
+            return
+        rec = self.pregunta(
+            "¿Leer también el recorrido de cada documento del PP (quién lo pasó a quién y qué comentó)?\n\n"
+            "Ojo: Quipux marca como «leído» cada documento que se abre para ver su recorrido.\n\n"
+            "Sí = leer también el recorrido · No = solo las listas")
+        self.tarjetas["quipux"].boton.setEnabled(False)
+        self.tarjetas["quipux"].poner(False, "Entre a Quipux en la ventana del navegador... el programa espera")
+        self.en_segundo_plano(quipux_web.traer, recorridos=rec, al_terminar=self._quipux_listo,
+                              al_fallar=self._quipux_fallo)
+
+    def _quipux_fallo(self, mensaje: str):
+        self.tarjetas["quipux"].boton.setEnabled(True)
+        self.refrescar_tarjetas()
+        self.error("No se pudo leer Quipux.\n\n" + mensaje.strip().splitlines()[-1])
+
+    def _quipux_listo(self, res: dict):
+        self.tarjetas["quipux"].boton.setEnabled(True)
+        self.refrescar_tarjetas()
+        txt = f"Listo: {res['n']} documentos de Quipux en {len(res.get('bandejas') or [])} bandejas."
+        if res.get("recorridos"):
+            txt += f" Recorrido leído de {res['recorridos']}."
+        if self.proy is not None:
+            nucleo.aplicar_quipux(self.proy)
+            try:
+                self.servidor.estado.poner(self.proy)
+            except Exception:  # noqa: BLE001
+                pass
+            self._poner_resumen(self.proy)
+            qx = self.proy.quipux
+            cambios = sum(1 for q in qx if q.get("tipo") == "Cambio de priorización")
+            con_obra = sum(1 for q in qx if q.get("ids"))
+            txt += (f"\n\nDel Presupuesto Participativo: {len(qx)}; {cambios} son cambios de priorización y "
+                    f"{con_obra} se unieron a una obra de su matriz (se ven en la ficha de la obra y en Novedades)."
+                    "\n\nPulse «Excel de Quipux» para ver el historial.")
+        if res.get("faltan"):
+            txt += "\n\nNo se pudo leer todo:\n- " + "\n- ".join(res["faltan"][:8])
+        self.aviso(txt)
+
+    def excel_quipux(self):
+        if self.proy is None:
+            return self.aviso("Primero elija la matriz de parroquias (recuadro 1) y pulse «Ver mi tablero».")
+        datos = quipux_web.leer()
+        if not datos.get("documentos"):
+            return self.aviso("Primero pulse «Traer de Quipux...» (recuadro 7).")
+        proy = self.proy
+
+        def listo(ruta):
+            self.estado.setText(f"Excel de Quipux: {Path(ruta).name}")
+            self._abrir_archivo(ruta)
+        self.en_segundo_plano(lambda t: quipux_web.excel(proy.quipux or quipux_web.vincular(datos, proy),
+                                                         rutas.carpeta_trabajo() / "Exportados", datos),
+                              al_terminar=listo)
 
     def excel_convenios(self, preguntar: bool = True):
         if self.proy is None:

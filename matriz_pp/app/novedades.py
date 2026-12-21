@@ -163,6 +163,32 @@ def desde_convenios(p) -> list[Novedad]:
     return out
 
 
+def desde_quipux(p) -> list[Novedad]:
+    """Quipux de una obra de su matriz (cambio de priorización, priorización, convenio...) cuyo número todavía no
+    está escrito en la observación: así el historial queda en la matriz y no se pierde (David 21/12)."""
+    out = []
+    obras = _por_obra(p)
+    for q in getattr(p, "quipux", None) or []:
+        if not q.get("ids") or not q.get("numero"):
+            continue
+        anio_q = int(str(q.get("fecha") or "0")[:4] or 0)
+        for oid in q["ids"]:
+            o = obras.get(oid)
+            if not o or not o.col_obs:
+                continue
+            anios = sorted(o.col_obs)
+            anio = anio_q if anio_q in o.col_obs else max([a for a in anios if a <= anio_q] or anios[:1])
+            obs = str(o.observaciones.get(anio, "") or "")
+            if _ya_dice(obs, q["numero"]):
+                continue
+            f = str(q.get("fecha") or "").split("-")
+            fecha = f"{f[2]}/{f[1]}/{f[0]}" if len(f) == 3 else ""
+            texto = f"Quipux {q['numero']}" + (f" del {fecha}" if fecha else "") + f": {q.get('asunto', '')[:160]}"
+            out.append(Novedad(_clave("QUIPUX", oid, anio, q["numero"]), oid, o.parroquia, o.hoja, o.fila, anio,
+                               o.obra, q.get("tipo") or "Quipux", texto, obs))
+    return out
+
+
 # ------------------------------------------------------------------ decisiones guardadas
 def _archivo() -> Path:
     from piezas import rutas
@@ -191,7 +217,7 @@ def calcular(p, archivos_smartgob=()) -> list[Novedad]:
     """Todas las novedades de todas las fuentes, con la decisión que ya se tomó (si hay)."""
     if p is None:
         return []
-    todas = desde_sercop(p) + desde_fi(p) + desde_convenios(p)
+    todas = desde_sercop(p) + desde_fi(p) + desde_convenios(p) + desde_quipux(p)
     try:
         todas += desde_smartgob(p, list(archivos_smartgob or []))
     except Exception as e:  # noqa: BLE001  (un reporte dañado no impide ver lo demás)

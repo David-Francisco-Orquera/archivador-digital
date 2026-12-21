@@ -403,6 +403,7 @@ function abrirFicha(id) {
       <dt>Descripción</dt><dd>${esc(conSercop.sercop_desc)}</dd><dt>Monto</dt><dd>${dinero(conSercop.sercop_monto)}</dd>
       <dt>Fecha</dt><dd>${esc(conSercop.sercop_fecha)}</dd><dt>Tipo</dt><dd>${esc(conSercop.sercop_tipo)}</dd></dl></div>` : ""}
     ${cajaConveniosObra(o.id)}
+    ${cajaQuipuxObra(o.id)}
     ${cajaPagosObra(o.id)}
     <div class="fila-botones"><a class="boton primario" href="#/comparar/${encodeURIComponent(o.parroquia)}?fila=${o.fila}">Ver en el Excel</a>
       <button class="boton" data-cerrar>← Volver a la lista</button></div>`;
@@ -840,6 +841,16 @@ function cajaConveniosObra(id) {
     ${c.para_que ? `<dt>Para qué es</dt><dd>${esc(c.para_que)}</dd>` : ""}
     ${/^https?:\/\//.test(c.link || "") ? `<dt>PDF</dt><dd><a href="${esc(c.link)}" target="_blank" rel="noopener">Abrir el PDF en la página del Municipio</a></dd>` : ""}
     <dt>Cómo se cruzó</dt><dd>${esc(c.relacion)}</dd><dt>Título</dt><dd>${esc(c.titulo)}</dd></dl>`).join("")}</div>`;
+}
+function cajaQuipuxObra(id) {
+  const qs = (S.datos.quipux || []).filter((q) => (q.ids || []).includes(id));
+  if (!qs.length) return "";
+  const fecha = (f) => (f ? f.split("-").reverse().join("/") : "—");
+  return `<div class="caja"><h4>Historial en Quipux</h4><table class="tabla"><thead><tr><th>Fecha</th><th>Quipux</th><th>Qué es</th><th>Asunto</th></tr></thead><tbody>
+    ${qs.map((q) => `<tr><td>${esc(fecha(q.fecha))}</td><td>${/^https?:\/\//.test(q.link || "") ? `<a href="${esc(q.link)}" target="_blank" rel="noopener">${esc(q.numero)}</a>` : esc(q.numero)}</td>
+      <td>${q.tipo === "Cambio de priorización" ? `<span class="etiqueta e-revisar" style="white-space:normal">${esc(q.tipo)}</span>` : esc(q.tipo)}</td>
+      <td>${esc(q.asunto)}<div class="sub">${esc(q.de || "")}${q.para ? " → " + esc(q.para) : ""}</div></td></tr>`).join("")}
+    </tbody></table><p class="sub">El link abre en Quipux si su sesión está abierta.</p></div>`;
 }
 function cajaPagosObra(id) {
   if (!S.pagos || !S.pagos.hay) return "";

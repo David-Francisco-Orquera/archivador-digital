@@ -62,4 +62,17 @@ def lista(p) -> list[dict]:
                                f"{str(d.get('bajado', ''))[:10]}"})
     else:
         out.append(una("Convenios (página del Municipio)", "qué convenio firmó cada obra, y qué es del PP", None))
+    qx = getattr(p, "quipux", None) or []
+    from . import quipux_web as QX
+    dq = QX.leer()
+    if dq.get("documentos"):
+        cambios = sum(1 for q in qx if q.get("tipo") == "Cambio de priorización")
+        out.append({"que": "Quipux (Presupuesto Participativo)", "aporta": "el historial: priorizaciones, cambios y "
+                    "oficios de cada obra", "listo": True, "archivo": QX.archivo().name,
+                    "fecha": str(dq.get("bajado", ""))[:10],
+                    "detalle": f"{len(qx)} del PP, {cambios} cambios de priorización · leídos el "
+                               f"{str(dq.get('bajado', ''))[:10]}"})
+    else:
+        out.append(una("Quipux (Presupuesto Participativo)", "el historial: priorizaciones, cambios y oficios de "
+                       "cada obra", None))
     return out

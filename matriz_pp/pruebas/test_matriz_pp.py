@@ -435,7 +435,8 @@ def test_fuentes_firma_y_lista(datos, tmp_path):
     p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
     lista = fuentes.lista(p)
     assert [x["que"] for x in lista][:2] == ["Matriz de parroquias", "Contratos y convenios"]
-    assert all(x["listo"] for x in lista if "FI" not in x["que"] and "página del Municipio" not in x["que"])
+    assert all(x["listo"] for x in lista if "FI" not in x["que"] and "página del Municipio" not in x["que"]
+               and "Quipux" not in x["que"])
     f1 = fuentes.firma([datos["parroquias"], None])
     st = Path(datos["parroquias"]).stat()
     os.utime(datos["parroquias"], ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
@@ -1564,3 +1565,101 @@ def test_convenios_modo_directo_sin_tocar_el_formulario(tmp_path, monkeypatch):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+# ------------------------------------------------------------------ Quipux (historial del PP) — datos inventados
+def _lista_quipux(filas, total=None, pagina=1, paginas=1, reasignados=False):
+    """Imita la lista de una bandeja de Quipux (cuerpo_paginador.php)."""
+    extra = "<th>Reasignado a</th><th>Comentario</th>" if reasignados else ""
+    cab = ("<tr><th><input type=checkbox name=checkAll></th><th> </th><th><a>Fecha Documento </a></th>" + extra +
+           "<th><a>Fecha Reasignaci&oacute;n</a></th><th><a>De </a></th><th><a>Para </a></th><th><a>Asunto </a></th>"
+           "<th><a>N&uacute;mero Documento </a></th><th><a>Estado </a></th></tr>")
+    cuerpo = ""
+    for i, (numero, fecha, asunto) in enumerate(filas):
+        rid = f"2099{i:016d}"
+        extra_td = "<td><span>Persona Ficticia</span></td><td><span>revisar</span></td>" if reasignados else ""
+        cuerpo += (f"<tr class=listado1><td><span><input type=checkbox name=checkValue[{rid}] value=CHKANULAR></span></td>"
+                   f"<td><a href=\"javascript:mostrar_documento('{rid}','{numero}','12')\"><img></a></td>"
+                   f"<td><span>{fecha} 10:00:00-05</span></td>{extra_td}"
+                   f"<td><span><a href=./verradicado.php?verrad={rid}&textrad=&carpeta=12&14>{fecha} 09:00</a></span></td>"
+                   f"<td><span>Servidor Ficticio Uno (IMI)</span></td><td><span>Servidora Ficticia Dos (IMI)</span></td>"
+                   f"<td><span>{asunto}</span></td><td><span>{numero}</span></td><td><span>Enviado</span></td></tr>")
+    return (f"<table><tr><td>&nbsp;No. de registros encontrados: <b>{total or len(filas)}</b></td></tr>{cab}{cuerpo}"
+            f"</table><table><tr class=paginacion><td> P&aacute;gina {pagina}/{paginas}</td></tr></table>")
+
+
+def test_quipux_lee_la_lista_y_el_menu():
+    from app import quipux_web as QX
+    h = _lista_quipux([("IMI-PCIS-2099-00001-M", "2099-03-02", "Cambio de priorización de obras de la parroquia "
+                        "Prueba Norte")], total=21, paginas=2, reasignados=True)
+    docs, total, paginas = QX.leer_lista(h)
+    assert (total, paginas, len(docs)) == (21, 2, 1)
+    d = docs[0]
+    assert (d["numero"], d["fecha"], d["de"], d["estado"], d["carpeta"]) == \
+        ("IMI-PCIS-2099-00001-M", "2099-03-02", "Servidor Ficticio Uno (IMI)", "Enviado", "12")
+    assert d["asunto"].startswith("Cambio de priorización") and d["comentario"] == "revisar"
+    menu = ("<a href=\"javascript:llamarListado('Recibidos', 2)\">Recibidos (4)</a>"
+            "<a href='cuerpo.php?nomcarpeta=Enviados&carpeta=3'>Enviados</a>")
+    assert QX.bandejas_del_menu(menu) == {"2": "Recibidos", "3": "Enviados"}
+    rec = ("<table><tr><th>Fecha</th><th>Acci&oacute;n</th><th>De</th><th>Para</th><th>Comentario</th></tr>"
+           "<tr><td>2099-03-02</td><td>Reasignado</td><td>Uno</td><td>Dos</td><td>Para su trámite</td></tr></table>")
+    assert QX.leer_recorrido(rec) == [{"fecha": "2099-03-02", "accion": "Reasignado", "de": "Uno", "para": "Dos",
+                                       "comentario": "Para su trámite"}]
+    assert QX.que_es("REPRIORIZACIÓN de obras 2099") == "Cambio de priorización"
+    assert QX.que_es("Remisión de la priorización del presupuesto participativo") == "Priorización"
+
+
+class _QuipuxFalso:
+    """Una pestaña con sesión en Quipux: responde las listas de cada bandeja (y una vez pide ir despacio)."""
+    def __init__(self):
+        self.pedidos, self.bloqueo = [], True
+
+    def evaluar(self, expr, espera=20, promesa=False):
+        import json as _j
+        import re as _re
+        url = _j.loads(_re.search(r"\)\((\".*\")\)\s*$", expr.strip()).group(1))
+        self.pedidos.append(url)
+        if self.bloqueo and "busqRadicados=prioriz" in url:
+            self.bloqueo = False
+            return {"ok": True, "status": 200, "data": "Se est&aacute;n recibiendo muchas peticiones desde su cuenta"}
+        filas = []
+        if "carpeta=3" in url and "busqRadicados=participativo" in url and "txt_fecha_desde=2099" in url:
+            pagina = 2 if "adodb_next_page=2" in url else 1
+            filas = ([(f"IMI-PCIS-2099-{i:05d}-M", "2099-05-0" + str(i % 9 + 1),
+                       f"Presupuesto participativo informe {i}") for i in range(20)] if pagina == 1 else
+                     [("IMI-PCIS-2099-00500-M", "2099-06-01", "Presupuesto participativo: cubierta de la cancha del "
+                       "barrio tres, parroquia Prueba Norte")])
+            return {"ok": True, "status": 200, "data": _lista_quipux(filas, total=21, pagina=pagina, paginas=2)}
+        if "carpeta=5" in url and "busqRadicados=participativo" in url and "txt_fecha_desde=2099" in url:
+            filas = [("IMI-PCIS-2099-00500-M", "2099-06-01", "Presupuesto participativo: cubierta de la cancha del "
+                      "barrio tres, parroquia Prueba Norte")]
+        return {"ok": True, "status": 200, "data": _lista_quipux(filas)}
+
+
+def test_quipux_busca_todas_las_paginas_y_arma_el_historial(datos, tmp_path):
+    import datetime as _dt
+    from app import novedades, nucleo
+    from app import quipux_web as QX
+    tab = _QuipuxFalso()
+    esperas = []
+    s = QX.Sesion(tab, QX.URL, dormir=esperas.append)
+    bandejas = {"3": "Enviados", "5": "Archivados", "9": "Eliminados"}
+    docs, faltan = QX.buscar(s, bandejas, rangos=QX._rangos(2099, _dt.date(2099, 12, 31)))
+    assert not faltan and QX.ESPERA_BLOQUEO in esperas                     # esperó cuando Quipux pidió ir despacio
+    assert not any("carpeta=9" in u for u in tab.pedidos)                  # los eliminados no son historial
+    assert any("adodb_next_page=2" in u for u in tab.pedidos) and len(docs) == 21   # pasó a la página 2
+    doble = next(d for d in docs if d["numero"] == "IMI-PCIS-2099-00500-M")
+    assert doble["bandejas"] == ["Enviados", "Archivados"]                  # uno solo, en sus dos bandejas
+    QX.guardar(docs, bandejas, faltan, {doble["id"]: [{"fecha": "2099-06-02", "accion": "Archivado"}]})
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
+    q = next(x for x in p.quipux if x["numero"] == "IMI-PCIS-2099-00500-M")
+    assert q["parroquia"] == "PRUEBA NORTE" and q["obras"] == ["Cubierta de cancha"] and q["recorrido"]
+    assert q["link"].startswith(QX.URL + "verradicado.php?verrad=")
+    n = [x for x in novedades.desde_quipux(p) if "IMI-PCIS-2099-00500-M" in x.texto]
+    assert n and n[0].texto.startswith("Quipux IMI-PCIS-2099-00500-M del 01/06/2099")
+    web = nucleo.datos_web(p)["quipux"]
+    assert any(x["numero"] == "IMI-PCIS-2099-00500-M" and x["ids"] for x in web)
+    ws = openpyxl.load_workbook(QX.excel(p.quipux, tmp_path / "Exportados", QX.leer()))
+    assert "RECORRIDO" in ws.sheetnames
+    textos = [c.value for f in ws["QUIPUX PP"].iter_rows() for c in f if c.value]
+    assert "IMI-PCIS-2099-00500-M" in textos and "01/06/2099" in textos

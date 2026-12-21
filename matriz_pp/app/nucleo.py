@@ -15,6 +15,7 @@ from openpyxl.comments import Comment
 
 from . import clasificar as K
 from . import convenios_web as CW
+from . import quipux_web as QX
 from . import cruce as C
 from . import formato_tablero as F
 from . import fuentes as FU
@@ -46,6 +47,7 @@ class Proyecto:
     n_municipio: int = 0
     sercop: dict = field(default_factory=dict)          # código de proceso -> fila del SERCOP
     convenios_web: list = field(default_factory=list)   # convenios de sus parroquias en la página del Municipio
+    quipux: list = field(default_factory=list)          # Quipux del PP (historial: priorizaciones, cambios)
 
     def parroquias(self) -> list[str]:
         return sorted({o.parroquia for o in self.obras})
@@ -103,6 +105,7 @@ def cargar(t, ruta_parroquias, ruta_contratos=None, ruta_sercop=None, rutas_fi=(
             p.avisos.append(f"No se pudo leer el FI {f.name}: {e}")
     reclasificar(p)
     aplicar_convenios(p)
+    aplicar_quipux(p)
     return p
 
 
@@ -123,6 +126,15 @@ def aplicar_convenios(p: Proyecto, datos: dict | None = None) -> None:
             x["convenio"] = c["codigo"] or c["titulo"][:60]
             x["pista"] = (f"Parece la obra del convenio {x['convenio']} de {c['parroquia']}"
                           + ("; " + x["pista"] if x["pista"] else ""))
+
+
+def aplicar_quipux(p: Proyecto, datos: dict | None = None) -> None:
+    """Quipux del Presupuesto Participativo (lo que se trajo de Quipux) unidos a sus parroquias y obras."""
+    try:
+        p.quipux = QX.vincular(QX.leer() if datos is None else datos, p)
+    except Exception as e:  # noqa: BLE001
+        p.quipux = []
+        p.avisos.append(f"No se pudieron leer los Quipux: {e}")
 
 
 def reclasificar(p: Proyecto) -> None:
@@ -479,4 +491,6 @@ def datos_web(p: Proyecto) -> dict:
             "convenios_web": [{k: c.get(k) for k in ("fecha", "codigo", "parroquia", "relacion", "titulo", "ids",
                                                      "es_pp", "obras", "tipo", "monto", "plazo_dias", "desde", "hasta",
                                                      "para_que", "cuadra", "valor_matriz", "suscrito_con", "link")}
-                              for c in p.convenios_web]}
+                              for c in p.convenios_web],
+            "quipux": [{k: q.get(k) for k in ("fecha", "numero", "tipo", "parroquia", "asunto", "de", "para", "estado",
+                                               "ids", "obras", "link", "bandejas", "recorrido")} for q in p.quipux]}
