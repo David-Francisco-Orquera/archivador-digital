@@ -54,6 +54,39 @@ def esIndice(ruta: Path) -> bool:
         return False
 
 
+# Letra TrueType (la que usa Word). Sin esto PyMuPDF mete «Nimbus Sans» en formato CFF y
+# algunos visores (la vista previa de Quipux, 2026-12-21) muestran letras corridas:
+# «%PDVNFOUP» en vez de «Documento». Arial está en todo Windows; las otras son para Linux.
+_LETRAS = [
+    (r"C:\Windows\Fonts\arial.ttf", r"C:\Windows\Fonts\arialbd.ttf"),
+    ("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+     "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"),
+    ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+]
+
+
+def _letraTrueType():
+    """(Archive, css) con la letra TrueType hallada; (None, "") si no hay ninguna."""
+    import os
+    import pymupdf as fitz
+    windir = os.environ.get("WINDIR")
+    opciones = list(_LETRAS)
+    if windir:
+        opciones.insert(0, (os.path.join(windir, "Fonts", "arial.ttf"),
+                            os.path.join(windir, "Fonts", "arialbd.ttf")))
+    for normal, negrita in opciones:
+        if Path(normal).is_file() and Path(negrita).is_file():
+            arch = fitz.Archive()
+            arch.add(Path(normal).read_bytes(), "letra.ttf")
+            arch.add(Path(negrita).read_bytes(), "letra_negrita.ttf")
+            css = ('@font-face { font-family: LetraIndice; src: url(letra.ttf); }\n'
+                   '@font-face { font-family: LetraIndice; src: url(letra_negrita.ttf); '
+                   'font-weight: bold; }\n* { font-family: LetraIndice; }\n')
+            return arch, css
+    return None, ""
+
+
 _CSS = """
 * { font-family: sans-serif; }
 body { font-size: 9pt; color: #222; }
@@ -119,7 +152,9 @@ def crearIndicePdf(ruta: str | Path, titulo: str, subtitulos: list[str], tablas:
     import pymupdf as fitz
     ruta = Path(ruta)
     enlaces: list[Enlace] = []
-    story = fitz.Story(_html(titulo, subtitulos, ayuda, tablas, enlaces), user_css=_CSS)
+    archivo_letra, css_letra = _letraTrueType()
+    story = fitz.Story(_html(titulo, subtitulos, ayuda, tablas, enlaces),
+                       user_css=_CSS + css_letra, archive=archivo_letra)
     hoja = fitz.paper_rect("a4-l" if horizontal else "a4")
     caja = hoja + (40, 40, -40, -48)
 
@@ -156,6 +191,10 @@ def crearIndicePdf(ruta: str | Path, titulo: str, subtitulos: list[str], tablas:
         doc.set_metadata({"title": titulo, "keywords": MARCA, "creator": "Archivador digital",
                           "producer": "Archivador digital",
                           "creationDate": fitz.get_pdf_now(), "modDate": fitz.get_pdf_now()})
+        try:
+            doc.subset_fonts()      # solo las letras usadas: el índice queda liviano
+        except Exception:
+            pass
         datos = doc.tobytes(garbage=3, deflate=True)
     finally:
         doc.close()

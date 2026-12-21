@@ -75,3 +75,20 @@ def test_entrega_y_quipux(tmp_path):
     # el enlace del 2.º documento lleva a su primera hoja dentro de la parte
     hojas = sorted({x["page"] for x in ls if x["file"] == q["partes"][0]["nombre"]})
     assert 0 in hojas and 3 in hojas   # 01 - certificación (3 hojas) y luego 02 - acta
+
+
+def test_letra_truetype_para_quipux(tmp_path):
+    """La vista previa de Quipux mostraba letras corridas con la letra CFF de PyMuPDF:
+    el índice debe llevar letra TrueType (como Word) y el texto debe leerse bien."""
+    import pymupdf as fitz
+    from salida.indice_pdf import Enlace, Fila, Tabla, crearIndicePdf, _letraTrueType
+    if _letraTrueType()[0] is None:
+        import pytest
+        pytest.skip("sin letra TrueType en este equipo")
+    t = Tabla("Documentos", [("N.º", 5), ("Documento", 70), ("Abrir", 25)])
+    t.filas.append(Fila(["1", "Acta de Entrega Recepción", Enlace("Parte 1, hoja 1", "a.pdf")]))
+    ruta = crearIndicePdf(tmp_path / "X_INDICE.pdf", "ÍNDICE DE ANEXOS PARA QUIPUX", ["Convenio"], [t])
+    with fitz.open(str(ruta)) as d:
+        fuentes = [f for f in d.get_page_fonts(0) if f[2] == "Type0"]
+        assert fuentes and all(f[1] == "ttf" for f in fuentes)
+        assert "Acta de Entrega Recepción" in d[0].get_text()
