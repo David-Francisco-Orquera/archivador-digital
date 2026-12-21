@@ -38,7 +38,7 @@ from . import lectura as L
 URL = "https://docs3.ibarra.gob.ec:8056/"
 DESDE_ANIO = 2023
 # lo que se escribe en «Texto a Buscar» (busca en el asunto, el número y la referencia)
-TERMINOS = ("participativo", "prioriz", "PSM-", "-PS-")
+TERMINOS = ("participativo", "prioriz", "PSM-", "-PS-", "cogesti")
 PAUSA = 0.6
 ESPERA_BLOQUEO = 25
 FRASE_BLOQUEO = "muchas peticiones"
@@ -161,8 +161,11 @@ def leer_avanzada(html: str, pagina: int = 1) -> tuple[list[dict], bool]:
         if not fila:
             continue
         celdas = _celdas(fila)
-        num = H.unescape(m.group(2)).strip() or col(celdas, "NO. DOCUMENTO").replace("→", "").strip()
-        copia = "→" in (col(celdas, "NO. DOCUMENTO") or (celdas[0] if celdas else ""))
+        celda_num = col(celdas, "NO. DOCUMENTO") or (celdas[0] if celdas else "")
+        copia = "→" in celda_num
+        # el número se toma de su columna (3.41): si el segundo dato de mostrar_documento() no es el número, todos
+        # los documentos se juntaban en uno solo y quedaban «muy pocos»
+        num = celda_num.replace("→", "").strip() or H.unescape(m.group(2)).strip() or m.group(1)
         fecha = col(celdas, "FECHA DOCUMENTO") or next((c for c in celdas if re.match(r"\d{4}-\d{2}-\d{2}", c)), "")
         quien = ", ".join(x for x in (col(celdas, "USUARIO ACTUAL"), col(celdas, "AREA ACTUAL")) if x)
         d = docs.get(num)
@@ -176,8 +179,29 @@ def leer_avanzada(html: str, pagina: int = 1) -> tuple[list[dict], bool]:
             continue
         if quien and quien not in d["lo_tienen"]:
             d["lo_tienen"].append(quien)
-    hay_mas = str(pagina + 1) in re.findall(r"adodb_next_page=(\d+)", html)
-    return list(docs.values()), hay_mas
+    return list(docs.values()), hay_otra_pagina(html, pagina)
+
+
+def param_pagina(html: str) -> str:
+    """Cómo llama Quipux al número de página en sus enlaces (normalmente adodb_next_page)."""
+    m = re.search(r"(\w+_next_page)(?:=|&#61;)\d+", html or "")
+    return m.group(1) if m else "adodb_next_page"
+
+
+def hay_otra_pagina(html: str, pagina: int) -> bool:
+    """¿Hay una página después de esta? Por los enlaces del paginador, por «Página 1/5» o por «>» / «Siguiente»."""
+    html = html or ""
+    nums = {int(n) for n in re.findall(r"_next_page(?:=|&#61;)(\d+)", html)}
+    if any(n > pagina for n in nums):
+        return True
+    m = re.search(r"P(?:á|&aacute;|a)gina\s*\d+\s*(?:/|de)\s*(\d+)", html, re.I)
+    return bool(m and int(m.group(1)) > pagina)
+
+
+def total_avanzada(html: str) -> int | None:
+    """Cuántos dice Quipux que encontró («registros encontrados: N»), si lo dice."""
+    m = re.search(r"(?:registros|documentos)\s+encontrados\s*:?\s*(?:<[^>]+>\s*)*([\d.,]+)", html or "", re.I)
+    return int(re.sub(r"\D", "", m.group(1))) if m and re.sub(r"\D", "", m.group(1)) else None
 
 
 def leer_recorrido(html: str) -> list[dict]:
@@ -262,7 +286,7 @@ class Sesion:
         from urllib.parse import urlencode
         q = {"orderNo": "", "orderTipo": "desc"}
         if pagina > 1:
-            q["adodb_next_page"] = str(pagina)
+            q[getattr(self, "param_pagina", "adodb_next_page")] = str(pagina)
         q.update({"txt_tipo_busqueda": "avanzada", "txt_nume_documento": "", "rad_nume_docu_exacto": "1",
                   "txt_nume_referencia": "", "txt_usua_remitente": "", "txt_usua_destinatario": "",
                   "txt_texto": texto[:70], "txt_tipo_documento": "0", "txt_categoria": "0", "txt_tipificacion": "0",
@@ -286,6 +310,21 @@ def _rangos(desde_anio: int = DESDE_ANIO, hoy: dt.date | None = None) -> list[tu
     """Un rango por año (Quipux no deja más de 12 meses), hasta hoy."""
     hoy = hoy or dt.date.today()
     return [(f"{a}-01-01", min(dt.date(a, 12, 31), hoy).isoformat()) for a in range(desde_anio, hoy.year + 1)]
+
+
+def _rangos_mensuales(desde_anio: int = DESDE_ANIO, hoy: dt.date | None = None) -> list[tuple[str, str]]:
+    """Un rango por MES (3.41). Con un año entero Quipux puede cortar la lista (devolvía «muy pocos»); mes por mes
+    cada búsqueda trae menos y no se pierde nada."""
+    hoy = hoy or dt.date.today()
+    out = []
+    for a in range(desde_anio, hoy.year + 1):
+        for m in range(1, 13):
+            ini = dt.date(a, m, 1)
+            if ini > hoy:
+                break
+            fin = min((dt.date(a + (m == 12), m % 12 + 1, 1) - dt.timedelta(days=1)), hoy)
+            out.append((ini.isoformat(), fin.isoformat()))
+    return out
 
 
 def buscar(s: Sesion, bandejas: dict[str, str], terminos=TERMINOS, rangos=None, aviso=lambda t: None,
@@ -358,34 +397,55 @@ def hallar_avanzada(s: "Sesion", extra: list[str] | tuple = ()) -> tuple[str, di
 
 
 def buscar_avanzada(s: "Sesion", ruta: str, campos: dict, terminos=TERMINOS, rangos=None, aviso=lambda t: None,
-                    ya: dict | None = None, max_paginas: int = 200) -> tuple[list[dict], list[str]]:
-    """Busca cada término en la «Búsqueda Avanzada» de Quipux, año por año (no deja más de 12 meses), todas las
-    páginas. Busca en todas las áreas; si así no sale nada, con el área y el servidor que trae la pantalla."""
+                    ya: dict | None = None, max_paginas: int = 200, diagnostico: Path | None = None,
+                    al_avanzar=None) -> tuple[list[dict], list[str]]:
+    """Busca cada término en la «Búsqueda Avanzada» de Quipux, MES por MES desde 2023 (3.41), todas las páginas.
+    Busca en todas las áreas; si así no sale nada, con el área y el servidor que trae la pantalla.
+    Sigue pidiendo páginas mientras el paginador diga que hay más o mientras cada página llegue llena con
+    documentos nuevos (por si Quipux escribe el paginador de otra forma). Anota en `diagnostico` lo que trajo cada
+    búsqueda, para comparar con lo que Quipux dice que encontró."""
     docs: dict[str, dict] = dict(ya or {})
     faltan: list[str] = []
-    rangos = rangos or _rangos()
+    rangos = rangos or _rangos_mensuales()
     nombre = "Búsqueda avanzada"
     todas = {**campos, "txt_depe_codi": "0", "txt_usua_codi": "0"}
     usar, decidido = todas, False
-    for desde, hasta in rangos:
+    lineas: list[str] = []
+    llena = 0                                     # cuántas filas trae una página llena (se aprende de la primera)
+    for n_r, (desde, hasta) in enumerate(rangos, 1):
         for t in terminos:
-            aviso(f"Quipux · Búsqueda avanzada · {desde[:4]} · «{t}»")
-            pagina = 1
+            aviso(f"Quipux · Búsqueda avanzada · {desde[:7]} · «{t}» ({len(docs)} documentos hasta ahora)")
+            pagina, traidos, total, vistos = 1, 0, None, set()
             while pagina <= max_paginas:
                 try:
-                    filas, hay_mas = leer_avanzada(s.avanzada(ruta, usar, desde, hasta, t, pagina), pagina)
+                    h = s.avanzada(ruta, usar, desde, hasta, t, pagina)
+                    if pagina == 1:
+                        s.param_pagina = param_pagina(h) if "_next_page" in h else getattr(s, "param_pagina",
+                                                                                          "adodb_next_page")
+                        total = total_avanzada(h)
+                        if diagnostico is not None and n_r == 1 and t == terminos[0]:
+                            _guardar_html(diagnostico, "busqueda_avanzada_pagina1.html", h)
+                    filas, hay_mas = leer_avanzada(h, pagina)
                     if filas:
                         decidido = True
                     elif not decidido and pagina == 1 and campos.get("txt_depe_codi") not in (None, "", "0"):
                         decidido = True    # se prueba una sola vez: ¿esta cuenta solo deja buscar en su área?
-                        filas, hay_mas = leer_avanzada(s.avanzada(ruta, campos, desde, hasta, t, pagina), pagina)
+                        h = s.avanzada(ruta, campos, desde, hasta, t, pagina)
+                        filas, hay_mas = leer_avanzada(h, pagina)
                         if filas:
                             usar = campos
+                            total = total_avanzada(h)
                 except QuipuxError:
                     raise
                 except Exception as e:  # noqa: BLE001
-                    faltan.append(f"{nombre} {desde[:4]} «{t}»: {e}")
+                    faltan.append(f"{nombre} {desde[:7]} «{t}»: {e}")
                     break
+                ids = {d["id"] for d in filas}
+                nuevos = ids - vistos
+                vistos |= ids
+                traidos += len(filas)
+                if pagina == 1:
+                    llena = max(llena, len(filas))
                 for d in filas:
                     k = d["numero"] or d["id"]
                     viejo = docs.get(k)
@@ -399,10 +459,32 @@ def buscar_avanzada(s: "Sesion", ruta: str, campos: dict, terminos=TERMINOS, ran
                             viejo[c] = viejo.get(c) or d.get(c, "")
                     else:
                         docs[k] = {**d, "bandejas": [nombre]}
-                if not hay_mas:
+                if not nuevos:
+                    break                                   # la página repite lo mismo: no hay más
+                otra = hay_mas or (total is not None and len(vistos) < total) or \
+                    (total is None and llena >= 10 and len(filas) >= llena)
+                if not otra:
                     break
                 pagina += 1
+            lineas.append(f"{desde[:7]}\t{t}\tpáginas {pagina}\tfilas {traidos}\tdistintos {len(vistos)}"
+                          f"\tQuipux dice {total if total is not None else '?'}")
+        if diagnostico is not None:
+            _guardar_txt(diagnostico, "busqueda_avanzada.txt", "mes\ttérmino\tpáginas\tfilas\tdistintos\ttotal\n"
+                         + "\n".join(lineas))
+        if al_avanzar is not None:
+            al_avanzar(list(docs.values()), faltan)
     return list(docs.values()), faltan
+
+
+def _guardar_html(carpeta_: Path, nombre: str, texto: str) -> None:
+    try:
+        Path(carpeta_).mkdir(parents=True, exist_ok=True)
+        (Path(carpeta_) / nombre).write_text(texto or "", encoding="utf-8")
+    except OSError:
+        pass
+
+
+_guardar_txt = _guardar_html
 
 
 # ------------------------------------------------------------------ qué es cada Quipux y de qué obra
@@ -622,8 +704,9 @@ def traer(t=None, nav_preferido: str = "", recorridos: bool = False, url: str = 
         av = hallar_avanzada(s, extra)
         if av:                                   # lo principal: la Búsqueda Avanzada (todas las áreas)
             aviso("Buscando en la Búsqueda Avanzada de Quipux...")
-            docs, faltan = buscar_avanzada(s, av[0], av[1], aviso=aviso, ya=previo)
             bandejas = {"avanzada": "Búsqueda avanzada"}
+            docs, faltan = buscar_avanzada(s, av[0], av[1], aviso=aviso, ya=previo, diagnostico=carpeta(),
+                                           al_avanzar=lambda d, f: guardar(d, bandejas, f))
         else:
             faltan.append("No se encontró la pantalla de Búsqueda Avanzada: se buscó solo en sus bandejas.")
             bandejas = bandejas_del_menu(menu)

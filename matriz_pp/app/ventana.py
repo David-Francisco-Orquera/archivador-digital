@@ -1026,8 +1026,8 @@ class Ventana(vq.VentanaBase):
                               "programa sabe cuáles Quipux son de sus obras.")
         if not self.pregunta(
                 "Se abrirá Firefox en Quipux. Entre con SU usuario y clave en esa ventana (el programa no los "
-                "ve ni los guarda).\n\nDespués el programa usa la «Búsqueda Avanzada» de Quipux (todas las áreas, año por "
-                "año de 2023 a hoy) para hallar los documentos sobre el Presupuesto Participativo, las "
+                "ve ni los guarda).\n\nDespués el programa usa la «Búsqueda Avanzada» de Quipux (todas las áreas, mes por "
+                "mes de 2023 a hoy) para hallar los documentos sobre el Presupuesto Participativo, las "
                 "priorizaciones y sus convenios. Solo lee las listas: no marca nada como leído y no cambia nada en "
                 "Quipux. Puede tardar unos minutos.\n\n¿Seguimos?"):
             return

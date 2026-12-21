@@ -1768,7 +1768,7 @@ def test_quipux_busqueda_avanzada_todas_las_paginas_y_areas(datos):
     assert not faltan and len(docs) == 31                                   # 30 de la página 1 + 1 (la copia se junta)
     pedidos = [u for u in tab.pedidos if "paginador" in u]
     assert all("txt_depe_codi=0" in u and "txt_usua_codi=0" in u for u in pedidos)   # todas las áreas
-    assert len(pedidos) == 2 + 3 * 1                                       # 2 páginas + 1 por cada otro término
+    assert len(pedidos) == 2 + (len(QX.TERMINOS) - 1)                      # 2 páginas + 1 por cada otro término
     assert any("adodb_next_page=2" in u for u in pedidos) and not any("adodb_next_page=3" in u for u in pedidos)
     d = next(x for x in docs if x["numero"] == "IMI-PCIS-2099-00500-M")
     assert d["fecha"] == "2099-06-01" and d["lo_tienen"] == ["Persona Uno, AREA UNO", "Persona Dos, AREA DOS"]
@@ -1804,7 +1804,54 @@ def test_quipux_traer_usa_la_busqueda_avanzada(tmp_path, monkeypatch):
 
         def cerrar(self):
             pass
-    monkeypatch.setattr(QX, "_rangos", lambda *a, **k: [("2099-01-01", "2099-12-31")])
+    monkeypatch.setattr(QX, "_rangos_mensuales", lambda *a, **k: [("2099-01-01", "2099-12-31")])
     r = QX.traer(navegador=Nav(), dormir=lambda s: None)
+    assert (QX.carpeta() / "busqueda_avanzada.txt").exists()
     assert r["bandejas"] == ["Búsqueda avanzada"] and r["n"] == 31 and not r["faltan"]
     assert not any("busqRadicados=participativo" in u for u in tab.pedidos)   # no hizo falta mirar las bandejas
+
+
+def test_quipux_avanzada_numero_de_la_columna_y_paginas_sin_paginador(datos):
+    """3.41 (David 21/12: «busca pero solo muy pocos»): el número sale de su columna aunque mostrar_documento()
+    traiga otra cosa, se siguen pidiendo páginas llenas aunque el paginador no tenga enlaces conocidos, y se
+    busca mes por mes de 2023 a hoy."""
+    import datetime as _dt
+    from app import quipux_web as QX
+
+    def pagina(n, ultima):
+        filas = "".join(
+            f"<tr><td>IMI-X-2024-{n:02d}{i:02d}-M</td><td><a href='javascript:mostrar_documento(\"{n}{i:03d}\",\"1\")'>"
+            f"</a></td><td>2024-03-0{1 + i % 9}</td><td></td><td>Presupuesto participativo {n}-{i}</td></tr>"
+            for i in range(20 if n < ultima else 7))
+        return ("<table><tr><th>No. Documento</th><th></th><th>Fecha Documento</th><th>No. de Referencia</th>"
+                f"<th>Asunto</th></tr>{filas}</table><a href=\"javascript:pag('otra_pagina=2')\">&gt;</a>")
+
+    class Tab:
+        def __init__(self):
+            self.pedidos = []
+
+        def evaluar(self, expr, espera=20, promesa=False):
+            import json as _j
+            import re as _re
+            url = _j.loads(_re.search(r"\)\((\".*\")\)\s*$", expr.strip()).group(1))
+            self.pedidos.append(url)
+            if "txt_texto=participativo" in url and "txt_fecha_desde=2024-03-01" in url:
+                n = int((_re.search(r"adodb_next_page=(\d+)", url) or [0, 1])[1])
+                return {"ok": True, "status": 200, "data": pagina(n, 4) if n <= 4 else pagina(4, 4)}
+            return {"ok": True, "status": 200, "data": "<table></table>"}
+    tab = Tab()
+    s = QX.Sesion(tab, QX.URL, dormir=lambda x: None)
+    docs, faltan = QX.buscar_avanzada(s, "busqueda/busqueda.php", {}, terminos=("participativo",),
+                                      rangos=QX._rangos_mensuales(2024, _dt.date(2024, 4, 15)))
+    assert not faltan and len(docs) == 3 * 20 + 7                 # no se juntan en uno; las 4 páginas
+    assert all(d["numero"].startswith("IMI-X-2024-") for d in docs)
+    r = QX._rangos_mensuales(2023, _dt.date(2026, 12, 21))
+    assert r[0] == ("2023-01-01", "2023-01-31") and ("2024-02-01", "2024-02-29") in r
+    assert r[-1] == ("2026-12-01", "2026-12-21") and len(r) == 48
+
+
+def test_quipux_avanzada_sigue_total_de_quipux():
+    from app import quipux_web as QX
+    assert QX.total_avanzada("Registros encontrados: <b>1.234</b>") == 1234
+    assert QX.hay_otra_pagina("Página 1 / 3", 1) and not QX.hay_otra_pagina("Página 3 / 3", 3)
+    assert QX.hay_otra_pagina("x adodb_next_page=7 y", 6) and QX.param_pagina("a busq_next_page=2") == "busq_next_page"
