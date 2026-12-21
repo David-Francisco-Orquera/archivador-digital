@@ -1,0 +1,411 @@
+"""Ventana del Buscador de Quipux. Lo pesado va en segundo plano y el cierre es completo (VentanaBase): al cerrar
+se cierra también el navegador que abrió el programa."""
+from __future__ import annotations
+
+import datetime as dt
+import tempfile
+from pathlib import Path
+
+from PySide6.QtCore import QDate, Qt, QTimer
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDateEdit, QFormLayout, QGroupBox, QHBoxLayout,
+                               QHeaderView, QLabel, QLineEdit, QMenu, QPlainTextEdit, QSplitter, QTableWidget,
+                               QTableWidgetItem, QVBoxLayout, QWidget)
+
+from piezas import cierre, rutas
+from piezas import quipux as Q
+from piezas import ventana_qt as vq
+from piezas.caducidad import Caducidad
+from piezas.diagnostico import Diagnostico
+
+from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, nucleo  # noqa: F401
+
+rutas.NOMBRE = NOMBRE
+COLS = [("Fecha", "fecha"), ("Número", "numero"), ("Asunto", "asunto"), ("De (firma)", "de"), ("Para", "para"),
+        ("Lo tiene ahora", "lo_tienen"), ("Tipo", "tipo_doc"), ("Estado", "estado")]
+AYUDA = ("Escriba el tema (por ejemplo el nombre del proyecto, del barrio o de la obra) y pulse «Buscar en Quipux». "
+         "Se abre una ventana del navegador: entre ahí con SU usuario de Quipux (el programa no ve ni guarda la "
+         "clave). Busca en la Búsqueda Avanzada de Quipux, en todas las áreas, año por año (Quipux no deja más de "
+         "12 meses) y trae todas las páginas. Solo lee: no envía, no archiva ni cambia nada.")
+
+
+def _texto(d: dict, campo: str) -> str:
+    v = d.get(campo, "")
+    return "; ".join(v) if isinstance(v, list) else str(v or "")
+
+
+class Ventana(vq.VentanaBase):
+    def __init__(self):
+        super().__init__(NOMBRE, VERSION, 1300, 800)
+        self.con: Q.Conexion | None = None
+        self.consulta = Q.Consulta()
+        self.docs: list[dict] = []
+        self.vista: list[dict] = []
+        self.recorridos: dict = {}
+        self.problemas: list[str] = []
+        self.ruta_busqueda: Path | None = None
+        self.url = Q.URL
+        self._parcial: list[dict] | None = None
+        self._ya_aviso_leido = False
+        cierre.al_cerrar(self._cerrar_navegador)
+
+        ayuda = QLabel(AYUDA)
+        ayuda.setWordWrap(True)
+        self.cuerpo.addWidget(ayuda)
+
+        caja = QGroupBox("¿Qué busca?")
+        form = QFormLayout(caja)
+        self.e_texto = QLineEdit()
+        self.e_texto.setPlaceholderText("Palabras del tema: nombre del proyecto, barrio, obra, persona... (busca en "
+                                        "el asunto y en el texto)")
+        self.e_texto.returnPressed.connect(self.buscar)
+        form.addRow("Tema:", self.e_texto)
+        fila = QHBoxLayout()
+        self.e_numero = QLineEdit()
+        self.e_numero.setPlaceholderText("opcional, p. ej. IMI-PCIS-2025")
+        self.e_de = QLineEdit()
+        self.e_de.setPlaceholderText("opcional: quién lo firmó")
+        self.e_para = QLineEdit()
+        self.e_para.setPlaceholderText("opcional: a quién va")
+        for etiqueta, w in (("Número:", self.e_numero), ("De:", self.e_de), ("Para:", self.e_para)):
+            fila.addWidget(QLabel(etiqueta))
+            fila.addWidget(w, 1)
+        form.addRow("Más datos:", fila)
+        fila = QHBoxLayout()
+        hoy = QDate.currentDate()
+        self.f_desde = QDateEdit(QDate(hoy.year() - 2, 1, 1))
+        self.f_hasta = QDateEdit(hoy)
+        for f in (self.f_desde, self.f_hasta):
+            f.setCalendarPopup(True)
+            f.setDisplayFormat("dd/MM/yyyy")
+        self.c_quipux = QComboBox()
+        for nombre, url in Q.QUIPUX.items():
+            self.c_quipux.addItem(nombre, url)
+        fila.addWidget(QLabel("Desde:"))
+        fila.addWidget(self.f_desde)
+        fila.addWidget(QLabel("Hasta:"))
+        fila.addWidget(self.f_hasta)
+        fila.addWidget(QLabel("   Sistema:"))
+        fila.addWidget(self.c_quipux)
+        fila.addStretch(1)
+        self.b_buscar = self.boton("Buscar en Quipux", self.buscar, fila,
+                                   "Cada año tarda más o menos 1 minuto en la primera página (así es Quipux).")
+        self.b_parar = self.boton("Detener", self.parar, fila)
+        self.b_parar.setEnabled(False)
+        form.addRow("Fechas:", fila)
+        self.cuerpo.addWidget(caja)
+
+        fila = QHBoxLayout()
+        fila.addWidget(QLabel("Filtrar lo encontrado:"))
+        self.e_filtro = QLineEdit()
+        self.e_filtro.setPlaceholderText("escriba para quedarse solo con los que dicen eso (sin volver a Quipux)")
+        self.e_filtro.textChanged.connect(self.mostrar)
+        fila.addWidget(self.e_filtro, 1)
+        self.l_cuantos = QLabel("")
+        fila.addWidget(self.l_cuantos)
+        self.cuerpo.addLayout(fila)
+
+        div = QSplitter(Qt.Orientation.Horizontal)
+        self.tabla = QTableWidget(0, len(COLS))
+        self.tabla.setHorizontalHeaderLabels([c for c, _ in COLS])
+        self.tabla.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.tabla.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.tabla.setSortingEnabled(False)
+        self.tabla.setWordWrap(False)
+        h = self.tabla.horizontalHeader()
+        h.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        for i, ancho in enumerate((85, 190, 420, 200, 200, 200, 90, 80)):
+            self.tabla.setColumnWidth(i, ancho)
+        self.tabla.itemSelectionChanged.connect(self.ver_detalle)
+        self.tabla.doubleClicked.connect(lambda _i: self.abrir_en_quipux())
+        self.tabla.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tabla.customContextMenuRequested.connect(self._menu_tabla)
+        div.addWidget(self.tabla)
+
+        lado = QWidget()
+        v = QVBoxLayout(lado)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.addWidget(QLabel("<b>Quién aparece más</b> (posibles responsables del tema)"))
+        self.t_personas = QTableWidget(0, 4)
+        self.t_personas.setHorizontalHeaderLabels(["Persona", "Firma", "Recibe", "Lo tiene"])
+        self.t_personas.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.t_personas.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.t_personas.cellDoubleClicked.connect(self._filtrar_persona)
+        self.t_personas.setToolTip("Doble clic en una persona: muestra solo sus documentos.")
+        v.addWidget(self.t_personas, 2)
+        v.addWidget(QLabel("<b>Documento elegido</b>"))
+        self.detalle = QPlainTextEdit()
+        self.detalle.setReadOnly(True)
+        v.addWidget(self.detalle, 1)
+        div.addWidget(lado)
+        div.setStretchFactor(0, 3)
+        div.setStretchFactor(1, 1)
+        self.cuerpo.addWidget(div, 1)
+
+        fila = QHBoxLayout()
+        self.boton("Abrir en Quipux", self.abrir_en_quipux, fila,
+                   "Abre el documento elegido en la ventana del navegador (Quipux lo marca como «leído»).")
+        self.boton("Ver quién lo tuvo (recorrido)", self.ver_recorrido, fila,
+                   "Trae el recorrido de los documentos elegidos: quién se lo pasó a quién y qué comentó.")
+        self.boton("Guardar en Excel", self.guardar_excel, fila)
+        self.boton("Búsquedas anteriores...", self.anteriores, fila)
+        fila.addStretch(1)
+        self.cuerpo.addLayout(fila)
+
+        self.reloj = QTimer(self)
+        self.reloj.timeout.connect(self._refrescar_parcial)
+        self.reloj.start(1500)
+
+    # ------------------------------------------------------------------ buscar
+    def _consulta(self) -> Q.Consulta:
+        return Q.Consulta(texto=self.e_texto.text(), numero=self.e_numero.text(), remitente=self.e_de.text(),
+                          destinatario=self.e_para.text(),
+                          desde=self.f_desde.date().toString("yyyy-MM-dd"),
+                          hasta=self.f_hasta.date().toString("yyyy-MM-dd"))
+
+    def _conexion(self):
+        """Devuelve una función que (en segundo plano) abre el navegador si hace falta: abrirlo tarda unos segundos
+        y la ventana no se debe congelar."""
+        url = self.c_quipux.currentData() or Q.URL
+        if self.con is not None and (self.con.url != url.rstrip("/") + "/" or not self.con.abierto()):
+            self._cerrar_navegador()
+        self.url = url
+
+        def obtener():
+            if self.con is None:
+                try:
+                    self.con = Q.Conexion(url)
+                except Q.QuipuxError:
+                    raise
+                except Exception as e:  # noqa: BLE001
+                    raise Q.QuipuxError(f"No se pudo abrir el navegador ({e}). Se necesita Firefox, Brave, Chrome "
+                                        "o Edge.") from e
+            return self.con
+        return obtener
+
+    def buscar(self):
+        if self.ocupado():
+            return
+        c = self._consulta()
+        if c.vacia():
+            return self.aviso("Escriba qué busca (el tema, un número o un nombre).")
+        if len(c.texto.strip()) and len(c.texto.strip()) < 3:
+            return self.aviso("Quipux pide al menos 3 letras para buscar.")
+        anios = len(Q.rangos_anuales(c.desde, c.hasta))
+        self.estado.setText("Abriendo el navegador...")
+        con = self._conexion()
+        self.consulta, self.docs, self.recorridos, self.problemas = c, [], {}, []
+        self.e_filtro.clear()
+        self.mostrar()
+        self.b_buscar.setEnabled(False)
+        self.b_parar.setEnabled(True)
+        self.estado.setText(f"Entre a Quipux en la ventana del navegador. Luego busca {anios} año(s): "
+                            f"~{anios} minuto(s) o más.")
+        self.trabajo = self.en_segundo_plano(nucleo.buscar, con, c, al_avanzar=self._al_avanzar,
+                                             al_terminar=self._listo, al_fallar=self._fallo)
+
+    def _al_avanzar(self, docs, problemas):          # (desde el hilo) se muestra con el reloj
+        self._parcial = list(docs)
+
+    def _refrescar_parcial(self):
+        if self._parcial is not None:
+            self.docs, self._parcial = self._parcial, None
+            self.mostrar()
+
+    def parar(self):
+        for t in self.trabajadores:
+            t.parar = True
+        self.estado.setText("Deteniendo... (termina la página que está pidiendo)")
+
+    def _listo(self, r: dict):
+        self._parcial = None
+        self.b_buscar.setEnabled(True)
+        self.b_parar.setEnabled(False)
+        self.docs, self.problemas = r["documentos"], r["problemas"]
+        self.ruta_busqueda = Path(r["ruta"])
+        self.mostrar()
+        msg = f"{len(self.docs)} documentos encontrados. La búsqueda quedó guardada (botón «Búsquedas anteriores»)."
+        if self.problemas:
+            msg += "\n\nNo se pudo traer todo:\n- " + "\n- ".join(self.problemas[:8])
+        if not self.docs:
+            msg = ("Quipux no encontró documentos con eso en esas fechas. Pruebe con menos palabras o con otra "
+                   "forma de escribirlo (Quipux busca la frase tal cual).")
+        self.estado.setText(f"{len(self.docs)} documentos.")
+        self.aviso(msg)
+
+    def _fallo(self, mensaje: str):
+        self.b_buscar.setEnabled(True)
+        self.b_parar.setEnabled(False)
+        self._refrescar_parcial()
+        ultima = mensaje.strip().splitlines()[-1] if mensaje.strip() else mensaje
+        self.error("No se pudo buscar en Quipux.\n\n" + ultima.split(": ", 1)[-1])
+
+    # ------------------------------------------------------------------ mostrar
+    def mostrar(self, *_):
+        self.vista = nucleo.filtrar(self.docs, self.e_filtro.text())
+        self.tabla.setRowCount(len(self.vista))
+        for i, d in enumerate(self.vista):
+            for j, (_c, campo) in enumerate(COLS):
+                it = QTableWidgetItem(_texto(d, campo))
+                it.setToolTip(_texto(d, campo))
+                if d.get("id") in self.recorridos and j == 1:
+                    it.setBackground(vq.AZUL)
+                self.tabla.setItem(i, j, it)
+        total = len(self.docs)
+        self.l_cuantos.setText(f"{len(self.vista)} de {total}" if len(self.vista) != total else f"{total} documentos")
+        gente = nucleo.personas(self.vista, self.recorridos)[:200]
+        self.t_personas.setRowCount(len(gente))
+        for i, g in enumerate(gente):
+            for j, v in enumerate((g["persona"], g["firma"], g["recibe"], g["lo_tiene"])):
+                self.t_personas.setItem(i, j, QTableWidgetItem(str(v)))
+        self.ver_detalle()
+
+    def _filtrar_persona(self, fila, _col):
+        it = self.t_personas.item(fila, 0)
+        if it:
+            self.e_filtro.setText(it.text().split("(")[0].strip())
+
+    def elegidos(self) -> list[dict]:
+        filas = sorted({i.row() for i in self.tabla.selectedIndexes()})
+        return [self.vista[f] for f in filas if f < len(self.vista)]
+
+    def ver_detalle(self):
+        sel = self.elegidos()
+        if not sel:
+            self.detalle.setPlainText("Elija un documento de la lista.")
+            return
+        d = sel[0]
+        t = [f"{d.get('numero')}  ({d.get('fecha')})", "", f"Asunto: {d.get('asunto')}", "",
+             f"De (firma): {d.get('de')}", f"Para: {d.get('para')}",
+             f"Lo tiene ahora: {_texto(d, 'lo_tienen') or '-'}", f"Tipo: {d.get('tipo_doc')}   Estado: "
+             f"{d.get('estado')}", f"Referencia: {d.get('referencia') or '-'}"]
+        rec = self.recorridos.get(d.get("id"))
+        if rec:
+            t += ["", "RECORRIDO (quién lo tuvo):"]
+            for p in rec:
+                t.append(f"- {p.get('fecha', '')}  {p.get('accion', '')}: {p.get('de', '')} -> {p.get('para', '')}"
+                         + (f"  «{p['comentario']}»" if p.get("comentario") else ""))
+        elif rec is None:
+            t += ["", "Para ver quién lo tuvo: botón «Ver quién lo tuvo (recorrido)»."]
+        self.detalle.setPlainText("\n".join(t))
+
+    def _menu_tabla(self, pos):
+        m = QMenu(self)
+        m.addAction("Abrir en Quipux", self.abrir_en_quipux)
+        m.addAction("Ver quién lo tuvo (recorrido)", self.ver_recorrido)
+        m.addAction("Copiar el número", lambda: self._copiar("numero"))
+        m.addAction("Copiar el asunto", lambda: self._copiar("asunto"))
+        m.exec(self.tabla.viewport().mapToGlobal(pos))
+
+    def _copiar(self, campo):
+        from PySide6.QtWidgets import QApplication
+        QApplication.clipboard().setText("\n".join(_texto(d, campo) for d in self.elegidos()))
+
+    # ------------------------------------------------------------------ abrir / recorrido
+    def _avisar_leido(self) -> bool:
+        if self._ya_aviso_leido:
+            return True
+        ok = self.pregunta("Ojo: Quipux marca como «leído» el documento que se abre (o al ver su recorrido).\n\n"
+                           "¿Seguimos?")
+        self._ya_aviso_leido = ok
+        return ok
+
+    def abrir_en_quipux(self):
+        sel = self.elegidos()
+        if not sel:
+            return self.aviso("Elija un documento de la lista.")
+        if self.con is None or not self.con.abierto() or self.con.sesion is None:
+            return self.aviso("Primero haga una búsqueda (así queda abierta la ventana de Quipux con su usuario).")
+        if not self._avisar_leido():
+            return
+        try:
+            for d in sel[:10]:
+                self.con.mostrar(Q.link(d, self.con.url))
+        except Q.QuipuxError as e:
+            self.error(str(e))
+
+    def ver_recorrido(self):
+        sel = [d for d in self.elegidos() if d.get("id")]
+        if not sel:
+            return self.aviso("Elija uno o varios documentos de la lista.")
+        if self.ocupado():
+            return self.aviso("Espere a que termine lo que está haciendo.")
+        if not self._avisar_leido():
+            return
+        con = self._conexion()
+        self.en_segundo_plano(nucleo.traer_recorridos, con, sel, self.recorridos, al_terminar=self._recorridos_listos,
+                              al_fallar=self._fallo)
+
+    def _recorridos_listos(self, rec: dict):
+        self.recorridos = rec
+        if self.ruta_busqueda:
+            nucleo.guardar_busqueda(self.consulta, self.docs, self.problemas, self.url, rec, self.ruta_busqueda)
+        self.mostrar()
+
+    # ------------------------------------------------------------------ guardar / anteriores
+    def guardar_excel(self):
+        if not self.docs:
+            return self.aviso("Primero busque algo.")
+        nombre = rutas.nombre_archivo_seguro(self.consulta.nombre(), 60)
+        ruta = rutas.carpeta_trabajo() / f"Quipux - {nombre} - {dt.datetime.now():%Y-%m-%d %H%M}.xlsx"
+        self.abrir(nucleo.guardar_excel(self.consulta, self.vista or self.docs, self.recorridos, ruta, self.url))
+
+    def anteriores(self):
+        lista = nucleo.busquedas_anteriores()
+        if not lista:
+            return self.aviso("Todavía no hay búsquedas guardadas.")
+        m = QMenu(self)
+        for p in lista[:30]:
+            m.addAction(p.stem, lambda p=p: self._cargar(p))
+        m.addSeparator()
+        m.addAction("Abrir la carpeta de búsquedas", lambda: self.abrir(nucleo.carpeta_busquedas()))
+        m.exec(self.cursor().pos())
+
+    def _cargar(self, p: Path):
+        try:
+            d = nucleo.leer_busqueda(p)
+        except Exception as e:  # noqa: BLE001
+            return self.error(f"No se pudo leer esa búsqueda: {e}")
+        c = d["consulta"]
+        self.consulta, self.docs, self.recorridos = c, d.get("documentos") or [], d.get("recorridos") or {}
+        self.problemas, self.ruta_busqueda = d.get("problemas") or [], p
+        self.e_texto.setText(c.texto)
+        self.e_numero.setText(c.numero)
+        self.e_de.setText(c.remitente)
+        self.e_para.setText(c.destinatario)
+        for f, v in ((self.f_desde, c.desde), (self.f_hasta, c.hasta)):
+            if v:
+                f.setDate(QDate.fromString(v, "yyyy-MM-dd"))
+        self.e_filtro.clear()
+        self.mostrar()
+        self.estado.setText(f"Búsqueda del {d.get('guardado', '')[:16].replace('T', ' ')}: {len(self.docs)} documentos.")
+
+    # ------------------------------------------------------------------ cerrar
+    def _cerrar_navegador(self):
+        if self.con is not None:
+            self.con.cerrar()
+            self.con = None
+
+
+def diagnostico(silencioso: bool) -> int:
+    """Se prueba con resultados de Quipux FICTICIOS (nunca datos reales y sin entrar a Quipux)."""
+    dg = Diagnostico(f"{NOMBRE} {VERSION}")
+    tmp = Path(tempfile.mkdtemp(prefix="diag_"))
+    html = ("<table><tr><th>No. Documento</th><th></th><th>Fecha Documento</th><th>No. de Referencia</th>"
+            "<th>Asunto</th><th>Usuario Actual</th><th>Área Actual</th><th>De</th><th>Para</th>"
+            "<th>Tipo de Documento</th><th>Estado</th></tr><tr><td>PRUEBA-2099-0001-M</td><td><a href='javascript:"
+            "mostrar_documento(\"1\",\"PRUEBA-2099-0001-M\")'></a></td><td>2099-01-02</td><td></td><td>Proyecto "
+            "ficticio</td><td>Persona Uno</td><td>AREA</td><td>Persona Uno</td><td>Persona Dos</td><td>Memorando"
+            "</td><td>Enviado</td></tr></table>")
+    docs = dg.prueba("Leer resultados de Quipux", lambda: Q.leer_avanzada(html)[0])
+    dg.prueba("Número leído", lambda: bool(docs) and docs[0]["numero"] == "PRUEBA-2099-0001-M")
+    dg.prueba("Quién aparece más", lambda: nucleo.personas(docs or [])[0]["persona"] == "Persona Uno")
+    c = Q.Consulta(texto="proyecto", desde="2099-01-01", hasta="2099-12-31")
+    dg.prueba("Guardar Excel", lambda: nucleo.guardar_excel(c, docs or [], {}, tmp / "p.xlsx").exists())
+    dg.prueba("Carpeta de trabajo", lambda: str(rutas.carpeta_trabajo()))
+    dg.prueba("Fecha de caducidad", lambda: ULTIMO_DIA)
+    return dg.terminar(silencioso)
+
+
+def main() -> int:
+    return vq.arrancar(Ventana, diagnostico=diagnostico, nombre=NOMBRE,
+                       caducidad=Caducidad(NOMBRE, ULTIMO_DIA))

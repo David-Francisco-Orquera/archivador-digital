@@ -23,20 +23,26 @@ CREATE_NO_WINDOW = 0x08000000
 SIN_VENTANA = CREATE_NO_WINDOW if os.name == "nt" else 0
 
 
-def _opciones(kw: dict) -> dict:
+SW_HIDE, SW_SHOWNORMAL = 0, 1
+
+
+def _opciones(kw: dict, visible: bool = False) -> dict:
     if os.name == "nt":
         kw["creationflags"] = kw.get("creationflags", 0) | CREATE_NO_WINDOW
         si = subprocess.STARTUPINFO()
         si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        si.wShowWindow = 0  # SW_HIDE
+        # SW_HIDE esconde también la ventana de un programa con ventana (Brave, Chrome, Edge...): para esos,
+        # visible=True. La consola negra igual no sale (CREATE_NO_WINDOW).
+        si.wShowWindow = SW_SHOWNORMAL if visible else SW_HIDE
         kw.setdefault("startupinfo", si)
     kw.setdefault("stdin", subprocess.DEVNULL)  # el .exe sin consola no tiene stdin
     return kw
 
 
-def abrir(cmd: list[str], **kw) -> subprocess.Popen:
-    """Popen oculto y registrado en cierre (se termina solo si el programa se cierra antes)."""
-    p = subprocess.Popen(cmd, **_opciones(kw))
+def abrir(cmd: list[str], visible: bool = False, **kw) -> subprocess.Popen:
+    """Popen sin consola y registrado en cierre (se termina solo si el programa se cierra antes).
+    visible=True para un programa que la persona tiene que VER (un navegador): su ventana se muestra."""
+    p = subprocess.Popen(cmd, **_opciones(kw, visible))
     cierre.registrar_proceso(p)
     return p
 
