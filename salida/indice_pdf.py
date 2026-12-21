@@ -54,6 +54,39 @@ def esIndice(ruta: Path) -> bool:
         return False
 
 
+# Letra TrueType (la que usa Word). Sin esto PyMuPDF mete «Nimbus Sans» en formato CFF y
+# algunos visores (la vista previa de Quipux, 2026-12-21) muestran letras corridas:
+# «%PDVNFOUP» en vez de «Documento». Arial está en todo Windows; las otras son para Linux.
+_LETRAS = [
+    (r"C:\Windows\Fonts\arial.ttf", r"C:\Windows\Fonts\arialbd.ttf"),
+    ("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+     "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"),
+    ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+]
+
+
+def _letraTrueType():
+    """(Archive, css) con la letra TrueType hallada; (None, "") si no hay ninguna."""
+    import os
+    import pymupdf as fitz
+    windir = os.environ.get("WINDIR")
+    opciones = list(_LETRAS)
+    if windir:
+        opciones.insert(0, (os.path.join(windir, "Fonts", "arial.ttf"),
+                            os.path.join(windir, "Fonts", "arialbd.ttf")))
+    for normal, negrita in opciones:
+        if Path(normal).is_file() and Path(negrita).is_file():
+            arch = fitz.Archive()
+            arch.add(Path(normal).read_bytes(), "letra.ttf")
+            arch.add(Path(negrita).read_bytes(), "letra_negrita.ttf")
+            css = ('@font-face { font-family: LetraIndice; src: url(letra.ttf); }\n'
+                   '@font-face { font-family: LetraIndice; src: url(letra_negrita.ttf); '
+                   'font-weight: bold; }\n* { font-family: LetraIndice; }\n')
+            return arch, css
+    return None, ""
+
+
 _CSS = """
 * { font-family: sans-serif; }
 body { font-size: 9pt; color: #222; }
@@ -119,7 +152,9 @@ def crearIndicePdf(ruta: str | Path, titulo: str, subtitulos: list[str], tablas:
     import pymupdf as fitz
     ruta = Path(ruta)
     enlaces: list[Enlace] = []
-    story = fitz.Story(_html(titulo, subtitulos, ayuda, tablas, enlaces), user_css=_CSS)
+    archivo_letra, css_letra = _letraTrueType()
+    story = fitz.Story(_html(titulo, subtitulos, ayuda, tablas, enlaces),
+                       user_css=_CSS + css_letra, archive=archivo_letra)
     hoja = fitz.paper_rect("a4-l" if horizontal else "a4")
     caja = hoja + (40, 40, -40, -48)
 
@@ -156,6 +191,10 @@ def crearIndicePdf(ruta: str | Path, titulo: str, subtitulos: list[str], tablas:
         doc.set_metadata({"title": titulo, "keywords": MARCA, "creator": "Archivador digital",
                           "producer": "Archivador digital",
                           "creationDate": fitz.get_pdf_now(), "modDate": fitz.get_pdf_now()})
+        try:
+            doc.subset_fonts()      # solo las letras usadas: el índice queda liviano
+        except Exception:
+            pass
         datos = doc.tobytes(garbage=3, deflate=True)
     finally:
         doc.close()
@@ -163,6 +202,7 @@ def crearIndicePdf(ruta: str | Path, titulo: str, subtitulos: list[str], tablas:
     # «ir a la hoja N entera» (/Fit); /XYZ 0 0 dejaría la vista al pie de la hoja. Se hace
     # sobre el PDF ya guardado: antes, PyMuPDF vuelve a escribir los enlaces a su manera.
     with fitz.open("pdf", datos) as doc:
+        _arreglarToUnicode(doc)
         for pag in doc:
             for x in pag.get_links():
                 tipo = doc.xref_get_key(x["xref"], "A/S")[1]
@@ -174,6 +214,33 @@ def crearIndicePdf(ruta: str | Path, titulo: str, subtitulos: list[str], tablas:
         ruta.parent.mkdir(parents=True, exist_ok=True)
         doc.save(str(ruta), garbage=1, deflate=True)
     return ruta
+
+
+# Arial usa la misma figura para el espacio y el espacio duro, y para el guion y el guion
+# blando; PyMuPDF anota el raro y al copiar o buscar salía «Acta\xa0de» o «999\xadGPI».
+_RE_UNO = re.compile(r"^(\s*<([0-9A-Fa-f]{4})>\s*(?:<\2>\s*)?)<00([aA]0|[aA][dD])>(\s*)$", re.M)
+
+
+def arreglarCmap(texto: str) -> str:
+    """Solo las letras sueltas (bfchar, o rango de una sola letra); los rangos no se tocan."""
+    def cambio(m: re.Match) -> str:
+        return m.group(1) + ("<0020>" if m.group(3).lower() == "a0" else "<002d>") + m.group(4)
+    return _RE_UNO.sub(cambio, texto)
+
+
+def _arreglarToUnicode(doc) -> None:
+    for xref in range(1, doc.xref_length()):
+        try:
+            t = doc.xref_get_key(xref, "ToUnicode")
+            if t[0] != "xref":
+                continue
+            x = int(t[1].split()[0])
+            viejo = doc.xref_stream(x).decode("latin-1")
+            nuevo = arreglarCmap(viejo)
+            if nuevo != viejo:
+                doc.update_stream(x, nuevo.encode("latin-1"))
+        except Exception:
+            continue
 
 
 def _clave(nombre: str) -> str:

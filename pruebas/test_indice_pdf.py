@@ -75,3 +75,28 @@ def test_entrega_y_quipux(tmp_path):
     # el enlace del 2.º documento lleva a su primera hoja dentro de la parte
     hojas = sorted({x["page"] for x in ls if x["file"] == q["partes"][0]["nombre"]})
     assert 0 in hojas and 3 in hojas   # 01 - certificación (3 hojas) y luego 02 - acta
+
+
+def test_letra_truetype_para_quipux(tmp_path):
+    """La vista previa de Quipux mostraba letras corridas con la letra CFF de PyMuPDF:
+    el índice debe llevar letra TrueType (como Word) y el texto debe leerse bien."""
+    import pymupdf as fitz
+    from salida.indice_pdf import Enlace, Fila, Tabla, crearIndicePdf, _letraTrueType
+    if _letraTrueType()[0] is None:
+        import pytest
+        pytest.skip("sin letra TrueType en este equipo")
+    t = Tabla("Documentos", [("N.º", 5), ("Documento", 70), ("Abrir", 25)])
+    t.filas.append(Fila(["1", "Acta de Entrega Recepción", Enlace("Parte 1, hoja 1", "a.pdf")]))
+    ruta = crearIndicePdf(tmp_path / "X_INDICE.pdf", "ÍNDICE DE ANEXOS PARA QUIPUX", ["Convenio"], [t])
+    with fitz.open(str(ruta)) as d:
+        fuentes = [f for f in d.get_page_fonts(0) if f[2] == "Type0"]
+        assert fuentes and all(f[1] == "ttf" for f in fuentes)
+        assert "Acta de Entrega Recepción" in d[0].get_text()
+
+
+def test_espacio_y_guion_normales_al_copiar():
+    from salida.indice_pdf import arreglarCmap
+    cm = ("2 beginbfrange\n<0062> <00ff> <00a0>\n<0003> <0003> <00a0>\nendbfrange\n"
+          "3 beginbfchar\n<0003> <00a0>\n<0010> <00AD>\n<0024> <0041>\nendbfchar\n")
+    assert arreglarCmap(cm) == ("2 beginbfrange\n<0062> <00ff> <00a0>\n<0003> <0003> <0020>\nendbfrange\n"
+                                "3 beginbfchar\n<0003> <0020>\n<0010> <002d>\n<0024> <0041>\nendbfchar\n")
