@@ -1908,3 +1908,36 @@ def test_revisar_mi_matriz_dice_que_no_cuadra(tmp_path, datos):
     assert {x["fuente"] for x in res["fuera"]} == {"Convenio (página del Municipio)", "Quipux IMI-X-2025-0010-M"}
     wb = openpyxl.load_workbook(sin_rastro.excel(res, tmp_path))
     assert any("001-PS-2025" in str(c.value) for f in wb["REVISAR"].iter_rows() for c in f)
+
+
+def test_quipux_buscar_solo_las_obras_que_faltan(tmp_path, monkeypatch):
+    """David 21/12: buscar en Quipux solo las obras que no aparecen, por su barrio y sus años; no repetir."""
+    import datetime as _dt
+    from types import SimpleNamespace as O
+    from app import quipux_web as QX
+    assert QX.clave_barrio("BARRIO SAN JOSÉ DE CHORLAVÍ") == "SAN JOSE DE CHORLAVI"
+    assert QX.clave_barrio("Sector Centro") == "" and QX.clave_barrio("COMUNIDAD LA ESPERANZA, SECTOR 2") == "LA ESPERANZA"
+    obras = [O(barrio="Barrio Los Olivos", valores={"2024": 1000, "2025": 0}, obra="Adoquinado calle 1"),
+             O(barrio="BARRIO LOS OLIVOS", valores={"2025": 500}, obra="Cubierta"),
+             O(barrio="Sector", valores={"2024": 1}, obra="x")]
+    b = QX.busquedas_faltantes(obras, _dt.date(2026, 12, 21))
+    assert b == [("LOS OLIVOS", [2023, 2024, 2025])]
+    tab = _AvanzadaFalsa()
+    s = QX.Sesion(tab, QX.URL, dormir=lambda x: None)
+    docs, faltan = QX.buscar_faltantes(s, "busqueda/busqueda.php", {}, obras, hoy=_dt.date(2026, 12, 21))
+    pedidos = [u for u in tab.pedidos if "paginador" in u]
+    assert not faltan and len(pedidos) == 3 and all("txt_texto=LOS+OLIVOS" in u for u in pedidos)
+    tab.pedidos.clear()
+    QX.buscar_faltantes(s, "busqueda/busqueda.php", {}, obras, hoy=_dt.date(2026, 12, 21))
+    assert not tab.pedidos                                     # ya se buscaron: no se repite
+
+
+def test_quipux_se_une_a_la_obra_por_el_barrio(datos):
+    from app import nucleo
+    from app import quipux_web as QX
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
+    o = next(x for x in p.obras if QX.clave_barrio(x.barrio))
+    d = {"documentos": [{"id": "1", "numero": "IMI-X-1", "fecha": "2025-01-01",
+                         "asunto": f"Solicitud de {o.obra} en el barrio {o.barrio}"}]}
+    v = QX.vincular(d, p)
+    assert v and o.id in v[0]["ids"]

@@ -219,6 +219,10 @@ class Ventana(vq.VentanaBase):
         self.b_nada.setToolTip("¿Su matriz tiene sentido? Cada obra contra Quipux, convenios y SmartGob: confirmadas, "
                                "para revisar, las que no aparecen y lo que falta en su matriz")
         self.b_nada.clicked.connect(lambda: self.excel_sin_rastro())
+        self.b_faltan = self.tarjetas["quipux"].agregar_boton("Buscar las que faltan")
+        self.b_faltan.setToolTip("Busca en Quipux SOLO las obras que no aparecen en ningún lado, por el nombre de su "
+                                 "barrio y en sus años. Lo ya buscado no se repite")
+        self.b_faltan.clicked.connect(lambda: self.buscar_faltantes())
         lp.addLayout(grilla)
 
         # ---- Paso 2
@@ -1042,6 +1046,36 @@ class Ventana(vq.VentanaBase):
         self.tarjetas["quipux"].boton.setEnabled(False)
         self.tarjetas["quipux"].poner(False, "Entre a Quipux en la ventana del navegador... el programa espera")
         self.en_segundo_plano(quipux_web.traer, recorridos=rec, al_terminar=self._quipux_listo,
+                              al_fallar=self._quipux_fallo)
+
+    def buscar_faltantes(self):
+        if self.proy is None:
+            return self.aviso("Primero elija la matriz de parroquias (recuadro 1) y pulse «Ver mi tablero».")
+        proy, sg = self.proy, self._archivos_smartgob()
+        self.estado.setText("Viendo qué obras de su matriz no aparecen en ningún lado...")
+        self.en_segundo_plano(lambda t: sin_rastro.revisar(proy, sg, proy.avisos), al_terminar=self._buscar_faltantes)
+
+    def _buscar_faltantes(self, res: dict):
+        obras = [f["obra"] for f in res["filas"] if f["ninguno"]]
+        if not obras:
+            return self.aviso("Todas las obras de su matriz aparecen en alguna fuente: no falta buscar ninguna.")
+        hechos = quipux_web._hechos()
+        busq = [(k, a) for k, anios in quipux_web.busquedas_faltantes(obras) for a in anios
+                if f"{k}|{a}" not in hechos]
+        sin_barrio = sum(1 for o in obras if not quipux_web.clave_barrio(o.barrio))
+        if not busq:
+            return self.aviso(f"Las {len(obras)} obras que faltan ya se buscaron en Quipux por su barrio."
+                              + (f" {sin_barrio} no tienen un barrio que se pueda buscar." if sin_barrio else ""))
+        if not self.pregunta(
+                f"{len(obras)} obras de su matriz no aparecen en ningún lado. Se buscará en Quipux el nombre del "
+                f"barrio de cada una, solo en sus años: {len(busq)} búsquedas (cada una tarda cerca de 1 minuto, "
+                f"unos {max(1, round(len(busq) / 60))} h en total). Puede detenerlo: la próxima vez sigue con lo que "
+                "falte." + (f"\n\n{sin_barrio} no tienen un barrio que se pueda buscar." if sin_barrio else "")
+                + "\n\nSe abrirá Firefox: entre con su usuario. ¿Seguimos?"):
+            return
+        self.tarjetas["quipux"].boton.setEnabled(False)
+        self.tarjetas["quipux"].poner(False, "Entre a Quipux en la ventana del navegador... el programa espera")
+        self.en_segundo_plano(quipux_web.traer, faltantes=obras, al_terminar=self._quipux_listo,
                               al_fallar=self._quipux_fallo)
 
     def _quipux_fallo(self, mensaje: str):

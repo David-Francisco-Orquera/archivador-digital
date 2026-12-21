@@ -403,7 +403,7 @@ def hallar_avanzada(s: "Sesion", extra: list[str] | tuple = ()) -> tuple[str, di
 
 def buscar_avanzada(s: "Sesion", ruta: str, campos: dict, terminos=TERMINOS, rangos=None, aviso=lambda t: None,
                     ya: dict | None = None, max_paginas: int = 1000, diagnostico: Path | None = None,
-                    al_avanzar=None) -> tuple[list[dict], list[str]]:
+                    al_avanzar=None, nombre: str = "Búsqueda avanzada") -> tuple[list[dict], list[str]]:
     """Busca cada término en la «Búsqueda Avanzada» de Quipux, AÑO por año desde 2023 (Quipux deja 12 meses), todas
     las páginas (30 filas cada una; 2024 «participativo» = 100 páginas). Año por año y no mes por mes porque la
     primera página de cada búsqueda tarda ~1 minuto en el Quipux real.
@@ -414,7 +414,6 @@ def buscar_avanzada(s: "Sesion", ruta: str, campos: dict, terminos=TERMINOS, ran
     docs: dict[str, dict] = dict(ya or {})
     faltan: list[str] = []
     rangos = rangos or _rangos()
-    nombre = "Búsqueda avanzada"
     todas = {**campos, "txt_depe_codi": "0", "txt_usua_codi": "0"}
     usar, decidido = todas, False
     lineas: list[str] = []
@@ -423,7 +422,7 @@ def buscar_avanzada(s: "Sesion", ruta: str, campos: dict, terminos=TERMINOS, ran
         for t in terminos:
             pagina, traidos, total, vistos = 1, 0, None, set()
             while pagina <= max_paginas:
-                aviso(f"Quipux · Búsqueda avanzada · {desde[:4]} · «{t}» · página {pagina} ({len(docs)} documentos "
+                aviso(f"Quipux · {nombre} · {desde[:4]} · «{t}» · página {pagina} ({len(docs)} documentos "
                       "hasta ahora; la primera página de cada búsqueda tarda ~1 minuto)")
                 try:
                     h = s.avanzada(ruta, usar, desde, hasta, t, pagina)
@@ -495,6 +494,81 @@ def _guardar_html(carpeta_: Path, nombre: str, texto: str) -> None:
 _guardar_txt = _guardar_html
 
 
+# ------------------------------------------------------------------ solo las obras que faltan (David 21/12)
+# «Esas que no aparecen en ningún lado: nos vamos a centrar en la búsqueda de esas obras; especializar el buscador
+# solo para lo que falta.» Se busca el NOMBRE DEL BARRIO de cada obra (Quipux lo busca en el asunto y en el texto),
+# solo en los años en que la obra tiene valor y el año anterior (la priorización se hace antes).
+_GENERICAS = {"BARRIO", "BARRIOS", "COMUNIDAD", "SECTOR", "URBANIZACION", "URB", "CALLE", "CALLES", "AV", "AVENIDA",
+              "PARROQUIA", "CENTRO", "CENTRAL", "LA", "EL", "LOS", "LAS", "DE", "DEL", "Y", "SAN", "SANTA", "NUEVO",
+              "NUEVA", "ALTO", "BAJO", "VARIOS", "TODOS", "TODAS", "COMUNIDADES", "SECTORES", "COOPERATIVA", "COOP"}
+_PREFIJOS = re.compile(r"^(?:(?:BARRIO|COMUNIDAD|SECTOR|URBANIZACION|URB|COOPERATIVA|COOP|CALLE|AVENIDA|AV)\.?\s+)+")
+HECHOS = "faltantes_hechos.json"
+
+
+def clave_barrio(barrio: str) -> str:
+    """«BARRIO SAN JOSÉ DE CHORLAVÍ» -> «SAN JOSE DE CHORLAVI»: lo que se escribe en Quipux para buscarlo."""
+    n = re.split(r"\s*[,;/(]\s*", str(barrio or ""))[0]
+    n = _PREFIJOS.sub("", L.norm(n)).strip(" .,-")
+    n = re.split(r"\s+Y\s+|\s+-\s+", n)[0].strip()
+    palabras = [w for w in n.split() if w not in _GENERICAS]
+    if not palabras or max(len(w) for w in palabras) < 4:
+        return ""
+    return n[:70]
+
+
+def busquedas_faltantes(obras, hoy: dt.date | None = None, desde_anio: int = 2019) -> list[tuple[str, list[int]]]:
+    """[(texto a buscar, [años])] para las obras que faltan: su barrio, en los años con valor y el anterior."""
+    hoy = hoy or dt.date.today()
+    por_clave: dict[str, set] = {}
+    for o in obras:
+        k = clave_barrio(getattr(o, "barrio", ""))
+        if not k:
+            continue
+        anios = {int(a) for a, v in (getattr(o, "valores", None) or {}).items()
+                 if str(a).isdigit() and (L.num(v) or 0) > 0}
+        anios = anios | {a - 1 for a in anios} or set(range(DESDE_ANIO, hoy.year + 1))
+        por_clave.setdefault(k, set()).update(a for a in anios if desde_anio <= a <= hoy.year)
+    return sorted((k, sorted(a)) for k, a in por_clave.items() if a)
+
+
+def _hechos() -> set:
+    try:
+        return set(json.loads((carpeta() / HECHOS).read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return set()
+
+
+def _anotar_hecho(clave: str) -> None:
+    h = _hechos() | {clave}
+    try:
+        (carpeta() / HECHOS).write_text(json.dumps(sorted(h), ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def buscar_faltantes(s: "Sesion", ruta: str, campos: dict, obras, aviso=lambda t: None, ya: dict | None = None,
+                     al_avanzar=None, hoy: dt.date | None = None) -> tuple[list[dict], list[str]]:
+    """Busca en Quipux solo el barrio de cada obra que falta, año por año. Lo ya buscado no se repite."""
+    docs = dict(ya or {})
+    faltan: list[str] = []
+    hechos = _hechos()
+    pendientes = [(k, a) for k, anios in busquedas_faltantes(obras, hoy) for a in anios if f"{k}|{a}" not in hechos]
+    hoy = hoy or dt.date.today()
+    for i, (k, a) in enumerate(pendientes, 1):
+        aviso(f"Búsqueda {i} de {len(pendientes)}: «{k}» en {a}")
+        lista, mas = buscar_avanzada(s, ruta, campos, terminos=(k,),
+                                     rangos=[(f"{a}-01-01", min(dt.date(a, 12, 31), hoy).isoformat())],
+                                     aviso=lambda t, i=i: aviso(f"Búsqueda {i} de {len(pendientes)}: " + t),
+                                     ya=docs, nombre="Búsqueda de obras que faltan", max_paginas=60)
+        docs = {(d.get("numero") or d.get("id")): d for d in lista}
+        faltan += mas
+        if not mas:
+            _anotar_hecho(f"{k}|{a}")
+        if al_avanzar is not None:
+            al_avanzar(list(docs.values()), faltan)
+    return list(docs.values()), faltan
+
+
 # ------------------------------------------------------------------ qué es cada Quipux y de qué obra
 _RX_CAMBIO = re.compile(r"REPRIORIZ|CAMBIO\S* DE (LA )?PRIORIZ|MODIFICA\S* (DE )?(LA )?PRIORIZ|REFORMA|"
                         r"SUSTITU|REEMPLAZ|CAMBIO DE OBRA|CAMBIO DE PROYECTO")
@@ -535,6 +609,11 @@ def vincular(datos: dict, p) -> list[dict]:
     for o in getattr(p, "obras", None) or []:
         obras.setdefault(o.parroquia, []).append(o)
     rec = (datos or {}).get("recorridos") or {}
+    por_barrio: dict[str, list] = {}               # 3.45: el asunto nombra el barrio pero no la parroquia
+    for o in getattr(p, "obras", None) or []:
+        k = clave_barrio(getattr(o, "barrio", ""))
+        if k:
+            por_barrio.setdefault(" " + k + " ", []).append(o)
     out = []
     for d in docs:
         a = L.norm(d.get("asunto"))
@@ -555,6 +634,15 @@ def vincular(datos: dict, p) -> list[dict]:
                                 for o in obras.get(par, [])), key=lambda x: -x[0])
             buenas = [o for s_, o in parecidas if s_ >= 0.6][:3]
             v["ids"], v["obras"] = [o.id for o in buenas], [o.obra for o in buenas]
+        if not v["ids"] and por_barrio:
+            texto = " " + re.sub(r"[^A-Z0-9 ]", " ", a) + " "
+            cand = [o for k, os_ in por_barrio.items() if k in texto for o in os_]
+            buenas = sorted(((CW._parecido(d.get("asunto", ""), o.obra, o.parroquia, getattr(o, "barrio", "")), o)
+                             for o in cand), key=lambda x: -x[0])
+            buenas = [o for s_, o in buenas if s_ >= 0.5][:3]
+            if buenas:
+                v["ids"], v["obras"] = [o.id for o in buenas], [o.obra for o in buenas]
+                v["parroquia"] = v["parroquia"] or buenas[0].parroquia
         es_pp = ("PARTICIPATIV" in a or "PRIORIZ" in a or bool(v["ids"]) or (cod in conv) or (cod in codigos))
         if not es_pp:
             continue
@@ -662,7 +750,7 @@ class _Navegador:
 
 
 def traer(t=None, nav_preferido: str = "", recorridos: bool = False, url: str = URL, espera_entrada: float = 900,
-          dormir=time.sleep, navegador=None) -> dict:
+          dormir=time.sleep, navegador=None, faltantes=None) -> dict:
     """Abre Firefox en Quipux, espera a que la persona entre con su usuario y lee las bandejas."""
     from urllib.parse import urlparse
     parado = (lambda: bool(t is not None and getattr(t, "parar", False)))
@@ -710,7 +798,14 @@ def traer(t=None, nav_preferido: str = "", recorridos: bool = False, url: str = 
         extra = [u for u in re.findall(r"""(?:src|href|location\.href)\s*=\s*['"]?([^'" >]*busqueda[^'" >]*\.php)""",
                                        menu, re.I) if "paginador" not in u]
         av = hallar_avanzada(s, extra)
-        if av:                                   # lo principal: la Búsqueda Avanzada (todas las áreas)
+        if faltantes is not None:                # solo las obras que faltan (por su barrio)
+            if not av:
+                raise QuipuxError("No se encontró la Búsqueda Avanzada de Quipux: sin ella no se pueden buscar las "
+                                  "obras que faltan.")
+            bandejas = {"avanzada": "Búsqueda avanzada", "faltantes": "Búsqueda de obras que faltan"}
+            docs, faltan = buscar_faltantes(s, av[0], av[1], faltantes, aviso=aviso, ya=previo,
+                                            al_avanzar=lambda d, f: guardar(d, bandejas, f))
+        elif av:                                 # lo principal: la Búsqueda Avanzada (todas las áreas)
             aviso("Buscando en la Búsqueda Avanzada de Quipux...")
             bandejas = {"avanzada": "Búsqueda avanzada"}
             docs, faltan = buscar_avanzada(s, av[0], av[1], aviso=aviso, ya=previo, diagnostico=carpeta(),
