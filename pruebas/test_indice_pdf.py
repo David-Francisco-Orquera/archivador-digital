@@ -92,3 +92,11 @@ def test_letra_truetype_para_quipux(tmp_path):
         fuentes = [f for f in d.get_page_fonts(0) if f[2] == "Type0"]
         assert fuentes and all(f[1] == "ttf" for f in fuentes)
         assert "Acta de Entrega Recepción" in d[0].get_text()
+
+
+def test_espacio_y_guion_normales_al_copiar():
+    from salida.indice_pdf import arreglarCmap
+    cm = ("2 beginbfrange\n<0062> <00ff> <00a0>\n<0003> <0003> <00a0>\nendbfrange\n"
+          "3 beginbfchar\n<0003> <00a0>\n<0010> <00AD>\n<0024> <0041>\nendbfchar\n")
+    assert arreglarCmap(cm) == ("2 beginbfrange\n<0062> <00ff> <00a0>\n<0003> <0003> <0020>\nendbfrange\n"
+                                "3 beginbfchar\n<0003> <0020>\n<0010> <002d>\n<0024> <0041>\nendbfchar\n")
