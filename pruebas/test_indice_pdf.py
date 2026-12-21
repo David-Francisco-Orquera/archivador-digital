@@ -89,8 +89,10 @@ def test_letra_truetype_para_quipux(tmp_path):
     t.filas.append(Fila(["1", "Acta de Entrega Recepción", Enlace("Parte 1, hoja 1", "a.pdf")]))
     ruta = crearIndicePdf(tmp_path / "X_INDICE.pdf", "ÍNDICE DE ANEXOS PARA QUIPUX", ["Convenio"], [t])
     with fitz.open(str(ruta)) as d:
-        fuentes = [f for f in d.get_page_fonts(0) if f[2] == "Type0"]
-        assert fuentes and all(f[1] == "ttf" for f in fuentes)
+        # solo Helvetica básica, sin letras incrustadas (Quipux no las lee)
+        assert {f[3] for f in d.get_page_fonts(0)} <= {"Helvetica", "Helvetica-Bold"}
+        assert all(f[2] == "Type1" for f in d.get_page_fonts(0))
+        assert len(d[0].get_links()) == 1
         assert "Acta de Entrega Recepción" in d[0].get_text()
 
 
