@@ -229,3 +229,26 @@ def test_quipux_conexion_espera_que_entre():
     assert s is con.sesion and vueltas and con.campos["txt_depe_codi"] == "17"
     with pytest.raises(Q.QuipuxError, match="detuvo"):
         Q.Conexion(navegador=Nav()).esperar_entrada(parado=lambda: True)
+
+
+def test_quipux_firefox_abierto_aunque_termine_el_lanzador():
+    """En Windows el firefox.exe lanzado termina enseguida y la ventana sigue en otro proceso (David 21/12: «Se cerró
+    la ventana del navegador» con Quipux abierto). Abierto = Firefox responde por su conexión."""
+    from piezas import quipux as Q
+
+    class Proc:
+        def poll(self):
+            return 0                                   # el lanzador ya terminó
+
+    class FF:
+        proc, vivo = Proc(), True
+
+        def contextos(self):
+            if not self.vivo:
+                raise OSError("conexión cerrada")
+            return [{"context": "c1", "url": Q.URL}]
+    con = Q.Conexion(navegador=object())
+    con._nav, con.ff = None, FF()
+    assert con.abierto()
+    con.ff.vivo = False
+    assert not con.abierto()

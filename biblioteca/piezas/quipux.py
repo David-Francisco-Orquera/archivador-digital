@@ -400,11 +400,22 @@ class Conexion:
                 self.cdp.al_frente()
 
     def abierto(self) -> bool:
+        """¿Sigue abierta la ventana del navegador? Se pregunta al navegador mismo (por su conexión), no al proceso:
+        en Windows el firefox.exe que se lanza le pasa la ventana a otro proceso y termina enseguida (1.0 decía
+        «Se cerró la ventana del navegador» con Quipux abierto, David 21/12)."""
         if self._nav is not None:
             return True
-        if self.ff is not None:
-            return self.ff.proc is not None and self.ff.proc.poll() is None
-        return self.cdp is not None and self.cdp.proc is not None and self.cdp.proc.poll() is None
+        try:
+            if self.ff is not None:
+                self.ff.contextos()
+                return True
+            if self.cdp is not None and self.cdp.puerto:
+                from . import cdp
+                cdp.http_json(f"http://127.0.0.1:{self.cdp.puerto}/json/version")
+                return True
+        except Exception:  # noqa: BLE001
+            return False
+        return False
 
     def pestanas(self) -> list:
         """Pestañas del sitio de Quipux, cada una con su objeto para evaluar JavaScript."""
@@ -432,7 +443,11 @@ class Conexion:
                 raise QuipuxError("Se detuvo.")
             if not self.abierto():
                 raise QuipuxError("Se cerró la ventana del navegador. Vuelva a buscar y entre a Quipux.")
-            for tab in self.pestanas():
+            try:
+                tabs = self.pestanas()
+            except Exception:  # noqa: BLE001  (el navegador todavía arrancando o cambiando de página)
+                tabs = []
+            for tab in tabs:
                 s = Sesion(tab, self.url, parado=parado)
                 if s.entro():
                     self.sesion = s
