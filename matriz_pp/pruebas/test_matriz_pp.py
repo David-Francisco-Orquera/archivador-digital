@@ -2124,7 +2124,7 @@ def test_obras_que_no_aparecen_en_ningun_lado(tmp_path, datos):
     assert not r["1"]["ninguno"] and r["1"]["smartgob"].startswith("Pagada")
     assert not r["3"]["ninguno"] and r["3"]["quipux"] == ["IMI-X-2025-0001-M"]
     assert r["2"]["ninguno"]
-    assert res["revisado"] == {"quipux": True, "convenios": False, "smartgob": True}
+    assert res["revisado"] == {"quipux": True, "convenios": False, "smartgob": True, "finanzas": False}
     ruta = sin_rastro.excel(res, tmp_path / "Exportados")
     wb = openpyxl.load_workbook(ruta)
     assert r["1"]["veredicto"] == sin_rastro.BIEN and r["2"]["veredicto"] == sin_rastro.NADA
@@ -2297,3 +2297,32 @@ def test_smartgob_baja_los_otros_reportes_con_tipo_y_periodo(tmp_path, monkeypat
     assert len(problemas) == len(smartgob.OTROS_REPORTES) - 3 and all("no tiene ese reporte" in p for p in problemas)
     elegidos.clear()
     assert r.bajar_finanzas(["2025"]) == [p for p in problemas] and "REPORTE DE CEDULA PRESUPUESTARIA" not in elegidos
+
+
+def test_revisar_mi_matriz_dice_de_donde_sale_cada_celda(tmp_path, datos, monkeypatch):
+    """David 22/12: «si quiero saber de dónde son las celdas que aún no identifica el programa, ¿me lo dice?»"""
+    from app import nucleo, sin_rastro, smartgob
+    monkeypatch.setattr(smartgob, "carpeta", lambda: tmp_path / "SmartGob")
+    wb = openpyxl.Workbook()
+    for r in (["Nro. Compromiso", "Beneficiario", "Descripción", "Monto"],
+              ["0000001-2025", "CONTRATISTA", "CASA COMUNAL", 3000]):
+        wb.active.append(r)
+    wb.save(smartgob.carpeta_finanzas() / "Compromisos 2025.xlsx")
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
+    rep = _reporte_obras(tmp_path / "aux 2025.xlsx", 2025, [
+        ("0000001", "AH/ 001 CASA COMUNAL", "PAGO.- CONTRATO NO. DA-UEC-2099-001", 3000.0, 3000.0)])
+    p.quipux, p.convenios_web = [], []
+    res = sin_rastro.revisar(p, [rep])
+    assert res["revisado"]["finanzas"]
+    r = {f["obra"].numero: f for f in res["filas"]}
+    assert "Compromisos 2025" in r["1"]["finanzas"]
+    c1 = [x for x in r["1"]["celdas"] if x["anio"] == "2025"]
+    assert c1 and any(f.startswith("SmartGob") for f in c1[0]["fuentes"])
+    assert any(f.startswith("Reportes financieros") for f in c1[0]["fuentes"])
+    assert c1[0]["celda"][0].isalpha() and c1[0]["celda"].endswith(str(r["1"]["obra"].fila))
+    assert all(not x["fuentes"] for x in r["2"]["celdas"])
+    wb = openpyxl.load_workbook(sin_rastro.excel(res, tmp_path / "Exportados"))
+    textos = [c.value for f in wb["CELDAS"].iter_rows() for c in f if c.value is not None]
+    assert "Ninguna fuente" in textos and any("Reportes financieros: Compromisos 2025" in str(t) for t in textos)
+    resumen = [c.value for f in wb["RESUMEN"].iter_rows() for c in f if c.value is not None]
+    assert "Fuentes en las que se buscó" in resumen
