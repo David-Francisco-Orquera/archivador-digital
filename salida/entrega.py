@@ -36,7 +36,9 @@ EXTRAIDO_REVISAR = "Extraído - revisar"
 NO_ADENTRO = "No hallado dentro del PDF"
 CITA_INDIRECTA = "Cita indirecta"   # lo cita otro documento: no hay que conseguirlo (David 2026-12-14)
 NO_COINCIDE = "No es el documento"   # las hojas halladas son otra cosa (p. ej. comprobantes en vez del acta)
+NO_APLICA = "No aplica"   # David lo marcó en la revisión: este convenio no lo prevé (2026-12-22)
 ESTADOS_ORDEN = {"No encontrado": 0, NO_COINCIDE: 1, NO_ADENTRO: 1, FISICO: 2, CITA_INDIRECTA: 2,
+                 NO_APLICA: 2,
                  "Copiado - revisar": 3,
                  EXTRAIDO_REVISAR: 4, "Copiado": 5, EXTRAIDO: 6}
 # en la nota del índice, "ok" junto a las hojas ("págs. 38-42 ok") = el usuario ya lo revisó
@@ -355,6 +357,34 @@ def _huella(p: Path, cache: dict) -> str:
                 h.update(bloque)
         cache[p] = h.hexdigest()
     return cache[p]
+
+
+def _copiasIguales(origen: Path, buscador: "Buscador", lector=None) -> tuple[list[Path], list[Path]]:
+    """(iguales, parecidos): otros archivos con el MISMO contenido que `origen` (el mismo
+    documento guardado dos veces) y, en la misma carpeta, los que solo cambian un número pegado
+    al nombre, tienen las mismas hojas y casi el mismo texto («…_Comprobante_…» y
+    «…_Comprobante1_…»). Sin texto leído no se afirma nada."""
+    try:
+        tam = origen.stat().st_size
+    except OSError:
+        return [], []
+    sin_num = (lambda x: re.sub(r"(?<=[a-z])\d+(?=_|$)", "", x.lower()))
+    iguales, parecidos = [], []
+    for _s, q in buscador.por_ext.get(origen.suffix.lower().lstrip("."), []):
+        if q == origen or any(_CARPETAS_SALIDA.match(x) for x in q.parent.parts):
+            continue
+        try:
+            if q.stat().st_size == tam and _huella(q, buscador.huellas) == _huella(origen, buscador.huellas):
+                iguales.append(q)
+            elif lector is not None and q.parent == origen.parent and \
+                    sin_num(q.stem) == sin_num(origen.stem) and \
+                    _paginas(q, buscador.npags) == _paginas(origen, buscador.npags):
+                a, b = lector.claveTodo(origen)[:3000], lector.claveTodo(q)[:3000]
+                if a and b and difflib.SequenceMatcher(None, a, b).ratio() >= 0.9:
+                    parecidos.append(q)
+        except OSError:
+            continue
+    return iguales, parecidos
 
 
 def _paginas(p: Path, cache: dict) -> int | None:
@@ -1849,6 +1879,13 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
         # cambiarlo por un archivo suelto ni recortarlo (falla de David 2026-12-17: «coloco usar
         # un archivo y el programa me lo cambia por otro que no seleccioné»)
         elegido = elegidos.get(_claveFilaMem(ent.documento)) if elegidos else None
+        na = memoria.noAplica(convenio, ent.documento) if memoria is not None else None
+        if na is not None:
+            # David lo marcó «No aplica» en la revisión: no se busca ni cuenta como faltante
+            resultados.append(Resultado(ent, ent.pedidos[0], NO_APLICA, observacion=(
+                f"No aplica para este convenio (lo marcaste tú el {na.get('fecha', '')})"
+                + (f": {na['observacion']}" if na.get("observacion") else ".")).strip()))
+            continue
         if ent.soporte == "indirecta":
             # si igual está en las carpetas (lo consiguió), se entrega; si no, no falta nada
             hallado = _porContenido(ent, buscador, lector, convenio, usados_origen)
@@ -2095,6 +2132,14 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
             else:
                 shutil.copy2(origen, final)  # COPIA: el original queda intacto
             usados_origen.add(origen)
+            if paginas is None:
+                dup, parecidos = _copiasIguales(origen, buscador, lector)
+                if dup:   # caso David 2026-12-22: el CE 2023/1504 guardado dos veces
+                    obs = " ".join(x for x in (obs, "Hay otra copia igual de este archivo: " + "; ".join(
+                        f"«{d.name}»" for d in dup[:3]) + " (duplicado: se entrega una sola vez).") if x)
+                if parecidos:
+                    obs = " ".join(x for x in (obs, "Posible copia del mismo documento: " + "; ".join(
+                        f"«{d.name}»" for d in parecidos[:3]) + " (no se entregó; revise que sea igual).") if x)
             res = Resultado(ent, ped, estado, origen, final, obs, hojas=paginas)
             entregados[(origen, tuple(paginas or ()))] = res
             if marcador:
@@ -2224,6 +2269,8 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
         "No hallados dentro del PDF": sum(r.estado == NO_ADENTRO for r in resultados),
         "No eran el documento (no se entregaron)": sum(r.estado == NO_COINCIDE for r in resultados),
         "Físicos (falta escanear)": sum(r.estado == FISICO for r in resultados),
+        **({"No aplica (lo marcó usted)": sum(r.estado == NO_APLICA for r in resultados)}
+           if any(r.estado == NO_APLICA for r in resultados) else {}),
         **({"PDF escaneados sin leer todavía (OCR pendiente)":
             "; ".join(f"{p.name} ({n} hojas)" for p, n in lector.sin_leer.items())}
            if lector.sin_leer else {}),
@@ -2602,7 +2649,7 @@ def escribirInforme(ruta: Path, resultados: list[Resultado], resumen: dict,
         ws.cell(1, i).fill = PatternFill("solid", fgColor="305496")
     colores = {"Copiado": "E2EFDA", "Copiado - revisar": "FFF2CC", "No encontrado": "F8CBAD",
                FISICO: "DDEBF7", EXTRAIDO: "E2EFDA", EXTRAIDO_REVISAR: "FFF2CC", NO_ADENTRO: "F8CBAD",
-               NO_COINCIDE: "F8CBAD", CITA_INDIRECTA: "EDEDED"}
+               NO_COINCIDE: "F8CBAD", CITA_INDIRECTA: "EDEDED", NO_APLICA: "EDEDED"}
     for r in sorted(resultados, key=lambda r: (ESTADOS_ORDEN[r.estado],
                                                r.destino.name if r.destino else "")):
         ws.append([r.entrada.numero, r.entrada.documento, r.entrada.fecha_texto, r.pedido.nombre,

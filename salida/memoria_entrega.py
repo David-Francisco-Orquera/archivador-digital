@@ -23,6 +23,7 @@ from typing import Callable
 
 ARCHIVO = "memoria_entrega.json"
 SI, NO, USAR = "si", "no", "usar"
+NO_APLICA = "no_aplica"   # el convenio no prevé ese documento (David 2026-12-22, acta del 013-PSM-2023)
 TEMP_UNIR = "archivador_unir_"     # carpeta temporal de salida/entrega._unirHojas
 
 
@@ -155,6 +156,23 @@ class MemoriaEntrega:
         if not f.get(NO):
             f.pop(NO, None)
 
+    def noAplica(self, convenio: str, documento: str) -> dict | None:
+        """{"fecha", "observacion"} si David marcó la fila «No aplica»; None si no."""
+        return (self.fila(convenio, documento) or {}).get(NO_APLICA)
+
+    def marcarNoAplica(self, convenio: str, documento: str, observacion: str = "") -> None:
+        """«No aplica»: la fila no se busca ni cuenta como faltante; se guarda su observación."""
+        filas = self.datos["filas"].setdefault(claveConvenio(convenio), {})
+        f = filas.setdefault(claveFila(documento), {"documento": documento})
+        f[NO_APLICA] = {"fecha": date.today().isoformat(), "observacion": (observacion or "").strip()}
+
+    def quitarNoAplica(self, convenio: str, documento: str) -> None:
+        f = self.fila(convenio, documento)
+        if f is not None:
+            f.pop(NO_APLICA, None)
+            if set(f) <= {"documento"}:
+                self.olvidar(convenio, documento)
+
     def olvidar(self, convenio: str, documento: str) -> None:
         self.datos["filas"].get(claveConvenio(convenio), {}).pop(claveFila(documento), None)
 
@@ -184,4 +202,8 @@ class MemoriaEntrega:
             partes.append(f"Confirmaste «{f[SI]['nombre']}» ({f[SI]['fecha']}).")
         if f.get(NO):
             partes.append("No es: " + ", ".join(f"«{r['nombre']}»" for r in f[NO]) + ".")
+        if f.get(NO_APLICA):
+            na = f[NO_APLICA]
+            partes.append(f"Marcaste «No aplica» ({na['fecha']})"
+                          + (f": {na['observacion']}." if na.get("observacion") else "."))
         return " ".join(partes)
