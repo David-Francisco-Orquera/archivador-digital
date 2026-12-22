@@ -2182,6 +2182,8 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
     progreso = compararConAnterior(antes, resultados, carpetas, archivos)
     # lo que el informe cita y el índice no tiene: no se dice «COMPLETO» (revisión 2026-12-22)
     progreso["sin_fila"] = sinFilaEnIndice(informe_final, entradas) if informe_final else []
+    ilegibles = pdfsIlegibles(archivos)
+    progreso["ilegibles"] = [f"{p.name} ({m})" for p, m in ilegibles]
     resumen = {
         "Índice": str(indice), "Convenio": convenio, "Carpeta de entrega": str(destino),
         "Carpetas revisadas": "; ".join(str(c) for c in carpetas),
@@ -2214,6 +2216,8 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
         "Estado del índice": textoAvance(progreso),
         **({"Citados en el informe y sin fila en el índice": "; ".join(progreso["sin_fila"])}
            if progreso["sin_fila"] else {}),
+        **({"PDF que no se pudieron leer": "; ".join(
+            f"{p.name} ({m}) en {p.parent}" for p, m in ilegibles)} if ilegibles else {}),
         **({"Revisión anterior": antes["fecha"],
             "Encontrados ahora (antes faltaban)": "; ".join(
                 f"{r.entrada.numero} {r.entrada.documento}" for r in progreso["hallados_ahora"]) or "ninguno",
@@ -2413,6 +2417,28 @@ def compararConAnterior(antes: dict | None, resultados: list[Resultado], carpeta
     return d
 
 
+def pdfsIlegibles(archivos: list[Path]) -> list[tuple[Path, str]]:
+    """[(pdf, motivo)] de los PDF que no se pueden abrir: vacíos, dañados o con clave
+    (revisión 2026-12-22: antes no se avisaban)."""
+    import pymupdf as fitz
+    malos: list[tuple[Path, str]] = []
+    for p in archivos:
+        if p.suffix.lower() != ".pdf":
+            continue
+        try:
+            if p.stat().st_size == 0:
+                malos.append((p, "está vacío (0 KB)"))
+                continue
+            with fitz.open(str(p)) as d:
+                if d.needs_pass:
+                    malos.append((p, "tiene clave"))
+                elif d.page_count == 0:
+                    malos.append((p, "no tiene hojas"))
+        except Exception:
+            malos.append((p, "está dañado o no es un PDF"))
+    return malos
+
+
 def esPrincipal(nombre: str, convenio: str = "") -> bool:
     """Convenio, contrato o acta de este expediente (salida/indice_informe.esPrincipal)."""
     from salida.indice_informe import esPrincipal as _es
@@ -2477,6 +2503,11 @@ def textoAvance(d: dict) -> str:
             partes.append("pero ninguno de los que faltaban")
     t = ("; ".join(partes) + ". ") if partes else ""
     sin_fila = d.get("sin_fila") or []
+    ilegibles = d.get("ilegibles") or []
+    if ilegibles:   # lo que falta (o algo del índice) puede estar en uno de ellos
+        t += (f"Ojo: {len(ilegibles)} PDF no se pudieron leer: " + "; ".join(ilegibles[:4])
+              + (" …" if len(ilegibles) > 4 else "") + ". Ábralos para ver qué son (o pida una copia "
+              "sana). ")
     if d["completo"] and sin_fila:
         return t + (f"Están todos los documentos del índice, PERO el informe cita {len(sin_fila)} "
                     "documento(s) que no están en el índice: " + "; ".join(sin_fila[:5])
