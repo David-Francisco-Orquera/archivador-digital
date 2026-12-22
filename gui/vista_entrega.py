@@ -193,7 +193,13 @@ class VistaEntrega(QDialog):
         self.b_si.clicked.connect(lambda: self._decidir("si"))
         self.b_no.clicked.connect(lambda: self._decidir("no"))
         self.b_otro.clicked.connect(self._usarOtro)
-        for b in (self.b_si, self.b_no, self.b_otro):
+        # «No aplica» (David 2026-12-22): el convenio no prevé ese documento; no pide archivo y
+        # guarda «Su observación» junto con el estado. Pulsarlo otra vez lo quita.
+        self.b_na = QPushButton("No &aplica")
+        self.b_na.setToolTip("Este convenio no prevé ese documento: deja de contar como pendiente "
+                             "y como faltante. Lo que escriba en «Su observación» se guarda con él.")
+        self.b_na.clicked.connect(self._noAplica)
+        for b in (self.b_si, self.b_no, self.b_na, self.b_otro):
             fila_dec.addWidget(b)
         fila_dec.addSpacing(16)
         self.lbl_cand = QLabel("Parecidos:")
@@ -369,6 +375,10 @@ class VistaEntrega(QDialog):
         x = self._actual()
         if x is not None:
             self._comentarios[id(x)] = texto
+            # en una fila «No aplica» la observación va guardada con el estado
+            if self.memoria is not None and self.memoria.noAplica(self.convenio, x.entrada.documento):
+                self.memoria.marcarNoAplica(self.convenio, x.entrada.documento, texto)
+                self.memoria.guardar()
 
     def _copiar(self):
         x = self._actual()
@@ -386,6 +396,9 @@ class VistaEntrega(QDialog):
         self.b_si.setEnabled(bool(hay and x.origen and not es_falta))
         self.b_no.setEnabled(bool(hay and x.origen))
         self.b_otro.setEnabled(bool(hay))
+        self.b_na.setEnabled(bool(hay))
+        self.b_na.setText("Quitar «No &aplica»" if hay and self.memoria.noAplica(
+            self.convenio, x.entrada.documento) else "No &aplica")
         cands = list(getattr(x, "candidatos", None) or []) if hay else []
         self.c_cand.blockSignals(True)
         self.c_cand.clear()
@@ -440,6 +453,30 @@ class VistaEntrega(QDialog):
         from PySide6.QtCore import QTimer
         QTimer.singleShot(500, lambda: self._actual() is x and self._mover(1))
         return True
+
+    def _noAplica(self):
+        x = self._actual()
+        if x is None or self.memoria is None:
+            return
+        doc = x.entrada.documento
+        quitar = self.memoria.noAplica(self.convenio, doc) is not None
+        if quitar:
+            self.memoria.quitarNoAplica(self.convenio, doc)
+        else:
+            self.memoria.marcarNoAplica(self.convenio, doc, self.e_comentario.text())
+        if not self.memoria.guardar():
+            self.lbl_decidido.setText("No se pudo guardar la decisión (¿carpeta datos protegida?).")
+            return
+        texto = "se quitó «No aplica»" if quitar else "no aplica"
+        self._decididos[id(x)] = texto
+        it = self.lista.item(self.lista.currentRow(), 2)
+        if it is not None:
+            it.setText(f"{x.estado} · {texto}")
+        self._mostrarDecision(x)
+        self.b_aplicar.setEnabled(True)
+        if not quitar:
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(500, lambda: self._actual() is x and self._mover(1))
 
     def _decidir(self, accion: str):
         x = self._actual()

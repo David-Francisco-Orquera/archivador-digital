@@ -18,13 +18,14 @@ from config.cargador import cargarConfig
 from ocr.memoria_ocr import rutaCache
 from gui.herramientas_comun import guardar_json, leer_json, ponerTexto, rutaPaso
 
-from salida.entrega import (CITA_INDIRECTA, ESTADOS_ORDEN, EXTRAIDO, EXTRAIDO_REVISAR, FISICO, NO_ADENTRO, NO_COINCIDE,
+from salida.entrega import (CITA_INDIRECTA, ESTADOS_ORDEN, EXTRAIDO, EXTRAIDO_REVISAR, FISICO, NO_ADENTRO, NO_APLICA,
+                            NO_COINCIDE,
                             EntregaDetenida, crearEntrega, leerIndice, nombreSugerido, resumenFinal, revisionAnterior,
                             textoAvance)
 
 COLOR = {"Copiado": "#2E7D32", "Copiado - revisar": "#EF6C00", "No encontrado": "#C62828",
          FISICO: "#1565C0", EXTRAIDO: "#2E7D32", EXTRAIDO_REVISAR: "#EF6C00",
-         NO_ADENTRO: "#C62828", NO_COINCIDE: "#C62828", CITA_INDIRECTA: "#616161"}
+         NO_ADENTRO: "#C62828", NO_COINCIDE: "#C62828", CITA_INDIRECTA: "#616161", NO_APLICA: "#616161"}
 
 
 def _boton(texto: str, principal: bool = False) -> QPushButton:
