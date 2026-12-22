@@ -377,6 +377,11 @@ class PantallaEntrega(QWidget):
                  f"{r['ubicados']} ubicados en las carpetas"
                  + (f", {r['revisar']} para revisar (en amarillo)" if r["revisar"] else "") + ". "
                  "Ya quedó elegido arriba: revíselo y pulse «Crear carpeta de entrega».")
+        sin_fila = r.get("sin_fila") or []
+        if sin_fila:   # frases que parecen documentos y no tienen fila (revisión 2026-12-22)
+            texto += (f"\n\nOJO: {len(sin_fila)} frase(s) del informe parecen citar un documento "
+                      "que NO quedó en el índice. Están en la hoja «REVISAR - SIN FILA» del Excel de "
+                      "revisión; si son documentos, agréguelos al índice a mano.")
         self.lbl.setText(texto)
         caja = QMessageBox(self)
         caja.setWindowTitle("Índice creado")

@@ -2169,6 +2169,8 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
 
     informe = Path(str(destino) + SUFIJO_INFORME)
     progreso = compararConAnterior(antes, resultados, carpetas, archivos)
+    # lo que el informe cita y el índice no tiene: no se dice «COMPLETO» (revisión 2026-12-22)
+    progreso["sin_fila"] = sinFilaEnIndice(informe_final, entradas) if informe_final else []
     resumen = {
         "Índice": str(indice), "Convenio": convenio, "Carpeta de entrega": str(destino),
         "Carpetas revisadas": "; ".join(str(c) for c in carpetas),
@@ -2199,6 +2201,8 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
         "Nombres con formato «N.º - fecha - documento»": (
             "todos" if not sin_formato else "faltan: " + "; ".join(sin_formato)),
         "Estado del índice": textoAvance(progreso),
+        **({"Citados en el informe y sin fila en el índice": "; ".join(progreso["sin_fila"])}
+           if progreso["sin_fila"] else {}),
         **({"Revisión anterior": antes["fecha"],
             "Encontrados ahora (antes faltaban)": "; ".join(
                 f"{r.entrada.numero} {r.entrada.documento}" for r in progreso["hallados_ahora"]) or "ninguno",
@@ -2392,6 +2396,38 @@ def compararConAnterior(antes: dict | None, resultados: list[Resultado], carpeta
     return d
 
 
+def sinFilaEnIndice(informe: str | Path, entradas: list[EntradaIndice]) -> list[str]:
+    """Documentos que el informe final cita y que no tienen fila en el índice (por su número o
+    su nombre), más las frases que parecen un documento y el programa no pudo reconocer.
+    Nunca falla: si no se puede leer el informe, devuelve []."""
+    try:
+        from salida.indice_informe import detectarDocumentos, leerInforme, posiblesOmitidos
+        parrafos, datos = leerInforme(informe)
+        docs = [d for d in detectarDocumentos(parrafos, datos) if not d.normativa]
+        dudas = posiblesOmitidos(parrafos, docs)
+    except Exception:
+        return []
+    from salida.extraer_documento import claveCodigo
+    textos = [normalizar(e.documento) + "_" + normalizar(" ".join(p.nombre for p in e.pedidos))
+              for e in entradas]
+    claves = [claveCodigo(e.documento) for e in entradas]
+    faltan: list[str] = []
+    for d in docs:
+        if d.codigo:
+            k = claveCodigo(d.codigo).strip("_")
+            if k and any(k in c or k in t for c, t in zip(claves, textos)):
+                continue
+        else:
+            n = normalizar(d.nombre)
+            if n and any(n in t for t in textos):
+                continue
+        if d.cita_en or d.origen_sugerido == "propio":
+            continue   # lo conoce por otro documento o es del propio informe: no es fila
+        faltan.append(d.descripcion().split(" (")[0])
+    faltan += [f"«{f[:80]}…» ({n})" for n, f in dudas]
+    return faltan
+
+
 def textoAvance(d: dict) -> str:
     """Frase para la pantalla: qué se halló ahora y si el índice quedó completo."""
     partes = []
@@ -2406,6 +2442,12 @@ def textoAvance(d: dict) -> str:
         elif d["carpetas_nuevas"] or d["archivos_nuevos"]:
             partes.append("pero ninguno de los que faltaban")
     t = ("; ".join(partes) + ". ") if partes else ""
+    sin_fila = d.get("sin_fila") or []
+    if d["completo"] and sin_fila:
+        return t + (f"Están todos los documentos del índice, PERO el informe cita {len(sin_fila)} "
+                    "documento(s) que no están en el índice: " + "; ".join(sin_fila[:5])
+                    + (" …" if len(sin_fila) > 5 else "") + ". Revise el índice (o vuelva a crearlo "
+                    "desde el informe) y pulse de nuevo el botón.")
     if d["completo"]:
         return t + "ÍNDICE COMPLETO: todos los documentos están en la carpeta."
     fis = sum(r.estado == FISICO for r in d["faltan"])
