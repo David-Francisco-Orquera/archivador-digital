@@ -553,7 +553,8 @@ class PantallaCarpetas(QWidget):
             return
         n, fallas = cc.deshacerUltimoOrden(inv.carpeta)
         self.lbl.setText(f"Deshecho: {n} archivo(s) vuelven a como estaban (la cuarentena se devuelve con su botón)."
-                         + (" No se pudo: " + "; ".join(fallas[:4]) if fallas else "")
+                         + (" No se pudo: " + "; ".join(fallas[:4]) + ". Eso quedó guardado: quite "
+                            "lo que estorba y pulse «Deshacer el último orden» otra vez." if fallas else "")
                          + " Pulse Revisar para actualizar.")
         self._mostrarPropuesta()
 
