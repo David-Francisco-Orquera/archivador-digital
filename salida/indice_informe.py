@@ -442,8 +442,11 @@ _TIPOS = [
     ("Certificación presupuestaria", r"certificaci[oó]n(?:es)?\s+presupuestari[ao]s?(?:\s+del\s+GPI)?"),
     ("Certificación presupuestaria", r"certificaci[oó]n(?:es)?"),
     ("Acta de reunión", r"actas?\s+de\s+reuni[oó]n"),
-    ("Acta de recepción provisional", r"actas?\s+de\s+recepci[oó]n\s+provisional|actas?\s+provisional"),
-    ("Acta de recepción definitiva", r"actas?\s+de\s+recepci[oó]n\s+definitiva|actas?\s+definitiva"),
+    # «Acta de Entrega Recepción Definitiva», «acta entrega-recepción provisional» (revisión 2026-12-22)
+    ("Acta de recepción provisional",
+     r"actas?\s+(?:de\s+)?(?:entrega[\s-]*)?recepci[oó]n\s+provisional|actas?\s+provisional"),
+    ("Acta de recepción definitiva",
+     r"actas?\s+(?:de\s+)?(?:entrega[\s-]*)?recepci[oó]n\s+definitiva|actas?\s+definitiva"),
     ("Acta de entrega recepción", r"actas?\s+de\s+entrega\s+recepci[oó]n"),
     ("Acta de inicio", r"actas?\s+de\s+inicio(?:\s+de\s+obra)?"),
     ("Informe de fiscalización", r"informes?\s+de\s+fiscalizaci[oó]n"),
@@ -492,7 +495,9 @@ _NOMBRADOS = [
     (r"formato\s+de\s+inversi[oó]n", lambda m: "Formato de Inversión del Presupuesto Participativo"),
     (r"informe\s+t[eé]cnico\s+(?:respecto\s+)?del\s+presupuesto\s+participativo",
      lambda m: "Informe Técnico del Presupuesto Participativo Municipal"),
-    (r"(?:convenio\s+)?modificatorio\s+(?:n[º°o.]*\s*)?(\d+)", lambda m: f"Convenio Modificatorio {m.group(1)}"),
+    # «Convenio Modificatorio 1», «Modificatorio N.º 2», «Convenio Modificatorio Nro. 1»
+    (r"(?:convenio\s+)?modificatorio\s+(?:n\.?\s?(?:ro|o|º|°)?\.?\s*)?(\d+)",
+     lambda m: f"Convenio Modificatorio {m.group(1)}"),
     (r"informe\s+n[º°o.]*\s*(\d+)\s+de\s+avance\s+de\s+obras?(?:\s+y\s+econ[oó]mico)?",
      lambda m: f"Informe Nº {m.group(1)} de Avance de Obras y Económico"),
     (r"acta\s+de\s+cierre\s+y\s+(?:de\s+)?fiel\s+cumplimiento|acta\s+de\s+fiel\s+cumplimiento|"
@@ -500,13 +505,19 @@ _NOMBRADOS = [
     # documentos clave sin número (caso 029-GPI-PS-2023, 2026-12-17)
     (r"\b(primera|segunda|tercera|cuarta|quinta)\s+adenda", lambda m: f"{m.group(1).capitalize()} adenda"),
     (r"informe\s+t[eé]cnico\s+motivado", lambda m: "Informe Técnico Motivado"),
-    (r"\bacta\s+de\s+recepci[oó]n\s+(provisional|definitiva)(?!\s+(?:N[º°o.r]*\.?\s*)?\d)",
+    (r"\bacta\s+(?:de\s+)?(?:entrega[\s-]*)?recepci[oó]n\s+(provisional|definitiva)"
+     r"(?!\s+(?:N[º°o.r]*\.?\s*)?\d)",
      lambda m: f"Acta de recepción {m.group(1).lower()}"),
     (r"informe\s+(?:final\s+)?del\s+administrador\s+del\s+contrato",
      lambda m: "Informe del administrador del contrato"),
     (r"\boficio\s+del\s+(Prefecto|GPI|GAD\s+Parroquial|Alcalde)\s+del\s+(\d{1,2}/\d{1,2}/\d{4})",
      lambda m: f"Oficio del {m.group(1)} del {m.group(2)}"),
     (r"\boficio\s+del\s+(\d{1,2}/\d{1,2}/\d{4})", lambda m: f"Oficio sin número del {m.group(1)}"),
+    # «oficio s/n del 5 de mayo de 2023», «Oficio sin número de fecha 05/05/2023»
+    (r"\boficio\s+(?:s/n|sin\s+n[uú]mero)\s*,?\s*(?:de\s+fecha\s+|del?\s+)"
+     r"(\d{1,2}/\d{1,2}/\d{4}|\d{1,2}\s+de\s+(?:" + _MES_RE + r")\s+(?:de|del)\s+\d{4})",
+     lambda m: "Oficio sin número del " + (fechaTexto(fechasDe(m.group(1))[0])
+                                           if fechasDe(m.group(1)) else m.group(1))),
     (r"acta\s+de\s+definici[oó]n\s+de\s+proyectos?", lambda m: "Acta de definición de proyectos"),
     (r"actas?\s+(?:de\s+(?:la\s+)?)?asamblea\s+parroquial|acta\s+del\s+GAD\s+Parroquial\s+del|"
      r"(?<=en\s)la\s+asamblea\s+parroquial|con\s+la\s+asamblea\s+parroquial",
@@ -517,6 +528,9 @@ _NOMBRADOS = [
      lambda m: "Acta de inicio de obra"),
     (r"publicad[oa]\s+en\s+(?:el\s+)?(?:portal\s+(?:del?\s+)?)?SERCOP", lambda m: "Impresión del portal SERCOP"),
     (r"planillas?\s+(?:\d+\s+)?de\s+liquidaci[oó]n", lambda m: "Planilla de liquidación"),
+    # «Planilla Nro. 2», «planilla N.º 3» (número corto: el camino por código lo descarta)
+    (r"\bplanillas?\s+(?:n\.?\s?(?:ro|o|º|°)?\.?\s*)?(\d{1,3})\b(?!\s*(?:de\s+liquidaci|%|[.,]\d|-))",
+     lambda m: f"Planilla Nro. {m.group(1)}"),
     (r"reportes?\s+(?:del\s+)?(?:BCE|del\s+Banco\s+Central)", lambda m: "Reporte BCE"),
     (r"credencial\s+de\s+la\s+junta\s+provincial\s+electoral", lambda m: "Credencial de la Junta Provincial Electoral"),
     (r"notificaci[oó]n\s+de\s+anticipo", lambda m: "Notificación de anticipo"),
@@ -928,6 +942,44 @@ def detectarDocumentos(parrafos: list[Parrafo], datos: dict, reglas: dict | None
     return [d for d in lista if d.menciones]
 
 
+# Red de seguridad (revisión 2026-12-22, error 1): frases del informe que parecen un documento
+# (tipo + número o fecha) y que no quedaron en ninguna fila. No se inventan filas: se avisan.
+_RE_POSIBLE_DOC = re.compile(
+    r"\b(actas?|oficios?|memorandos?|memor[aá]ndum|contratos?|convenios?|adendas?|planillas?|facturas?|"
+    r"resoluci[oó]n(?:es)?|certificaci[oó]n(?:es)?|constancias?|comprobantes?|notificaci[oó]n(?:es)?|"
+    r"[oó]rden(?:es)?\s+de\s+pago|informes?|p[oó]lizas?|garant[ií]as?)\b", re.IGNORECASE)
+_RE_LUEGO_DOC = re.compile(
+    r"^\s*(?:[\wáéíóúñÁÉÍÓÚÑ-]+\s+){0,5}?(?:N(?:ro|o|º|°)\.?\s|N\.\s?º|s/n\b|de\s+fecha\s|"
+    r"del?\s+\d{1,2}(?:/|\s+de\s+))", re.IGNORECASE)
+
+
+def posiblesOmitidos(parrafos: list[Parrafo], docs: list[DocCitado]) -> list[tuple[str, str]]:
+    """[(numeral, frase)] de lo que parece un documento citado y no está en `docs`."""
+    salida: list[tuple[str, str]] = []
+    for p in parrafos:
+        if _RE_NO_DOC.search(p.texto) and len(p.texto) < 200:
+            continue
+        texto = _expandir(p.texto)
+        rangos = [(m.inicio, m.fin) for d in docs for m in d.menciones if m.texto == p.texto]
+        for m in _RE_POSIBLE_DOC.finditer(texto):
+            fin_frase = next((f for f in _finesFrase(texto) if f >= m.end()), len(texto))
+            if not _RE_LUEGO_DOC.match(texto[m.end():min(fin_frase, m.end() + 90)]):
+                continue
+            # ya es parte de una fila, o el número que sigue en la frase es de una fila
+            if any(a - 8 <= m.start() <= b or m.end() <= a <= min(fin_frase, m.end() + 90)
+                   for a, b in rangos):
+                continue
+            if re.search(r"(?i)\b(?:presente|este|mismo)\s+$", texto[max(0, m.start() - 12):m.start()]):
+                continue
+            if _RE_NO_DOC.search(texto[m.start():m.start() + 80]) or esNegado(texto, m.start(), m.end()):
+                continue
+            ini = _inicioFrase(texto, m.start())
+            frase = texto[ini:fin_frase + 1].strip()
+            if (p.numeral, frase) not in salida:
+                salida.append((p.numeral, frase))
+    return salida
+
+
 # «Visitas técnicas: No requeridas», «no se realizaron visitas», «sin visita técnica»...
 _RE_SIN_VISITA = re.compile(
     r"visitas?\s+tecnicas?\W{0,8}(?:no\b|ningun|sin\b)|"
@@ -1203,6 +1255,7 @@ class Ubicador:
     avance: object = None
     reglas: dict | None = None
     informe: Path | None = None
+    convenio: str = ""      # número del convenio del informe (para esPrincipal)
 
     def __post_init__(self):
         from salida.entrega import (Buscador, LectorGrandes, listarArchivos, quitarInformes,
@@ -1342,6 +1395,14 @@ class Ubicador:
                     d.fecha_del_documento = True
                     break
         self._elegirUna(d)
+        if not d.ubicaciones and menciones and not d.cita_en and esPrincipal(d.descripcion(),
+                                                                              self.convenio):
+            # un convenio, contrato o acta no se da por «cita indirecta» solo porque otro documento
+            # lo nombre: falta y se marca para revisar (revisión 2026-12-22, error 2)
+            d.revisar.append("documento principal sin PDF propio: solo se menciona en "
+                             + "; ".join(menciones[:3]) + ". Consígalo; si de verdad no existe, "
+                             "ponga «Cita indirecta» en el ORIGEN a mano")
+            return
         if not d.ubicaciones and menciones and not d.cita_en:
             # REGLA DE DAVID (2026-12-14): «yo trabajo con lo que me dan». Si no hay el documento
             # pero otro documento del expediente lo cita, es cita indirecta: no hay que buscarlo
@@ -1353,6 +1414,35 @@ class Ubicador:
             d.revisar.append("no se encontró en las carpetas revisadas")
         elif not any(x["seguro"] for x in d.ubicaciones):
             d.revisar.append("ubicación dudosa: confirme el archivo y las hojas")
+
+
+# documentos que son el centro del expediente: si faltan, faltan (no son «cita indirecta»)
+_RE_PRINCIPAL = re.compile(
+    r"^(?:convenio|(?:primera|segunda|tercera|cuarta|quinta)?\s*adenda|contrato|"
+    r"acta\s+de\s+(?:entrega\s+)?recepcion|acta\s+de\s+fiel\s+cumplimiento|acta\s+de\s+cierre|"
+    r"acta\s+de\s+inicio)", re.IGNORECASE)
+
+
+def esPrincipal(nombre: str, convenio: str = "") -> bool:
+    """True para el convenio, sus modificatorios y adendas, sus contratos y las actas de
+    recepción, inicio o fiel cumplimiento. Con `convenio`: otro convenio («Convenio 33-PSM-2020»
+    de una etapa anterior) o un contrato de un año anterior al convenio (caso 029: «Contrato
+    041-GPI-PS-2021» de otro convenio, citado para explicar un saldo) no son de este expediente."""
+    n = _sinTildes(nombre or "").strip()
+    if not _RE_PRINCIPAL.match(n):
+        return False
+    if not convenio:
+        return True
+    from salida.extraer_documento import claveCodigo
+    if re.match(r"(?i)convenio(?!\s+modificatorio)", n):
+        codigos = _RE_CODIGO.findall(n.upper())
+        return not codigos or any(claveCodigo(c) == claveCodigo(convenio) for c in codigos)
+    if re.match(r"(?i)contrato", n):
+        anio_conv = re.findall(r"(20\d\d)(?!\d)", convenio)
+        anio_doc = re.findall(r"(?<!\d)(20\d\d)(?!\d)", n)
+        if anio_conv and anio_doc and int(anio_doc[-1]) < int(anio_conv[-1]):
+            return False
+    return True
 
 
 def textoPaginas(paginas: list[int] | None, total: int | None = None) -> str:
@@ -1421,6 +1511,8 @@ class Indice:
     informe: Path
     claves_origen: list[str] = field(default_factory=list)
     normativa: list[DocCitado] = field(default_factory=list)   # normas citadas: fuera de la tabla
+    # frases que parecen un documento y no quedaron en ninguna fila: (numeral, frase)
+    dudas: list[tuple[str, str]] = field(default_factory=list)
 
     @property
     def documentos(self) -> list[DocCitado]:
@@ -1434,10 +1526,12 @@ def armarIndice(informe: str | Path, carpetas: list | None = None, config: dict 
     avance("Leyendo el informe final…")
     parrafos, datos = leerInforme(informe)
     docs = detectarDocumentos(parrafos, datos, reglas)
+    dudas = posiblesOmitidos(parrafos, docs)
     normas = [d for d in docs if d.normativa]
     docs = [d for d in docs if not d.normativa]
     if carpetas:
         u = Ubicador(carpetas, config, cache_ruta, avance, reglas, Path(informe))
+        u.convenio = datos.get("convenio", "")
         for i, d in enumerate(docs, start=1):
             avance(f"Ubicando documento {i} de {len(docs)}: {d.descripcion()[:60]}")
             if d.origen_sugerido == "propio":
@@ -1467,7 +1561,7 @@ def armarIndice(informe: str | Path, carpetas: list | None = None, config: dict 
             secciones.append((letra, titulo + _rangoAnios(ds), ds))
     orden = ["financiero", "carpeta", "digital", "gad", "propio", ""]
     claves_origen.sort(key=lambda c: orden.index(c) if c in orden else 9)
-    return Indice(datos.get("convenio", ""), datos, secciones, Path(informe), claves_origen, normas)
+    return Indice(datos.get("convenio", ""), datos, secciones, Path(informe), claves_origen, normas, dudas)
 
 
 def rutaSalida(informe: str | Path, extension: str = ".docx") -> Path:
@@ -1794,6 +1888,19 @@ def escribirExcel(indice: Indice, ruta: str | Path) -> Path:
             c.alignment = Alignment(vertical="top", wrap_text=True)
     ws.freeze_panes = "C2"
     ws.auto_filter.ref = ws.dimensions
+    if indice.dudas:   # lo que parece un documento y no tiene fila: para revisar a mano
+        wr = wb.create_sheet("REVISAR - SIN FILA")
+        wr.append(["NUMERAL DEL INFORME", "FRASE QUE PARECE UN DOCUMENTO (no está en el índice)"])
+        for c in wr[1]:
+            c.font = Font(bold=True)
+            c.fill = PatternFill("solid", fgColor=CABECERA)
+        wr.column_dimensions["A"].width = 20
+        wr.column_dimensions["B"].width = 120
+        for numeral, frase in indice.dudas:
+            wr.append([numeral, frase[:1000]])
+            for c in wr[wr.max_row]:
+                c.alignment = Alignment(vertical="top", wrap_text=True)
+                c.fill = amarillo
     tmp = ruta.with_name(ruta.stem + ".~tmp.xlsx")
     wb.save(str(tmp))
     tmp.replace(ruta)
@@ -1815,4 +1922,5 @@ def crearIndice(informe: str | Path, carpetas: list | None = None, destino: str 
     fs = filas(indice)
     return {"docx": ruta, "xlsx": xlsx, "documentos": len(fs),
             "ubicados": sum(1 for f in fs if f["doc"].ubicaciones),
-            "revisar": sum(1 for f in fs if f["revisar"]), "convenio": indice.convenio, "filas": fs}
+            "revisar": sum(1 for f in fs if f["revisar"]), "convenio": indice.convenio, "filas": fs,
+            "sin_fila": list(indice.dudas)}

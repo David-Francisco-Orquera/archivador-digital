@@ -2101,11 +2101,21 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
             else:
                 r.observacion += (" Ojo: no se encontró en las carpetas qué documento lo cita; "
                                   "revise que el índice diga cuál es.")
+            if esPrincipal(r.entrada.documento, convenio):
+                r.observacion += (" Ojo: es un documento principal (convenio, contrato o acta): "
+                                  "confirme que de verdad no existe su PDF.")
             continue
         if r.estado not in ("No encontrado", NO_COINCIDE, NO_ADENTRO) or _RE_PROCESO.match(r.entrada.documento or ""):
             continue      # (lo hallado era OTRO documento que lo cita: también cita indirecta)
         avance(f"Buscando quién cita «{r.entrada.documento[:50]}»…")
         c = _citadoEn(r.entrada, buscador, lector, convenio, resultados)
+        if c and esPrincipal(r.entrada.documento, convenio) and not _citadoPorElConvenio(c):
+            # convenio, contrato o acta: que otro lo nombre no lo reemplaza (revisión 2026-12-22)
+            r.observacion = " ".join(x for x in (
+                r.observacion, f"Es un documento principal y no está su propio PDF; solo se menciona: "
+                f"{_textoCita(c)} Consígalo; si de verdad no existe, ponga «Cita indirecta» en el "
+                "ORIGEN del índice.") if x)
+            continue
         if c:
             r_c = c[0][2]
             o = (f"No se tiene el documento como archivo propio. {_textoCita(c)} Cita indirecta: "
@@ -2133,7 +2143,8 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
     actualizada = ""
     if destino != carpeta_final:
         avance(f"Actualizando la carpeta «{carpeta_final.name}»…")
-        sinc = sincronizar(destino, carpeta_final, esArchivoDeEntrega)
+        sinc = sincronizar(destino, carpeta_final, esArchivoDeEntrega,
+                           conocidos=(antes or {}).get("entregados"))
         actualizada = textoResumen(sinc)
         for r in resultados:
             if r.destino is not None:
@@ -2169,6 +2180,10 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
 
     informe = Path(str(destino) + SUFIJO_INFORME)
     progreso = compararConAnterior(antes, resultados, carpetas, archivos)
+    # lo que el informe cita y el índice no tiene: no se dice «COMPLETO» (revisión 2026-12-22)
+    progreso["sin_fila"] = sinFilaEnIndice(informe_final, entradas) if informe_final else []
+    ilegibles = pdfsIlegibles(archivos)
+    progreso["ilegibles"] = [f"{p.name} ({m})" for p, m in ilegibles]
     resumen = {
         "Índice": str(indice), "Convenio": convenio, "Carpeta de entrega": str(destino),
         "Carpetas revisadas": "; ".join(str(c) for c in carpetas),
@@ -2199,6 +2214,10 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
         "Nombres con formato «N.º - fecha - documento»": (
             "todos" if not sin_formato else "faltan: " + "; ".join(sin_formato)),
         "Estado del índice": textoAvance(progreso),
+        **({"Citados en el informe y sin fila en el índice": "; ".join(progreso["sin_fila"])}
+           if progreso["sin_fila"] else {}),
+        **({"PDF que no se pudieron leer": "; ".join(
+            f"{p.name} ({m}) en {p.parent}" for p, m in ilegibles)} if ilegibles else {}),
         **({"Revisión anterior": antes["fecha"],
             "Encontrados ahora (antes faltaban)": "; ".join(
                 f"{r.entrada.numero} {r.entrada.documento}" for r in progreso["hallados_ahora"]) or "ninguno",
@@ -2207,11 +2226,13 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
            if antes else {}),
         "Fecha": datetime.now().strftime("%Y-%m-%d %H:%M"),
     }
+    from salida.actualizar_carpeta import firmasDe
+    entregados = firmasDe(destino, esArchivoDeEntrega)
     try:
-        escribirInforme(informe, resultados, resumen, progreso["firmas"])
+        escribirInforme(informe, resultados, resumen, progreso["firmas"], entregados)
     except PermissionError:   # abierto en Excel: se guarda al lado
         informe = informe.with_name(f"{informe.stem} (nuevo){informe.suffix}")
-        escribirInforme(informe, resultados, resumen, progreso["firmas"])
+        escribirInforme(informe, resultados, resumen, progreso["firmas"], entregados)
     return {"carpeta": destino, "informe": informe, "resultados": resultados, "indice_pdf": indice_pdf, "progreso": progreso,
             "resumen": resumen, "convenio": convenio, "sin_leer": dict(lector.sin_leer)}
 
@@ -2358,11 +2379,15 @@ def revisionAnterior(carpeta: str | Path) -> dict | None:
         if "_archivos" in wb.sheetnames:
             for a, t, m in wb["_archivos"].iter_rows(values_only=True):
                 firmas.add((str(a), int(t or 0), int(m or 0)))
+        entregados = None   # lo que dejó el programa en la carpeta (None = versión vieja: no se sabe)
+        if "_entregados" in wb.sheetnames:
+            entregados = {str(a): [int(t or 0), int(m or 0)]
+                          for a, t, m in wb["_entregados"].iter_rows(values_only=True) if a}
         wb.close()
     except Exception:
         return None
     carpetas = [c for c in str(datos.get("Carpetas revisadas") or "").split("; ") if c]
-    return {"faltan": faltan, "carpetas": carpetas, "firmas": firmas,
+    return {"faltan": faltan, "carpetas": carpetas, "firmas": firmas, "entregados": entregados,
             "fecha": str(datos.get("Fecha") or ""), "informe": ruta}
 
 
@@ -2392,6 +2417,77 @@ def compararConAnterior(antes: dict | None, resultados: list[Resultado], carpeta
     return d
 
 
+def pdfsIlegibles(archivos: list[Path]) -> list[tuple[Path, str]]:
+    """[(pdf, motivo)] de los PDF que no se pueden abrir: vacíos, dañados o con clave
+    (revisión 2026-12-22: antes no se avisaban)."""
+    import pymupdf as fitz
+    malos: list[tuple[Path, str]] = []
+    for p in archivos:
+        if p.suffix.lower() != ".pdf":
+            continue
+        try:
+            if p.stat().st_size == 0:
+                malos.append((p, "está vacío, 0 KB"))
+                continue
+            with fitz.open(str(p)) as d:
+                if d.needs_pass:
+                    malos.append((p, "tiene clave"))
+                elif d.page_count == 0:
+                    malos.append((p, "no tiene hojas"))
+        except Exception:
+            malos.append((p, "está dañado o no es un PDF"))
+    return malos
+
+
+def esPrincipal(nombre: str, convenio: str = "") -> bool:
+    """Convenio, contrato o acta de este expediente (salida/indice_informe.esPrincipal)."""
+    from salida.indice_informe import esPrincipal as _es
+    return _es(nombre, convenio)
+
+
+def _citadoPorElConvenio(citas: list[tuple]) -> bool:
+    """True si lo cita el propio convenio (no un modificatorio): entonces es anterior al convenio
+    y no es uno de sus documentos (caso 029: el contrato 041 de otro convenio, citado para explicar
+    un saldo, sí es cita indirecta)."""
+    for c in citas:
+        doc = (c[4][0] if len(c) > 4 and c[4] else "") or ""
+        if re.match(r"(?i)\s*convenio(?!\s+modificatorio)", doc):
+            return True
+    return False
+
+
+def sinFilaEnIndice(informe: str | Path, entradas: list[EntradaIndice]) -> list[str]:
+    """Documentos que el informe final cita y que no tienen fila en el índice (por su número o
+    su nombre), más las frases que parecen un documento y el programa no pudo reconocer.
+    Nunca falla: si no se puede leer el informe, devuelve []."""
+    try:
+        from salida.indice_informe import detectarDocumentos, leerInforme, posiblesOmitidos
+        parrafos, datos = leerInforme(informe)
+        docs = [d for d in detectarDocumentos(parrafos, datos) if not d.normativa]
+        dudas = posiblesOmitidos(parrafos, docs)
+    except Exception:
+        return []
+    from salida.extraer_documento import claveCodigo
+    textos = [normalizar(e.documento) + "_" + normalizar(" ".join(p.nombre for p in e.pedidos))
+              for e in entradas]
+    claves = [claveCodigo(e.documento) for e in entradas]
+    faltan: list[str] = []
+    for d in docs:
+        if d.codigo:
+            k = claveCodigo(d.codigo).strip("_")
+            if k and any(k in c or k in t for c, t in zip(claves, textos)):
+                continue
+        else:
+            n = normalizar(d.nombre)
+            if n and any(n in t for t in textos):
+                continue
+        if d.cita_en or d.origen_sugerido == "propio":
+            continue   # lo conoce por otro documento o es del propio informe: no es fila
+        faltan.append(d.descripcion().split(" (")[0])
+    faltan += [f"«{f[:80]}…» ({n})" for n, f in dudas]
+    return faltan
+
+
 def textoAvance(d: dict) -> str:
     """Frase para la pantalla: qué se halló ahora y si el índice quedó completo."""
     partes = []
@@ -2406,6 +2502,17 @@ def textoAvance(d: dict) -> str:
         elif d["carpetas_nuevas"] or d["archivos_nuevos"]:
             partes.append("pero ninguno de los que faltaban")
     t = ("; ".join(partes) + ". ") if partes else ""
+    sin_fila = d.get("sin_fila") or []
+    ilegibles = d.get("ilegibles") or []
+    if ilegibles:   # lo que falta (o algo del índice) puede estar en uno de ellos
+        t += (f"Ojo: {len(ilegibles)} PDF no se pudieron leer: " + "; ".join(ilegibles[:4])
+              + (" …" if len(ilegibles) > 4 else "") + ". Ábralos para ver qué son (o pida una copia "
+              "sana). ")
+    if d["completo"] and sin_fila:
+        return t + (f"Están todos los documentos del índice, PERO el informe cita {len(sin_fila)} "
+                    "documento(s) que no están en el índice: " + "; ".join(sin_fila[:5])
+                    + (" …" if len(sin_fila) > 5 else "") + ". Revise el índice (o vuelva a crearlo "
+                    "desde el informe) y pulse de nuevo el botón.")
     if d["completo"]:
         return t + "ÍNDICE COMPLETO: todos los documentos están en la carpeta."
     fis = sum(r.estado == FISICO for r in d["faltan"])
@@ -2416,7 +2523,7 @@ def textoAvance(d: dict) -> str:
 
 
 def escribirInforme(ruta: Path, resultados: list[Resultado], resumen: dict,
-                    firmas: list | None = None) -> None:
+                    firmas: list | None = None, entregados: dict | None = None) -> None:
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
 
@@ -2458,4 +2565,9 @@ def escribirInforme(ruta: Path, resultados: list[Resultado], resumen: dict,
         for f in firmas:
             wa.append(list(f))
         wa.sheet_state = "hidden"
+    if entregados is not None:   # lo que dejó el programa: si cambia, lo cambió el usuario
+        we = wb.create_sheet("_entregados")
+        for nombre, (t, m) in sorted(entregados.items()):
+            we.append([nombre, t, m])
+        we.sheet_state = "hidden"
     wb.save(ruta)
