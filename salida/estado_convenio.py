@@ -187,11 +187,19 @@ def estadoConvenio(carpeta: str | Path) -> EstadoConvenio:
         marcar("maestro", maestro, maestro.name + (" (borrador)" if "borrador" in maestro.name.lower() else ""))
     informe = _buscar(todos, r"INFORME[-_ ]TECNICO", (".docx",))
     marcar("informe", informe)
-    marcar("indice", _buscar(todos, r"INDICE[-_ ]DOCUMENTOS|INDICE[-_ ]DE[-_ ]DOCUMENTOS", (".docx", ".xlsx")))
+    # el índice es el Word; el Excel «…_revision.xlsx» que se crea junto a él es solo para revisar
+    # (revisión 2026-12-22: Inicio tomaba ese Excel porque era el más nuevo)
+    indices = [a for a in todos if re.search(r"(?i)INDICE[-_ ]DOCUMENTOS|INDICE[-_ ]DE[-_ ]DOCUMENTOS", a.name)
+               and not re.search(r"(?i)_revision\.xlsx$", a.name)]
+    marcar("indice", _masNuevo([a for a in indices if a.suffix.lower() == ".docx"])
+           or _masNuevo([a for a in indices if a.suffix.lower() == ".xlsx"]))
     entrega = _masNuevo([c for c in carpetas + vecinas if c.name.upper().startswith("ENTREGA_")
                          and (not numero or numero.upper() in c.name.upper() or c.parent == carpeta)])
     marcar("entrega", entrega)
-    marcar("escaneado", _buscar(todos, r"_REVISION\.xlsx$", (".xlsx",)))
+    # «<escaneado>_REVISION.xlsx» (en mayúsculas, como lo escribe Revisar escaneado), no el Excel
+    # de revisión del índice
+    marcar("escaneado", _masNuevo([a for a in todos if a.name.endswith("_REVISION.xlsx")
+                                   and not re.search(r"(?i)INDICE", a.name)]))
     quipux = _masNuevo([c for c in carpetas + vecinas if c.name.upper().endswith("_QUIPUX")
                         and (not numero or numero.upper() in c.name.upper() or c.parent == carpeta)])
     marcar("quipux", quipux)
