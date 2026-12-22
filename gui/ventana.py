@@ -16,7 +16,7 @@ from pathlib import Path
 from PySide6.QtCore import QSize, Qt, QThread, QUrl
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QFileDialog, QFormLayout, QFrame, QGroupBox, QHBoxLayout,
+    QAbstractItemView, QApplication, QCheckBox, QFileDialog, QFormLayout, QFrame, QGroupBox, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
     QProgressBar, QPushButton, QScrollArea, QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
@@ -52,24 +52,24 @@ MENU = (
     ("1. PREPARAR LA CARPETA", None, ""),
     ("Ordenar carpeta del convenio", "carpetas",
      "Inventario de la carpeta: qué hay, qué falta, repetidos, y a qué subcarpeta va cada archivo."),
-    ("Quitar repetidos", "repetidos", "Archivos iguales a cuarentena (se pueden devolver)."),
+    ("Quitar repetidos", "repetidos", "Aparta los archivos iguales (se pueden devolver)."),
     ("Separar y nombrar PDF", "cargar",
      "Corta un PDF escaneado grande en documentos y les pone tipo, número y fecha."),
-    ("      ↳ Progreso", "progreso", "Avance de la separación en curso."),
+    ("      ↳ Avance", "progreso", "Avance de la separación en curso."),
     ("      ↳ Revisar nombres", "revision", "Corrija tipo, número, fecha y páginas de lo separado."),
     ("2. ANALIZAR E INFORME", None, ""),
     ("Informe de cierre", "paquete",
-     "Paquete para Claude, Excel REGISTRO MAESTRO y luego el informe Word."),
+     "Texto corto del expediente para Claude, Excel REGISTRO MAESTRO y luego el informe Word."),
     ("Buscar procesos en el SERCOP", "sercop",
      "Con el Excel maestro y el informe Word busca en compras públicas los procesos del convenio."),
     ("3. ENTREGAR", None, ""),
-    ("Índice y carpeta entrega", "entrega",
+    ("Índice y carpeta de entrega", "entrega",
      "Índice desde el informe final y carpeta ENTREGA con los documentos numerados."),
     ("Revisar escaneado", "escaneado", "Compara lo impreso y escaneado con la carpeta de entrega."),
     ("Partes para Quipux", "quipux", "Partes de menos de 10 MB para subir a Quipux."),
     ("HERRAMIENTAS", None, ""),
     ("Buscar en el índice", "buscador", "Ubica en las carpetas cada documento de un índice."),
-    ("Configuración", "config", "Opciones del OCR y del programa."),
+    ("Configuración", "config", "Calidad de la lectura de escaneados y carpeta de resultados."),
 )
 
 
@@ -100,6 +100,10 @@ class VentanaPrincipal(QMainWindow):
         super().__init__()
         self.setWindowTitle("Archivador Digital - oficios y memorandos")
         self.resize(1100, 720)
+        pantalla = QApplication.primaryScreen()
+        if pantalla is not None:   # laptop chica: que no quede nada fuera de la pantalla
+            libre = pantalla.availableGeometry()
+            self.resize(min(1100, libre.width() - 20), min(720, libre.height() - 40))
         self.setAcceptDrops(True)
         self.config = cargarConfig()
         self.hilo: QThread | None = None
@@ -108,7 +112,9 @@ class VentanaPrincipal(QMainWindow):
 
         self.menu = QListWidget()
         self.menu.setObjectName("menu")
-        self.menu.setFixedWidth(250)
+        self.menu.setFixedWidth(230)
+        self.menu.setWordWrap(True)
+        self.menu.setTextElideMode(Qt.ElideNone)   # que no corte «Índice y carpeta de entrega»
         self.menu.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.paginas = QStackedWidget()
         self.inicio = PantallaInicio()
@@ -124,12 +130,15 @@ class VentanaPrincipal(QMainWindow):
         pantallas = {
             "inicio": self.inicio, "cargar": self._pantallaCargar(),
             "progreso": self._pantallaProgreso(), "revision": self._pantallaResultados(),
-            "entrega": self.entrega, "buscador": _conDesplazamiento(self.buscador),
-            "repetidos": _conDesplazamiento(self.repetidos), "escaneado": self.escaneado,
+            "entrega": self.entrega, "buscador": self.buscador,
+            "repetidos": self.repetidos, "escaneado": self.escaneado,
             "paquete": self.paquete, "carpetas": self.carpetas,
-            "quipux": _conDesplazamiento(self.quipux), "config": self._pantallaConfig(),
-            "sercop": _conDesplazamiento(self.sercop),
+            "quipux": self.quipux, "config": self._pantallaConfig(),
+            "sercop": self.sercop,
         }
+        # todas con barra para desplazarse: así la ventana cabe en una laptop de 1366 x 768
+        # (revisión 2026-12-22: pedía 1745 px de ancho)
+        pantallas = {c: _conDesplazamiento(w) for c, w in pantallas.items()}
         self._indice: dict[str, int] = {}
         self._fila: dict[str, int] = {}
         for clave, w in pantallas.items():
@@ -147,6 +156,11 @@ class VentanaPrincipal(QMainWindow):
             else:
                 it.setData(Qt.UserRole, clave)
                 self._fila[clave] = self.menu.count()
+                # Qt calcula el alto sin contar el relleno del estilo y a veces corta el nombre con
+                # «…»: si no cabe en una línea, se parte antes de la última palabra (aquí la letra aún
+                # no tiene el tamaño del estilo: se mide con 1,25 de margen)
+                if self.menu.fontMetrics().horizontalAdvance(texto) * 1.25 > 230 - 40 and " " in texto:
+                    it.setText("\n".join(texto.rsplit(" ", 1)))
             if ayuda:
                 it.setToolTip(ayuda)
             self.menu.addItem(it)
@@ -160,10 +174,17 @@ class VentanaPrincipal(QMainWindow):
         hb = QHBoxLayout(barra)
         hb.setContentsMargins(8, 4, 8, 4)
         self.lbl_convenio = QLabel("")
+        self.lbl_convenio.setWordWrap(True)
         hb.addWidget(self.lbl_convenio, 1)
-        b_cambiar = QPushButton("Cambiar convenio / ver qué falta")
+        b_cambiar = QPushButton("Ver qué falta")
+        b_cambiar.setToolTip("Inicio: elegir otro convenio y ver los pasos hechos y los que faltan")
         b_cambiar.clicked.connect(lambda: self.irA("inicio"))
         hb.addWidget(b_cambiar)
+        # el siguiente paso del convenio, siempre a la vista (revisión 2026-12-22)
+        self.b_siguiente = QPushButton("")
+        self.b_siguiente.setObjectName("siguiente_barra")
+        self.b_siguiente.clicked.connect(self._irSiguiente)
+        hb.addWidget(self.b_siguiente)
         derecha = QWidget()
         vd = QVBoxLayout(derecha)
         vd.setContentsMargins(0, 0, 0, 0)
@@ -224,21 +245,34 @@ class VentanaPrincipal(QMainWindow):
         if clave == "inicio":
             self.inicio.refrescar()   # puede haber cambiado algo en otra pantalla
         self.paginas.setCurrentIndex(self._indice[clave])
+        self._mostrarConvenio()
 
     def pantallaActual(self) -> str:
         i = self.paginas.currentIndex()
         return next((c for c, n in self._indice.items() if n == i), "")
+
+    def _irSiguiente(self) -> None:
+        e = self.inicio.estado
+        if e is not None and e.siguiente is not None:
+            self.irA(e.siguiente.pantalla)
 
     def _mostrarConvenio(self) -> None:
         e = self.inicio.estado
         if e is None:
             self.lbl_convenio.setText("<b>Sin convenio elegido.</b> Elíjalo en Inicio y las pantallas "
                                       "se llenan solas.")
+            self.b_siguiente.hide()
         else:
             nro = e.numero or e.carpeta.name
-            self.lbl_convenio.setText(f"Trabajando en: <b>{nro}</b> "
-                                      f"<span style='color:#555'>({e.carpeta})</span> — "
-                                      f"{e.hechos} de {e.total} pasos hechos")
+            self.lbl_convenio.setText(f"Convenio <b>{nro}</b>: {e.hechos} de {e.total} pasos hechos")
+            self.lbl_convenio.setToolTip(str(e.carpeta))
+            s = e.siguiente
+            if s is None or self.pantallaActual() == "inicio":   # Inicio ya tiene su botón grande
+                self.b_siguiente.hide()
+            else:
+                self.b_siguiente.setText(f"Siguiente: {s.titulo} →")
+                self.b_siguiente.setToolTip(f"{s.para_que}\nNecesita: {s.necesita}")
+                self.b_siguiente.show()
 
     def _usarConvenio(self, carpeta: str, forzar: bool) -> None:
         """Lleva el convenio elegido a cada pantalla. forzar=True cuando usted lo cambia en
@@ -265,7 +299,7 @@ class VentanaPrincipal(QMainWindow):
     def _pantallaCargar(self) -> QWidget:
         w = QWidget()
         v = QVBoxLayout(w)
-        titulo = QLabel("Cargar archivos")
+        titulo = QLabel("Separar y nombrar PDF")
         titulo.setObjectName("titulo")
         v.addWidget(titulo)
         self.zona = QLabel("Arrastre aquí uno o varios PDF, o una carpeta completa\n"
@@ -362,7 +396,7 @@ class VentanaPrincipal(QMainWindow):
     def _pantallaProgreso(self) -> QWidget:
         w = QWidget()
         v = QVBoxLayout(w)
-        titulo = QLabel("Progreso")
+        titulo = QLabel("Avance")
         titulo.setObjectName("titulo")
         v.addWidget(titulo)
         self.lbl_archivo = QLabel("Sin procesos en curso.")
@@ -541,12 +575,12 @@ class VentanaPrincipal(QMainWindow):
         titulo.setObjectName("titulo")
         v.addWidget(titulo)
 
-        g_ocr = QGroupBox("Calidad del reconocimiento de texto (OCR)")
+        g_ocr = QGroupBox("Calidad de la lectura de los escaneados")
         f = QFormLayout(g_ocr)
         self.c_dpi = QSpinBox()
         self.c_dpi.setRange(300, 400)
         self.c_dpi.setSingleStep(50)
-        self.c_dpi.setSuffix(" dpi")
+        self.c_dpi.setSuffix(" (normal: 300)")
         self.c_conf_min = QSpinBox()
         self.c_conf_min.setRange(0, 100)
         self.c_conf_min.setSuffix(" %")
@@ -594,7 +628,9 @@ class VentanaPrincipal(QMainWindow):
         self.c_clave.setEchoMode(QLineEdit.Password)
         self.c_clave.setPlaceholderText("clave de API (se guarda en config/clave_api.txt)")
         f3.addRow("Clave de API:", self.c_clave)
-        v.addWidget(g_ia)
+        # la «IA en la nube» todavía no envía nada: no se muestra (revisión 2026-12-22); su valor
+        # guardado se conserva igual
+        g_ia.hide()
 
         fila_b = QHBoxLayout()
         b_def = _boton("Restaurar valores por defecto")
@@ -678,24 +714,24 @@ class VentanaPrincipal(QMainWindow):
     def closeEvent(self, e):
         if self.repetidos.ocupado():
             QMessageBox.information(self, "Quitar repetidos trabajando",
-                                    "Espere a que termine (o pulse Detener en la pantalla 6).")
+                                    "Espere a que termine (o pulse Detener en «Quitar repetidos»).")
             e.ignore()
             return
         self.buscador.guardarPreferencias()
         self.repetidos.guardarPreferencias()
         if self.escaneado.ocupado():
             QMessageBox.information(self, "Revisando el escaneado",
-                                    "Espere a que termine (o pulse Detener en la pantalla 7).")
+                                    "Espere a que termine (o pulse Detener en «Revisar escaneado»).")
             e.ignore()
             return
         if self.paquete.ocupado():
             QMessageBox.information(self, "Armando el paquete",
-                                    "Espere a que termine (o pulse Detener en la pantalla 8).")
+                                    "Espere a que termine (o pulse Detener en «Informe de cierre»).")
             e.ignore()
             return
         if self.carpetas.ocupado():
             QMessageBox.information(self, "Revisando carpetas",
-                                    "Espere a que termine (o pulse Detener en la pantalla 9).")
+                                    "Espere a que termine (o pulse Detener en «Ordenar carpeta del convenio»).")
             e.ignore()
             return
         self.sercop.detener_y_esperar()   # lo ya consultado queda guardado
@@ -740,6 +776,7 @@ QListWidget::item { padding: 12px 8px; }
 QListWidget::item:selected { background: #305496; color: white; }
 QListWidget#menu::item { padding: 7px 8px; }
 QFrame#barra_convenio { background: #F1F8E9; border: 1px solid #C5E1A5; border-radius: 5px; }
+QPushButton#siguiente_barra { background: #2E7D32; color: white; font-weight: bold; border-radius: 5px; }
 QLabel#ayuda_inicio { background: #FFFDE7; border: 1px solid #FFF59D; border-radius: 5px; padding: 6px; }
 """
 

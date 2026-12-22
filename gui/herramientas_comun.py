@@ -11,8 +11,8 @@ import subprocess
 import threading
 
 from PySide6.QtCore import QObject, Signal
-from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QListWidget, QPushButton, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QListWidget, QMenu, QPushButton,
+                               QVBoxLayout, QWidget)
 
 from utilidades.comunes import carpeta_base
 
@@ -79,6 +79,31 @@ def mandar_a_imprimir(ruta: str) -> None:
         os.startfile(ruta, "print")
     else:
         subprocess.Popen(["lp", ruta])
+
+
+def ponerPrincipal(b: QPushButton, si: bool = True) -> None:
+    """Un solo botón azul por pantalla: el de lo que sigue (revisión 2026-12-22)."""
+    b.setObjectName("principal" if si else "")
+    b.style().unpolish(b)
+    b.style().polish(b)
+
+
+def masOpciones(botones: list, texto: str = "Más opciones ▾") -> QPushButton:
+    """Junta lo poco usado en un botón con menú. Los botones originales quedan ocultos y siguen
+    funcionando igual (el menú los pulsa y copia si están activos)."""
+    b = QPushButton(texto)
+    b.setMinimumHeight(38)
+    menu = QMenu(b)
+    pares = []
+    for x in botones:
+        accion = menu.addAction(x.text())
+        accion.setToolTip(x.toolTip())
+        accion.triggered.connect(lambda _=False, x=x: x.click())
+        pares.append((accion, x))
+        x.hide()
+    menu.aboutToShow.connect(lambda: [a.setEnabled(x.isEnabled()) for a, x in pares])
+    b.setMenu(menu)
+    return b
 
 
 def boton(texto: str, principal: bool = False) -> QPushButton:
