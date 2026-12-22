@@ -28,6 +28,9 @@ USO
    "Abrir casas de la apuesta" (o doble clic en la fila) abre las páginas de esas casas en su
    navegador para que USTED haga la apuesta con su cuenta: el programa nunca apuesta.
    Busca fútbol y también otros deportes (baloncesto, tenis y los que muestre cada casa).
+   Marque "Buscar solo cada ... min" y el programa vuelve a buscar solo: cuando aparece una surebet
+   que no estaba en la búsqueda anterior, suena, la ventana parpadea en la barra de tareas y la
+   fila sale en negrita con la palabra NUEVA.
 4. "Cuotas a mano..." abre la carpeta para poner cuotas copiadas en .csv (hay un ejemplo).
 5. "Casas..." abre casas.json, donde se ve qué casas se leen.
 
@@ -54,7 +57,6 @@ AVISOS
 - Las cuotas cambian en segundos: confirme cada cuota en la casa antes de apostar.
 - Las casas suelen limitar o cerrar cuentas que hacen arbitraje, y los términos de algunas
   prohíben leer sus cuotas con programas.
-- Último día de uso: 30/12/2026.
 
 ACTUALIZAR
 Doble clic en actualizar.bat (o menú Ayuda > Buscar actualización). Baja la versión nueva, cierra

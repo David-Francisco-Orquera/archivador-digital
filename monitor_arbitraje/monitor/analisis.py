@@ -6,8 +6,7 @@ from __future__ import annotations
 import datetime as dt
 from dataclasses import dataclass
 
-from app.nucleo import RESULTADOS, Arbitraje, Evento, agrupar, buscar_arbitrajes, tipo_mercado
-from piezas.textos import clave
+from app.nucleo import RESULTADOS, Arbitraje, Evento, agrupar, buscar_arbitrajes, deporte_comun, tipo_mercado
 
 from .oddsapi import Partido
 
@@ -33,19 +32,7 @@ def fase(momento: dt.datetime, inicio: dt.datetime | None) -> tuple[str, int | N
     return "terminado", m
 
 
-# Para que "soccer_epl" (The Odds API) y "Fútbol" (casas de Ecuador) cuenten como el mismo deporte.
-DEPORTES = [("FUTBOL", ("SOCCER", "FUTBOL", "FOOTBALL")), ("BALONCESTO", ("BASKETBALL", "BALONCESTO", "BASQUET")),
-            ("TENIS", ("TENNIS", "TENIS")), ("BEISBOL", ("BASEBALL", "BEISBOL")), ("VOLEIBOL", ("VOLLEYBALL", "VOLEI")),
-            ("FUTBOL AMERICANO", ("AMERICANFOOTBALL", "AMERICANO")), ("HOCKEY", ("ICEHOCKEY", "HOCKEY")),
-            ("MMA", ("MMA", "UFC")), ("BOXEO", ("BOXING", "BOXEO"))]
-
-
-def deporte_comun(texto: str) -> str:
-    k = clave(texto).replace(" ", "")
-    for nombre, pistas in reversed(DEPORTES):       # "americanfootball" antes que "football"
-        if any(k.startswith(x) or x in k for x in pistas):
-            return nombre
-    return clave(texto)
+# "soccer_epl" (The Odds API) y "Fútbol" (casas de Ecuador) cuentan como el mismo deporte: deporte_comun del Buscador.
 
 
 @dataclass

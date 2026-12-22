@@ -26,7 +26,7 @@ from pathlib import Path
 from piezas import rutas
 from piezas.textos import clave
 
-from .nucleo import ECUADOR, Evento, mercado_total, texto_a_fecha
+from .nucleo import ALTENAR_DEPORTES, ECUADOR, Evento, mercado_total, texto_a_fecha
 
 AGENTE = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) BuscadorArbitraje/1.0 (solo lectura)"
 ESPERA_MINIMA = 60          # segundos entre una lectura por internet y la siguiente
@@ -208,7 +208,8 @@ def leer_altenar_json(datos: dict, casa: str, vivo: bool = False) -> list[Evento
             if len(partes) != 2:
                 continue
             local, visita = partes
-        ev = Evento(casa=casa, deporte=deportes.get(e.get("sportId"), {}).get("name", str(e.get("sportId", ""))),
+        sid = e.get("sportId")
+        ev = Evento(casa=casa, deporte=deportes.get(sid, {}).get("name") or ALTENAR_DEPORTES.get(sid, str(sid or "")),
                     local=local, visita=visita, inicio=texto_a_fecha(str(e.get("startDate", ""))),
                     liga=ligas.get(e.get("champId"), {}).get("name", ""))
         for mid in e.get("marketIds") or []:
