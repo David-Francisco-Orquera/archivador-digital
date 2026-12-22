@@ -110,6 +110,9 @@ _UNIDADES = {"un": 1, "uno": 1, "una": 1, "primero": 1, "primer": 1, "dos": 2, "
              "novecientos": 900}
 
 
+_SIGLAS_DEFECTO = r"(\d{1,6})(?:{SEP}[A-Z][A-Z0-9]{0,14}){1,4}{SEP}((?:19|20)\d{2})(?![A-Za-z0-9])"
+
+
 def _numeroEnLetras(texto: str) -> int | None:
     """'quince' -> 15, 'treinta y uno' -> 31, 'dos mil veintiuno' -> 2021,
     'mil novecientos noventa y nueve' -> 1999, '15' -> 15. None si no entiende."""
@@ -197,6 +200,9 @@ class ExtractorMetadatos:
         g = f"\\s?[{_GUIONES}]\\s?"
         self._quipux = re.compile(r["numero"]["quipux"].replace("{SEP}", g))
         self._simple = re.compile(r["numero"]["simple"].replace("{SEP}", g))
+        # «062-GADPRLC-2023», «001-MCO-GADPRLC-2023», «89-PSM-2022»: secuencial, siglas y año al
+        # final (revisión 2026-12-22: salían SIN_NUMERO). Grupos como en simple: (secuencial)(año)
+        self._siglas = re.compile(r["numero"].get("siglas", _SIGLAS_DEFECTO).replace("{SEP}", g))
         self._etiqueta = re.compile(
             r"(?<![A-Za-zÀ-ſ])(?:" + "|".join(r["etiquetas_numero"]) + r")\s*[:#.\-]?\s*",
             re.IGNORECASE)
@@ -236,7 +242,7 @@ class ExtractorMetadatos:
         # fecha en letras de actas y contratos: "a los quince (15) dias del mes de
         # marzo del año dos mil veintiuno"
         self._fecha_dias_mes = re.compile(
-            r"a\s+los\s+([a-záéíóúñ ]+?|\d{1,2})\s*(?:\(\s*\d{1,2}\s*\))?\s+d[ií]as?\s+del\s+mes\s+de\s+("
+            r"a\s+los\s+([a-záéíóúñ ]+?|\d{1,2})\s*(?:\(\s*\d{1,2}\s*\))?\s+d[ií]as?\s+(?:del\s+mes\s+)?de\s+("
             + meses + r")\s+(?:del?\s+)?(?:a[ñn]o\s+)?(\d{4}|[a-záéíóúñ ]+)(?:\s*\(\s*(\d{4})\s*\))?",
             re.IGNORECASE)
         self.lineas_finales = int(f.get("lineas_finales", 20))
@@ -427,6 +433,10 @@ class ExtractorMetadatos:
             ms = self._simple.match(ventana)
             if ms and not self._pareceRangoDeAnios(ms):
                 agregar(_Desplazado(ms, me.end()), "simple", True, me.start())
+                continue
+            mg = self._siglas.match(ventana)
+            if mg:
+                agregar(_Desplazado(mg, me.end()), "simple", True, me.start())
         # 2) Quipux sin etiqueta (el OCR pudo perder 'Nro.')
         for mq in self._quipux.finditer(zona):
             if mq.start() not in usados:
@@ -513,6 +523,14 @@ class ExtractorMetadatos:
                 agregar(self._fecha(ml.group(1), ml.group(2), ml.group(3)), "alta",
                         s, ml.start(), n, True)
                 continue
+            # «En Ibarra, a los 10 días de mayo de 2022» (convenios y contratos)
+            md = self._fecha_dias_mes.search(s) if enc else None
+            if md:
+                dia = _numeroEnLetras(md.group(1))
+                anio = md.group(4) or (md.group(3) if md.group(3).isdigit() else _anioEnLetras(md.group(3)))
+                if dia and anio:
+                    agregar(self._fecha(dia, md.group(2), int(anio)), "media", s, md.start(), n, False)
+                    continue
             for m in self._fecha_es.finditer(linea):
                 nivel = ("alta" if self._etiqueta_fecha.match(s) else "media") if enc else "baja"
                 agregar(self._fecha(m.group(1), m.group(2), m.group(3)), nivel,
