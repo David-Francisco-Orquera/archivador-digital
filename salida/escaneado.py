@@ -200,6 +200,9 @@ def huellaPagina(doc: "fitz.Document", i: int) -> str:
     return h.hexdigest()
 
 
+_CANDADO_CACHE = __import__("threading").Lock()
+
+
 class CacheOcr:
     def __init__(self, ruta: Path | None):
         self.ruta = ruta
@@ -219,15 +222,76 @@ class CacheOcr:
             self.datos.pop(next(iter(self.datos)))
 
     def guardar(self):
+        """Guarda lo leído SIN pisar lo que otra ventana del Archivador (o la lectura de fondo) guardó
+        mientras tanto: se junta con lo que ya está en el disco (revisión 2026-12-22, error 10)."""
         if not self.ruta:
             return
-        try:
-            self.ruta.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.ruta.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self.datos, ensure_ascii=False), encoding="utf-8")
-            tmp.replace(self.ruta)
-        except OSError:
-            pass
+        with _CANDADO_CACHE, _CandadoArchivo(self.ruta.with_suffix(".lock")):
+            try:
+                self.ruta.parent.mkdir(parents=True, exist_ok=True)
+                en_disco = {}
+                if self.ruta.exists():
+                    try:
+                        en_disco = json.loads(self.ruta.read_text(encoding="utf-8"))
+                        if not isinstance(en_disco, dict):
+                            en_disco = {}
+                    except (OSError, ValueError):
+                        en_disco = {}   # dañado: lo aparta json_seguro al abrir; aquí no se pierde lo nuevo
+                juntos = {k: v for k, v in en_disco.items() if k not in self.datos}
+                juntos.update(self.datos)            # lo de esta ventana va al final (lo más reciente)
+                while len(juntos) > MAX_CACHE:
+                    juntos.pop(next(iter(juntos)))
+                tmp = self.ruta.with_name(f"{self.ruta.stem}.{os.getpid()}.tmp")
+                tmp.write_text(json.dumps(juntos, ensure_ascii=False), encoding="utf-8")
+                for intento in range(5):        # en Windows falla si otro lo está reemplazando justo ahora
+                    try:
+                        tmp.replace(self.ruta)
+                        break
+                    except PermissionError:
+                        if intento == 4:
+                            raise
+                        import time
+                        time.sleep(0.2)
+                self.datos = juntos
+            except OSError:
+                pass
+
+
+class _CandadoArchivo:
+    """Candado simple entre ventanas del Archivador: un archivo .lock que se crea y se borra. Si
+    quedó de una ventana que se cerró de golpe (más de 30 s), se ignora. Nunca bloquea más de 5 s."""
+
+    def __init__(self, ruta: Path):
+        self.ruta, self.mio = ruta, False
+
+    def __enter__(self):
+        import time
+        fin = time.monotonic() + 5
+        while True:
+            try:
+                self.ruta.parent.mkdir(parents=True, exist_ok=True)
+                os.close(os.open(str(self.ruta), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                self.mio = True
+                return self
+            except FileExistsError:
+                try:
+                    if time.time() - self.ruta.stat().st_mtime > 30:
+                        self.ruta.unlink()
+                        continue
+                except OSError:
+                    pass
+            except OSError:
+                return self                     # carpeta sin permiso: se guarda igual, sin candado
+            if time.monotonic() > fin:
+                return self
+            time.sleep(0.05)
+
+    def __exit__(self, *_):
+        if self.mio:
+            try:
+                self.ruta.unlink()
+            except OSError:
+                pass
 
 
 def textoPaginas(ruta: Path, config: dict, cache: CacheOcr, avance=None, cancelado=None,
