@@ -96,10 +96,24 @@ def palabras(asunto: str, excluir: set | None = None) -> list[str]:
             if len(p) >= 3 and p not in VACIAS and p not in ex and not p.isdigit()]
 
 
-def _parecido(a: set, b: set) -> float:
+def _parecido(a: set, b: set, peso: dict | None = None) -> float:
+    """Cuánto se parecen dos asuntos (0 a 1). Con `peso`, las palabras que salen en casi todos los documentos
+    (CONVENIO, COGESTION, BARRIO...) cuentan poco y las que distinguen (el nombre del barrio) cuentan mucho: así
+    «Convenio de cogestión barrio San José» y «... barrio Caranqui» NO son el mismo trámite (1.3)."""
     if len(a) < 2 or len(b) < 2:
         return 0.0
-    return len(a & b) / len(a | b)
+    if not peso:
+        return len(a & b) / len(a | b)
+    union = sum(peso.get(w, 1.0) for w in a | b)
+    return sum(peso.get(w, 1.0) for w in a & b) / union if union else 0.0
+
+
+def pesos(claves: list[set]) -> dict:
+    """Peso de cada palabra según en cuántos asuntos sale (la rara pesa más)."""
+    import math
+    df = Counter(w for c in claves for w in c)
+    n = len(claves)
+    return {w: math.log((n + 1) / (k + 0.5)) + 0.05 for w, k in df.items()}
 
 
 def corto(t: str, n: int = 110) -> str:
@@ -165,15 +179,37 @@ def agrupar(docs: list[dict]) -> list[list[dict]]:
                 unir(i, j)
     claves = [set(palabras(d.get("asunto", ""))) for d in docs]
     fechas = [fecha(d.get("fecha")) for d in docs]
-    for i in range(n):                                 # 2) casi el mismo asunto
-        if len(claves[i]) < 2:
+    peso = pesos(claves)
+    # 2) casi el mismo asunto. Para no comparar todos con todos (3000 documentos = 4,5 millones de pares) solo se
+    # comparan los que comparten alguna palabra que no sale en casi todos; los asuntos iguales se juntan directo.
+    iguales: dict[frozenset, int] = {}
+    por_palabra: dict[str, list[int]] = {}
+    tope = max(60, n // 5)
+    df = Counter(w for c in claves for w in c)
+    for i in sorted(range(n), key=lambda x: str(fechas[x] or "")):    # por fecha: los iguales se encadenan
+        c = claves[i]
+        if len(c) < 2:
             continue
-        for j in range(i + 1, n):
-            if raiz(i) == raiz(j) or _parecido(claves[i], claves[j]) < MIN_PARECIDO:
-                continue
-            if fechas[i] and fechas[j] and abs((fechas[i] - fechas[j]).days) > DIAS_MISMO_TRAMITE:
-                continue
-            unir(i, j)
+        k = frozenset(c)
+        if k in iguales:
+            j = iguales[k]
+            if not (fechas[i] and fechas[j] and abs((fechas[i] - fechas[j]).days) > DIAS_MISMO_TRAMITE):
+                unir(i, j)
+        iguales[k] = i
+        for w in c:
+            if df[w] <= tope:
+                por_palabra.setdefault(w, []).append(i)
+    pares = set()
+    for lista in por_palabra.values():
+        for a in range(len(lista)):
+            for b in range(a + 1, len(lista)):
+                pares.add((lista[a], lista[b]))
+    for i, j in sorted(pares):
+        if raiz(i) == raiz(j) or _parecido(claves[i], claves[j], peso) < MIN_PARECIDO:
+            continue
+        if fechas[i] and fechas[j] and abs((fechas[i] - fechas[j]).days) > DIAS_MISMO_TRAMITE:
+            continue
+        unir(i, j)
     grupos: dict[int, list[dict]] = {}
     for i, d in enumerate(docs):
         grupos.setdefault(raiz(i), []).append(d)

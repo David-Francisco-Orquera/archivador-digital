@@ -87,3 +87,16 @@ def test_temas_frase_larga_sin_repetir():
     tm = dict(H.temas(DOCS, "Ficticio"))
     assert tm.get("adoquinado") == 3
     assert not any(k in tm for k in ("planilla obra", "obra adoquinado"))   # sale la frase larga, no sus pedazos
+
+
+def test_mismo_modelo_de_asunto_con_otro_barrio_no_es_el_mismo_tramite():
+    """1.3: «Convenio de cogestión barrio San José» y «... barrio Caranqui» se juntaban (60 % de palabras iguales)."""
+    barrios = ["San José", "Caranqui", "Alpachaca", "La Victoria", "Yahuarcocha"]
+    docs = [_d(i, f"X-{i:04d}-M", f"2099-0{1 + i % 5}-1{i % 9}", f"Convenio de cogestión barrio {b}", "Persona Uno",
+               "Persona Dos", ["Persona Dos, AREA"]) for i, b in enumerate(barrios)]
+    docs.append(_d(99, "X-0099-M", "2099-07-01", "RE: Convenio de cogestión barrio Caranqui", "Persona Dos",
+                   "Persona Uno", ["Persona Uno, AREA"]))
+    ts = H.tramites(docs, hoy=HOY)
+    assert len(ts) == 5
+    caranqui = next(t for t in ts if "Caranqui" in t.titulo)
+    assert {d["numero"] for d in caranqui.docs} == {"X-0001-M", "X-0099-M"}
