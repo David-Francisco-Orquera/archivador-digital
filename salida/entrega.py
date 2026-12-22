@@ -1176,6 +1176,33 @@ def _decidirPdf(ent: EntradaIndice, ped: Pedido, origen: Path, buscador: "Buscad
     return ("paginas" if u.seguro else "paginas?"), u.paginas, obs
 
 
+def _hojasDelElegido(ent: EntradaIndice, origen: Path, buscador: "Buscador",
+                     lector: LectorGrandes, convenio: str):
+    """El usuario eligió un PDF grande para la fila: si adentro se ubica con seguridad el
+    documento (su número como suyo), solo esas hojas. (hojas, obs) o None (va el archivo entero,
+    tal como lo eligió)."""
+    from salida import extraer_documento as ed
+    n = _paginas(origen, buscador.npags) or 0
+    if n <= ed.MAXIMO_COPIA_ENTERA:
+        return None
+    b = ed.preparar(ent.documento, ent.fecha, excluir=[convenio])
+    if not (b.codigos or b.numeros):
+        return None
+    leido = lector.documentos(origen)
+    if isinstance(leido, Exception):
+        return None
+    textos, docs = leido
+    u = ed.ubicar(b, textos, docs)
+    if u is None or len(u.paginas) >= n:
+        return None
+    ok, _que, hojas, ampliado = ed.comprobar(b, textos, u.paginas)
+    if ok is not True:
+        return None
+    hojas = hojas if ampliado and hojas else u.paginas
+    return hojas, (f"Usted eligió «{origen.name}» ({n} hojas): se sacaron solo las hojas "
+                   f"{ed.rangoTexto(hojas)}, que son el documento ({u.explicacion}).")
+
+
 def _hojasFaltantesEn(b, faltan: list[int], total: int, buscador: "Buscador",
                       lector: "LectorGrandes", excluir: Path) -> list[str]:
     """Dónde están las hojas que faltan («2/2» del mismo memorando en otro archivo): busca en los
@@ -2055,6 +2082,14 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                 elif extra:
                     estado = "Copiado - revisar"
                 obs = " ".join(x for x in (extra, obs) if x)
+            elif origen.suffix.lower() == ".pdf" and origen == elegido:
+                # «Usar este» sobre un expediente grande: va solo el documento, no las 174 hojas
+                # (caso David 2026-12-22, comprobante CE 2021/0116 en la hoja 1 del PDF de 179-…)
+                hojas_e = _hojasDelElegido(ent, origen, buscador, lector, convenio)
+                if hojas_e:
+                    paginas, extra = hojas_e
+                    estado = EXTRAIDO
+                    obs = " ".join(x for x in (extra, obs) if x)
             clave = (origen, tuple(paginas or ()))
             if clave in vistos:
                 continue
