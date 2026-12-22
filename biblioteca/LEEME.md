@@ -58,6 +58,7 @@ Son piezas más especializadas que no se pasaron a la biblioteca, pero ya están
 | Varias personas con copias por USB que se fusionan sin duplicar | `registro_personas/rp/compartir.py` |
 | Hojas de asistencia escaneadas: recortar filas, casillas marcadas, dígitos a mano | `registro_personas/rp/hojas.py`, `digitos.py` |
 | Leer convenios (número, parroquia, barrio, calle, quien suscribe) | `base_convenios/bc/campos.py` |
+| Resumen e historia de una lista de Quipux sin IA: trámites (se citan o mismo asunto), de qué se habla, quién lo lleva, quién lo tiene ahora, pendientes, historia con recorrido | `buscador_quipux/app/historia.py` |
 | Fotogramas por cambio de escena sin repetidos (una pasada de ffmpeg + comparación de huellas), cuadro extra donde el que habla señala, mosaicos 3x3 con el minuto marcado, leer subtítulos .srt/.vtt o la pista del video, y transcripción de voz sin internet (faster-whisper, modelo normal o alto) | `analizar_videos/app/nucleo.py` |
 | Buscador y Quitar repetidos en tkinter con Python portable (sin instalar nada) | `/mnt/project-files/buscador_indice/codigo_fuente`, `quitar_repetidos/codigo_fuente` |
 

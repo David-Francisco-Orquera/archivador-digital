@@ -3,7 +3,8 @@
 David 21/12/2026: «quiero buscar algo de un tema específico: a una amiga le preguntan por un proyecto y le quieren
 hacer firmar papeles que nada que ver; encontrar información que diga quién es el responsable y ayudarle».
 La búsqueda en Quipux es la pieza `piezas.quipux` (la misma Búsqueda Avanzada de MatrizPP). Aquí: guardar cada
-búsqueda, filtrar lo encontrado, quién aparece más (posibles responsables), recorridos y el Excel."""
+búsqueda, filtrar lo encontrado, quién aparece más (posibles responsables), recorridos y el Excel.
+El resumen y la historia por trámite (1.2) están en `historia.py`."""
 from __future__ import annotations
 
 import datetime as dt
@@ -13,6 +14,8 @@ from pathlib import Path
 
 from piezas import excel, rutas
 from piezas import quipux as Q
+
+from . import historia
 
 
 # ------------------------------------------------------------------ búsquedas guardadas
@@ -172,4 +175,15 @@ def guardar_excel(consulta: Q.Consulta, docs: list[dict], recorridos: dict, ruta
                      ["Para", consulta.destinatario], ["Desde", consulta.desde], ["Hasta", consulta.hasta],
                      ["Quipux", url], ["Documentos", len(docs)],
                      ["Hecho", dt.datetime.now().strftime("%d/%m/%Y %H:%M")]])
-    return excel.guardar([excel.Hoja("DOCUMENTOS", cols, filas, amarillas=amarillas), hp, hr, hb], ruta)
+    r = historia.resumen(docs, recorridos, consulta.texto)
+    hres = excel.Hoja("RESUMEN", [("Resumen e historia (armado con la lista de Quipux, sin leer los documentos)", 140)],
+                      [[x] for x in r["parrafos"]] + [[""], [historia.AVISO]])
+    ht = excel.Hoja("TRAMITES", [("N.º", 6), ("Trámite (asunto del primero)", 60), ("Desde", 12), ("Hasta", 12),
+                                 ("Documentos", 11), ("Situación", 50), ("Lo tiene ahora", 34), ("Lo lleva (firma)", 40),
+                                 ("Historia", 110), ("Números", 40)],
+                    [[t.numero, t.titulo, historia.dmy(t.desde), historia.dmy(t.hasta), len(t.docs), t.situacion,
+                      ", ".join(t.lo_tiene) + (f" ({t.area})" if t.area else ""),
+                      ", ".join(f"{n} ({c})" for n, c in t.lleva), "\n".join(t.historia)[:32000],
+                      ", ".join(d.get("numero", "") for d in t.docs)] for t in r["tramites"]],
+                    amarillas={(i, 5) for i, t in enumerate(r["tramites"]) if t in r["pendientes"]})
+    return excel.guardar([hres, ht, excel.Hoja("DOCUMENTOS", cols, filas, amarillas=amarillas), hp, hr, hb], ruta)

@@ -9,7 +9,7 @@ from pathlib import Path
 from PySide6.QtCore import QDate, Qt, QTimer
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDateEdit, QFormLayout, QGroupBox, QHBoxLayout,
                                QHeaderView, QLabel, QLineEdit, QMenu, QPlainTextEdit, QSplitter, QTableWidget,
-                               QTableWidgetItem, QVBoxLayout, QWidget)
+                               QTableWidgetItem, QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
 
 from piezas import cierre, rutas
 from piezas import quipux as Q
@@ -17,7 +17,7 @@ from piezas import ventana_qt as vq
 from piezas.caducidad import Caducidad
 from piezas.diagnostico import Diagnostico
 
-from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, nucleo  # noqa: F401
+from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, historia, nucleo  # noqa: F401
 
 rutas.NOMBRE = NOMBRE
 COLS = [("Fecha", "fecha"), ("Número", "numero"), ("Asunto", "asunto"), ("De (firma)", "de"), ("Para", "para"),
@@ -25,7 +25,8 @@ COLS = [("Fecha", "fecha"), ("Número", "numero"), ("Asunto", "asunto"), ("De (f
 AYUDA = ("Escriba el tema (por ejemplo el nombre del proyecto, del barrio o de la obra) y pulse «Buscar en Quipux». "
          "Se abre una ventana del navegador: entre ahí con SU usuario de Quipux (el programa no ve ni guarda la "
          "clave). Busca en la Búsqueda Avanzada de Quipux, en todas las áreas, año por año (Quipux no deja más de "
-         "12 meses) y trae todas las páginas. Solo lee: no envía, no archiva ni cambia nada.")
+         "12 meses) y trae todas las páginas. Solo lee: no envía, no archiva ni cambia nada. En la pestaña «Resumen e "
+         "historia» sale de qué se habla, quién lleva el tema, quién lo tiene ahora y la historia de cada trámite.")
 
 
 def _texto(d: dict, campo: str) -> str:
@@ -46,6 +47,9 @@ class Ventana(vq.VentanaBase):
         self.url = Q.URL
         self._parcial: list[dict] | None = None
         self._ya_aviso_leido = False
+        self.solo_ids: set | None = None          # «Ver sus documentos» de un trámite del resumen
+        self._resumen: dict | None = None
+        self._resumen_viejo = True
         cierre.al_cerrar(self._cerrar_navegador)
 
         ayuda = QLabel(AYUDA)
@@ -102,6 +106,11 @@ class Ventana(vq.VentanaBase):
         fila.addWidget(self.e_filtro, 1)
         self.l_cuantos = QLabel("")
         fila.addWidget(self.l_cuantos)
+        self.l_tramite = QLabel("")
+        self.l_tramite.setStyleSheet("color:#1f4e78; font-weight:bold")
+        fila.addWidget(self.l_tramite)
+        self.b_todos = self.boton("Ver todos", self.ver_todos, fila, "Vuelve a mostrar todos los documentos.")
+        self.b_todos.setVisible(False)
         self.cuerpo.addLayout(fila)
 
         div = QSplitter(Qt.Orientation.Horizontal)
@@ -139,12 +148,35 @@ class Ventana(vq.VentanaBase):
         div.addWidget(lado)
         div.setStretchFactor(0, 3)
         div.setStretchFactor(1, 1)
-        self.cuerpo.addWidget(div, 1)
+
+        # pestaña «Resumen e historia» (1.2): contexto de lo encontrado, sin IA y sin internet
+        res = QWidget()
+        v = QVBoxLayout(res)
+        v.setContentsMargins(0, 0, 0, 0)
+        self.l_resumen = QLabel("")
+        self.l_resumen.setWordWrap(True)
+        v.addWidget(self.l_resumen)
+        self.t_resumen = QTextBrowser()
+        self.t_resumen.setOpenLinks(False)
+        self.t_resumen.anchorClicked.connect(self._enlace_resumen)
+        v.addWidget(self.t_resumen, 1)
+        fila_r = QHBoxLayout()
+        self.boton("Copiar el resumen", self.copiar_resumen, fila_r,
+                   "Copia el resumen y la historia de cada trámite para pegarlos en Word o en un correo.")
+        self.boton("Guardar en Excel", self.guardar_excel, fila_r, "El Excel trae las hojas RESUMEN y TRAMITES.")
+        fila_r.addStretch(1)
+        v.addLayout(fila_r)
+
+        self.pestanas = QTabWidget()
+        self.pestanas.addTab(div, "Documentos")
+        self.pestanas.addTab(res, "Resumen e historia")
+        self.pestanas.currentChanged.connect(lambda _i: self._pintar_resumen())
+        self.cuerpo.addWidget(self.pestanas, 1)
 
         fila = QHBoxLayout()
         self.boton("Abrir en Quipux", self.abrir_en_quipux, fila,
                    "Abre el documento elegido en la ventana del navegador (Quipux lo marca como «leído»).")
-        self.boton("Ver quién lo tuvo (recorrido)", self.ver_recorrido, fila,
+        self.boton("Ver quién lo tuvo (recorrido)", lambda: self.ver_recorrido(), fila,
                    "Trae el recorrido de los documentos elegidos: quién se lo pasó a quién y qué comentó.")
         self.boton("Guardar en Excel", self.guardar_excel, fila)
         self.boton("Búsquedas anteriores...", self.anteriores, fila)
@@ -194,6 +226,7 @@ class Ventana(vq.VentanaBase):
         self.estado.setText("Abriendo el navegador...")
         con = self._conexion()
         self.consulta, self.docs, self.recorridos, self.problemas = c, [], {}, []
+        self.solo_ids = None
         self.e_filtro.clear()
         self.mostrar()
         self.b_buscar.setEnabled(False)
@@ -242,6 +275,11 @@ class Ventana(vq.VentanaBase):
     # ------------------------------------------------------------------ mostrar
     def mostrar(self, *_):
         self.vista = nucleo.filtrar(self.docs, self.e_filtro.text())
+        if self.solo_ids is not None:
+            self.vista = [d for d in self.vista if d.get("id") in self.solo_ids]
+        self.b_todos.setVisible(self.solo_ids is not None)
+        if self.solo_ids is None:
+            self.l_tramite.setText("")
         self.tabla.setRowCount(len(self.vista))
         for i, d in enumerate(self.vista):
             for j, (_c, campo) in enumerate(COLS):
@@ -258,6 +296,70 @@ class Ventana(vq.VentanaBase):
             for j, v in enumerate((g["persona"], g["firma"], g["recibe"], g["lo_tiene"])):
                 self.t_personas.setItem(i, j, QTableWidgetItem(str(v)))
         self.ver_detalle()
+        self._resumen_viejo = True
+        self._pintar_resumen()
+
+    # ------------------------------------------------------------------ resumen e historia
+    def _pintar_resumen(self):
+        """Solo se arma cuando se está viendo la pestaña (con muchos documentos tarda un poco)."""
+        if self.pestanas.currentIndex() != 1 or not self._resumen_viejo:
+            return
+        if self.ocupado() and len(self.vista) > 300:          # se arma al terminar (con muchos tarda ~1 s)
+            self.l_resumen.setText(f"Van {len(self.vista)} documentos: el resumen se arma al terminar la búsqueda.")
+            return
+        clave = (tuple(d.get("id") or d.get("numero") for d in self.vista),
+                 sum(len(v or []) for v in self.recorridos.values()), self.consulta.texto)
+        if self._resumen is not None and clave == getattr(self, "_clave_resumen", None):
+            self._resumen_viejo = False
+            return
+        self._clave_resumen = clave
+        self._resumen_viejo = False
+        if not self.docs:
+            self._resumen = None
+            self.l_resumen.setText("")
+            self.t_resumen.setPlainText("Primero busque algo (o abra una búsqueda anterior). Aquí sale de qué se "
+                                        "habla, quién lleva el tema, quién lo tiene ahora y la historia de cada "
+                                        "trámite.")
+            return
+        parte = (f"Resumen de los {len(self.vista)} documentos que se ven en la lista (de {len(self.docs)}). "
+                 "Para resumir solo una parte, escriba en «Filtrar lo encontrado».")
+        if len(self.vista) == len(self.docs):
+            parte = (f"Resumen de los {len(self.docs)} documentos encontrados. Para resumir solo una parte, "
+                     "escriba en «Filtrar lo encontrado».")
+        self.l_resumen.setText(parte)
+        self._resumen = historia.resumen(self.vista, self.recorridos, self.consulta.texto)
+        self.t_resumen.setHtml(historia.como_html(self._resumen))
+
+    def _tramite(self, numero: int):
+        for t in (self._resumen or {}).get("tramites", []):
+            if t.numero == numero:
+                return t
+        return None
+
+    def _enlace_resumen(self, url):
+        texto = url.toString()
+        clase, _, num = texto.partition(":")
+        t = self._tramite(int(num)) if num.isdigit() else None
+        if t is None:
+            return
+        if clase == "tramite":
+            self.solo_ids = set(t.ids)
+            self.l_tramite.setText(f"Trámite {t.numero}: {historia.corto(t.titulo, 50)}")
+            self.pestanas.setCurrentIndex(0)
+            self.mostrar()
+        elif clase == "recorrido":
+            self.ver_recorrido(t.docs)
+
+    def ver_todos(self):
+        self.solo_ids = None
+        self.mostrar()
+
+    def copiar_resumen(self):
+        if not self._resumen:
+            return self.aviso("Primero busque algo.")
+        from PySide6.QtWidgets import QApplication
+        QApplication.clipboard().setText(historia.como_texto(self._resumen))
+        self.estado.setText("Resumen copiado: péguelo donde quiera (Ctrl+V).")
 
     def _filtrar_persona(self, fila, _col):
         it = self.t_personas.item(fila, 0)
@@ -291,7 +393,7 @@ class Ventana(vq.VentanaBase):
     def _menu_tabla(self, pos):
         m = QMenu(self)
         m.addAction("Abrir en Quipux", self.abrir_en_quipux)
-        m.addAction("Ver quién lo tuvo (recorrido)", self.ver_recorrido)
+        m.addAction("Ver quién lo tuvo (recorrido)", lambda: self.ver_recorrido())
         m.addAction("Copiar el número", lambda: self._copiar("numero"))
         m.addAction("Copiar el asunto", lambda: self._copiar("asunto"))
         m.exec(self.tabla.viewport().mapToGlobal(pos))
@@ -323,8 +425,8 @@ class Ventana(vq.VentanaBase):
         except Q.QuipuxError as e:
             self.error(str(e))
 
-    def ver_recorrido(self):
-        sel = [d for d in self.elegidos() if d.get("id")]
+    def ver_recorrido(self, docs: list[dict] | None = None):
+        sel = [d for d in (docs if docs else self.elegidos()) if d.get("id")]
         if not sel:
             return self.aviso("Elija uno o varios documentos de la lista.")
         if self.ocupado():
@@ -368,6 +470,7 @@ class Ventana(vq.VentanaBase):
         c = d["consulta"]
         self.consulta, self.docs, self.recorridos = c, d.get("documentos") or [], d.get("recorridos") or {}
         self.problemas, self.ruta_busqueda = d.get("problemas") or [], p
+        self.solo_ids = None
         self.e_texto.setText(c.texto)
         self.e_numero.setText(c.numero)
         self.e_de.setText(c.remitente)
@@ -401,6 +504,7 @@ def diagnostico(silencioso: bool) -> int:
     dg.prueba("Quién aparece más", lambda: nucleo.personas(docs or [])[0]["persona"] == "Persona Uno")
     c = Q.Consulta(texto="proyecto", desde="2099-01-01", hasta="2099-12-31")
     dg.prueba("Guardar Excel", lambda: nucleo.guardar_excel(c, docs or [], {}, tmp / "p.xlsx").exists())
+    dg.prueba("Resumen e historia", lambda: "Persona Uno" in historia.como_texto(historia.resumen(docs or [])))
     dg.prueba("Carpeta de trabajo", lambda: str(rutas.carpeta_trabajo()))
     dg.prueba("Fecha de caducidad", lambda: ULTIMO_DIA)
     return dg.terminar(silencioso)

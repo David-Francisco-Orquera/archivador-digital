@@ -67,7 +67,8 @@ def test_buscar_tema_personas_recorrido_y_excel(tmp_path, monkeypatch):
     assert any(g["persona"] == "Persona Tres" and g["recorrido"] == 1 for g in nucleo.personas(r["documentos"], rec))
     x = nucleo.guardar_excel(c, r["documentos"], rec, tmp_path / "q.xlsx")
     wb = openpyxl.load_workbook(x)
-    assert wb.sheetnames == ["DOCUMENTOS", "PERSONAS", "RECORRIDOS", "BUSQUEDA"]
+    assert wb.sheetnames == ["RESUMEN", "TRAMITES", "DOCUMENTOS", "PERSONAS", "RECORRIDOS", "BUSQUEDA"]
+    assert "31 documento" in wb["RESUMEN"]["A2"].value and wb["TRAMITES"].max_row >= 2
     assert wb["DOCUMENTOS"].max_row == 32 and wb["RECORRIDOS"]["E2"].value == "Persona Tres"
 
 
@@ -99,5 +100,19 @@ def test_diagnostico_y_ventana(monkeypatch):
     assert w.tabla.rowCount() == 1 and w.t_personas.rowCount() >= 2
     w.e_filtro.setText("nada que ver")
     assert w.tabla.rowCount() == 0
+    # 1.2: pestaña «Resumen e historia» y enlace «Ver sus documentos» de un trámite
+    w.e_filtro.setText("")
+    w.docs.append({"id": "2", "numero": "B-2", "fecha": "2099-02-01", "asunto": "Otra cosa distinta aqui", "de": "Tres",
+                   "para": "Uno", "lo_tienen": ["Tres, OTRA"]})
+    w.mostrar()
+    w.pestanas.setCurrentIndex(1)
+    assert "2 documento(s)" in w.t_resumen.toPlainText() and w._resumen and len(w._resumen["tramites"]) == 2
+    from PySide6.QtCore import QUrl
+    n = next(t.numero for t in w._resumen["tramites"] if t.docs[0]["numero"] == "A-1")
+    w._enlace_resumen(QUrl(f"tramite:{n}"))
+    assert w.pestanas.currentIndex() == 0 and w.tabla.rowCount() == 1 and w.b_todos.isVisibleTo(w)
+    w.ver_todos()
+    assert w.tabla.rowCount() == 2
+    w.copiar_resumen()
     w.close()
     app.processEvents()
