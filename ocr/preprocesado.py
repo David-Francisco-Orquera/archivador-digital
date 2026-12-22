@@ -44,6 +44,23 @@ def a_gris(imagen: np.ndarray) -> np.ndarray:
 
 
 # ------------------------- Rotacion 0/90/180/270 -------------------------
+def rotacionOSD(imagen: np.ndarray) -> int | None:
+    """Como detectarRotacionOSD, pero None si OSD NO pudo decidir (p. ej. «Too few characters»:
+    hojas con poco texto, como un sello de recibido o una firma)."""
+    try:
+        info = pytesseract.image_to_osd(imagen)
+    except Exception:
+        return None
+    for linea in info.splitlines():
+        if linea.startswith("Rotate:"):
+            try:
+                rot = int(linea.split(":", 1)[1].strip())
+            except ValueError:
+                return None
+            return rot if rot in (90, 180, 270) else 0
+    return None
+
+
 def detectarRotacionOSD(imagen: np.ndarray) -> int:
     """Devuelve los grados (0/90/180/270) que hay que girar la imagen EN SENTIDO
     HORARIO para enderezarla, segun la linea 'Rotate:' del OSD de Tesseract.
@@ -52,18 +69,54 @@ def detectarRotacionOSD(imagen: np.ndarray) -> int:
     antihorario da 'Rotate: 90' y se endereza girandola 90 grados horario.
     Devuelve 0 si OSD no puede decidir (paginas casi en blanco, etc).
     """
-    try:
-        info = pytesseract.image_to_osd(imagen)
-    except Exception:
+    return rotacionOSD(imagen) or 0
+
+
+def _puntajeLectura(r) -> float:
+    """Qué tan «derecha» se lee una hoja: confianza del OCR por la parte de palabras horizontales
+    (una hoja de lado da palabras más altas que anchas, aunque Tesseract las lea)."""
+    palabras = [w for w in r.palabras if len(w["text"].strip()) >= 3]
+    if not palabras:
+        return 0.0
+    horizontales = sum(w["width"] >= w["height"] for w in palabras)
+    return float(r.confianza_media) * horizontales / len(palabras)
+
+
+def rotacionPorLectura(imagen: np.ndarray, motor) -> int:
+    """Cuando OSD no puede decidir (poco texto): prueba a leer la hoja derecha y girada, y se
+    queda con el giro que se lee claramente mejor (revisión 2026-12-22, error 12). Hojas en
+    blanco: 0. Solo gira si la diferencia es clara; si hay duda, la deja como está."""
+    tinta = float((imagen < 128).mean()) if imagen.size else 0.0
+    if tinta < 0.0005:
         return 0
-    for linea in info.splitlines():
-        if linea.startswith("Rotate:"):
-            try:
-                rot = int(linea.split(":", 1)[1].strip())
-            except ValueError:
-                return 0
-            return rot if rot in (90, 180, 270) else 0
-    return 0
+    base = _puntajeLectura(motor.ocrPagina(imagen))
+    if base >= 75:
+        return 0
+    mejor, mejor_rot = base, 0
+    for rot in (90, 270, 180):
+        p = _puntajeLectura(motor.ocrPagina(aplicarRotacion(imagen, rot)))
+        if p > mejor:
+            mejor, mejor_rot = p, rot
+    return mejor_rot if mejor >= 60 and mejor >= base + 15 else 0
+
+
+def elegirRotacion(gris: np.ndarray, motor, pre: dict) -> int:
+    """Giro (horario) para enderezar la hoja: OSD de Tesseract y, si OSD no decide, la lectura.
+    Mismo criterio en ocr/procesador.py y salida/escaneado.py."""
+    if not pre.get("rotacion_osd", True):
+        return 0
+    rot = rotacionOSD(gris)
+    if rot is None:
+        return rotacionPorLectura(gris, motor) if pre.get("rotacion_por_lectura", True) else 0
+    if rot and pre.get("verificar_rotacion", True):
+        # OSD se equivoca en paginas con poco texto o texto tenue: solo se gira si la pagina
+        # girada se lee claramente mejor. Se mide con _puntajeLectura y no con la confianza sola:
+        # Tesseract lee igual de bien una hoja de lado (90°), y antes eso anulaba el giro.
+        sin_girar = _puntajeLectura(motor.ocrPagina(gris))
+        girada = _puntajeLectura(motor.ocrPagina(aplicarRotacion(gris, rot)))
+        if girada < sin_girar + 5:
+            rot = 0
+    return rot
 
 
 def aplicarRotacion(imagen: np.ndarray, rotacion_horaria: int) -> np.ndarray:

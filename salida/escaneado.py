@@ -154,15 +154,9 @@ def _ocrImagen(gris, config: dict, motor) -> tuple[str, float]:
     imagen ya renderizada; se puede llamar desde varios hilos a la vez."""
     from ocr import preprocesado as pp
     pre = config.get("preprocesado", {})
-    if pre.get("rotacion_osd", True):
-        rot = pp.detectarRotacionOSD(gris)
-        if rot and pre.get("verificar_rotacion", True):
-            sin_girar = motor.ocrPagina(gris).confianza_media
-            girada = motor.ocrPagina(pp.aplicarRotacion(gris, rot)).confianza_media
-            if girada < sin_girar + 5:
-                rot = 0
-        if rot:
-            gris = pp.aplicarRotacion(gris, rot)
+    rot = pp.elegirRotacion(gris, motor, pre)
+    if rot:
+        gris = pp.aplicarRotacion(gris, rot)
     if pre.get("deskew", True):
         ang = pp.medirInclinacion(gris, limite=float(pre.get("limite_inclinacion_grados", 10)))
         if ang:
