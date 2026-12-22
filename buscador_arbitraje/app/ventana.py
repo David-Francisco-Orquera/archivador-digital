@@ -5,8 +5,9 @@ import datetime as dt
 import tempfile
 from pathlib import Path
 
-from PySide6.QtWidgets import (QDialog, QDoubleSpinBox, QHBoxLayout, QLabel, QPushButton, QTableWidget,
-                               QTableWidgetItem, QVBoxLayout)
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDoubleSpinBox, QHBoxLayout, QLabel, QPushButton,
+                               QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
 from piezas import rutas
 from piezas import ventana_qt as vq
@@ -64,6 +65,11 @@ def leer_con_navegador(nav, casa: dict, eventos: list, vivo: bool = False, extra
     return est
 
 
+def clave_arbitraje(a) -> tuple:
+    """Lo que hace única a una surebet entre una búsqueda y la siguiente (aunque la cuota se mueva un poco)."""
+    return (a.evento, a.mercado, tuple((x.resultado, x.casa) for x in a.apuestas))
+
+
 def urls_de_casas(arb) -> tuple[list[str], list[str]]:
     """Páginas (de casas.json) de las casas de una apuesta: (direcciones, casas sin página)."""
     paginas = {c.get("casa"): c.get("pagina", "") for c in lectores.cargar_casas()}
@@ -107,6 +113,8 @@ class Ventana(vq.VentanaBase):
         self.buscando = False
         self.cerrada = False
         self.estado_casas: list[dict] = []
+        self.vistas: set | None = None      # surebets de la búsqueda anterior (para avisar las nuevas)
+        self.nuevas: set = set()
         fila = QHBoxLayout()
         fila.addWidget(QLabel("Monto total a repartir ($):"))
         self.monto = QDoubleSpinBox()
@@ -132,6 +140,23 @@ class Ventana(vq.VentanaBase):
                    tip="Deja esta computadora grabando las cuotas de Ecuador y mandándolas a su servidor")
         fila.addStretch(1)
         self.cuerpo.addLayout(fila)
+        fila2 = QHBoxLayout()
+        self.repetir = QCheckBox("Buscar solo cada")
+        self.repetir.setToolTip("Vuelve a buscar sola cada tantos minutos y suena cuando aparece una surebet nueva")
+        self.repetir.toggled.connect(self._cambio_repetir)
+        fila2.addWidget(self.repetir)
+        self.minutos = QSpinBox()
+        self.minutos.setRange(1, 120)
+        self.minutos.setValue(5)
+        self.minutos.setSuffix(" min")
+        fila2.addWidget(self.minutos)
+        self.proxima = QLabel("")
+        fila2.addWidget(self.proxima)
+        fila2.addStretch(1)
+        self.cuerpo.addLayout(fila2)
+        self.reloj = QTimer(self)
+        self.reloj.setSingleShot(True)
+        self.reloj.timeout.connect(self.buscar)
         aviso = QLabel(AVISO)
         aviso.setWordWrap(True)
         self.cuerpo.addWidget(aviso)
@@ -147,14 +172,35 @@ class Ventana(vq.VentanaBase):
         lectores.cargar_casas()
 
     def buscar(self):
-        if self.buscando:
+        if self.buscando or self.cerrada:
             return
+        self.reloj.stop()
+        self.proxima.setText("")
         self.buscando = True
         self.en_segundo_plano(leer_sin_navegador, al_terminar=self._con_navegador, al_fallar=self._fallo)
 
     def _fallo(self, mensaje):
         self.buscando = False
-        self.error(mensaje)
+        if self.repetir.isChecked():      # buscando solo: el error no se queda esperando un clic
+            self.estado.setText(f"No se pudo buscar ({mensaje[:120]}). Se vuelve a intentar.")
+            self._programar()
+        else:
+            self.error(mensaje)
+
+    def _cambio_repetir(self, activo: bool):
+        if not activo:
+            self.reloj.stop()
+            self.proxima.setText("")
+        elif not self.buscando:
+            self.buscar()
+
+    def _programar(self):
+        """Deja lista la próxima búsqueda si «Buscar solo cada» está marcado."""
+        if not self.repetir.isChecked() or self.cerrada:
+            return
+        self.reloj.start(self.minutos.value() * 60_000)
+        cuando = dt.datetime.now() + dt.timedelta(minutes=self.minutos.value())
+        self.proxima.setText(f"Próxima búsqueda: {cuando:%H:%M}")
 
     def _con_navegador(self, leido):
         """Las casas que se abren en el navegador, una por una (en el hilo de la ventana)."""
@@ -181,14 +227,27 @@ class Ventana(vq.VentanaBase):
         finally:
             if nav is not None:
                 nav.cerrar()
+        if self.cerrada:
             self.buscando = False
-        self.estado.setText("Listo.")
-        self.mostrar((nucleo.buscar_arbitrajes(eventos, monto=self.monto.value(), minimo_pct=self.minimo.value()),
-                      estado))
+            return
+        # Juntar miles de partidos toma unos segundos: en segundo plano, para que la ventana no se congele.
+        monto, minimo = self.monto.value(), self.minimo.value()
+        self.estado.setText(f"Juntando {len(eventos)} partidos entre casas y calculando...")
+
+        def calcular(_t):
+            return nucleo.buscar_arbitrajes(eventos, monto=monto, minimo_pct=minimo)
+
+        def listo(arbs):
+            self.buscando = False
+            self.mostrar((arbs, estado))
+            self._programar()
+        self.en_segundo_plano(calcular, al_terminar=listo, al_fallar=self._fallo)
 
     def closeEvent(self, e):
         super().closeEvent(e)
-        self.cerrada = e.isAccepted()   # la casa que se está leyendo en el navegador se deja de esperar
+        self.cerrada = e.isAccepted()
+        if self.cerrada:
+            self.reloj.stop()   # la casa que se está leyendo en el navegador se deja de esperar
 
     def pedir_persona(self, page, casa: str, motivo: str) -> bool:
         """Muestra el navegador para que la persona confirme ELLA MISMA (edad, términos). Devuelve si sigue."""
@@ -206,16 +265,37 @@ class Ventana(vq.VentanaBase):
         self.casas.setText("  |  ".join(f"{e['casa']}: {e['estado']}"
                                         + (f" ({e['eventos']} partidos)" if e.get("eventos") else "")
                                         for e in self.estado_casas))
+        claves = [clave_arbitraje(a) for a in self.arbitrajes]
+        primera = self.vistas is None
+        self.nuevas = set(claves) - self.vistas if self.vistas is not None else set()
+        self.vistas = set(claves)
         filas = [nucleo.fila(a) for a in self.arbitrajes]
         self.tabla.setRowCount(len(filas))
         for i, f in enumerate(filas):
+            nueva = claves[i] in self.nuevas
             for j, (c, _, _) in enumerate(nucleo.COLUMNAS):
-                it = QTableWidgetItem(str(f[c]))
+                texto = str(f[c])
+                if nueva and c == "ganancia_pct":
+                    texto = "NUEVA  " + texto
+                it = QTableWidgetItem(texto)
                 if f["revisar"]:
                     it.setBackground(vq.AMARILLO)
+                if nueva:
+                    letra = it.font()
+                    letra.setBold(True)
+                    it.setFont(letra)
                 self.tabla.setItem(i, j, it)
         self.tabla.resizeRowsToContents()
-        if not filas:
+        hora_ = dt.datetime.now().strftime("%H:%M")
+        if self.nuevas:
+            QApplication.beep()
+            QApplication.alert(self)        # la ventana parpadea en la barra de tareas
+            self.estado.setText(f"{hora_}: {len(self.nuevas)} surebet(s) NUEVA(S) de {len(filas)}.")
+        elif filas:
+            self.estado.setText(f"{hora_}: {len(filas)} surebet(s)" + ("." if primera else ", ninguna nueva."))
+        elif self.repetir.isChecked():      # buscando solo: sin ventanas que esperen un clic
+            self.estado.setText(f"{hora_}: sin surebets en este momento.")
+        else:
             self.aviso("No se encontraron arbitrajes con esas condiciones en este momento.")
 
     def abrir_casas(self, fila_=None):

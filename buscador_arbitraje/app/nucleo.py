@@ -12,6 +12,7 @@ import datetime as dt
 import re
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
+from functools import lru_cache
 from pathlib import Path
 
 from piezas import excel
@@ -31,7 +32,31 @@ _RELLENO = {"FC", "CF", "SC", "CD", "AC", "UD", "CA", "CLUB", "DE", "DEL", "LA",
             "FK", "SK", "BK", "IF", "SV", "VFB", "VFL", "CS", "SA"}
 # Palabras que distinguen equipos distintos del mismo club: si una la tiene y la otra no, no es el mismo.
 _DISTINTOS = {"U17", "U18", "U19", "U20", "U21", "U23", "SUB", "W", "FEM", "FEMENINO", "WOMEN", "MUJERES",
-              "RESERVAS", "RESERVES", "II", "B"}
+              "RESERVAS", "RESERVES", "II", "B", "ESPORTS", "CYBER", "VIRTUAL"}
+
+# Cada casa escribe el deporte a su modo ("Fútbol", "Football", "soccer_epl", "66"): se lleva a un nombre común
+# para poder juntar sus partidos. Los deportes "parecidos" (fútbol sala, e-sports, playa) quedan aparte.
+DEPORTES = [("FUTBOL", ("SOCCER", "FUTBOL", "FOOTBALL")), ("BALONCESTO", ("BASKETBALL", "BALONCESTO", "BASQUET")),
+            ("TENIS", ("TENNIS", "TENIS")), ("BEISBOL", ("BASEBALL", "BEISBOL")), ("VOLEIBOL", ("VOLLEYBALL", "VOLEI")),
+            ("FUTBOL AMERICANO", ("AMERICANFOOTBALL", "AMERICANO")), ("HOCKEY", ("ICEHOCKEY", "HOCKEY")),
+            ("MMA", ("MMA", "UFC")), ("BOXEO", ("BOXING", "BOXEO"))]
+_OTRO_DEPORTE = ("SALA", "FUTSAL", "ESPORT", "CYBER", "VIRTUAL", "PLAYA", "BEACH", "MESA", "TABLE", "FIFA", "EFOOT",
+                 "EBASKET", "SIMULA", "PADEL", "INDOOR")
+ALTENAR_DEPORTES = {66: "Fútbol", 67: "Baloncesto", 68: "Tenis"}   # ids de deporte de Altenar (#/sport/66)
+
+
+@lru_cache(maxsize=512)
+def deporte_comun(texto: str) -> str:
+    """'Fútbol', 'Football' y 'soccer_epl' -> 'FUTBOL'. Lo que no se reconoce queda como está (en mayúsculas)."""
+    k = clave(str(texto or "")).replace(" ", "").replace("-", "").replace("_", "")
+    if k.isdigit() and int(k) in ALTENAR_DEPORTES:
+        k = clave(ALTENAR_DEPORTES[int(k)])
+    if any(x in k for x in _OTRO_DEPORTE):
+        return clave(str(texto or ""))
+    for nombre, pistas in reversed(DEPORTES):       # "americanfootball" antes que "football"
+        if any(k.startswith(x) or x in k for x in pistas):
+            return nombre
+    return clave(str(texto or ""))
 
 
 @dataclass
@@ -65,11 +90,13 @@ def tipo_mercado(mercado: str) -> str:
 
 
 # ---------------------------------------------------------------- emparejar partidos
+@lru_cache(maxsize=50000)
 def nombre_equipo(t: str) -> str:
     palabras = [p for p in clave(t).split() if p not in _RELLENO]
     return " ".join(palabras) or clave(t)
 
 
+@lru_cache(maxsize=200000)
 def parecido_equipo(a: str, b: str) -> float:
     a, b = nombre_equipo(a), nombre_equipo(b)
     if not a or not b:
@@ -81,20 +108,36 @@ def parecido_equipo(a: str, b: str) -> float:
         return 0.0
     if pa <= pb or pb <= pa:          # "Barcelona" y "Barcelona Guayaquil"
         return 0.9
-    return SequenceMatcher(None, a, b).ratio()
+    sm = SequenceMatcher(None, a, b)
+    rapido = sm.real_quick_ratio()   # tope rápido: si ni así se parecen, no hace falta la cuenta completa
+    if rapido < 0.6:
+        return rapido
+    rapido = sm.quick_ratio()
+    return rapido if rapido < 0.6 else sm.ratio()
+
+
+def comparar(a: Evento, b: Evento, minimo: float = 0.8, minutos: int = 45) -> tuple[str, float]:
+    """('igual' | 'girado' | '', qué tan parecidos son de 0 a 1)."""
+    if a.inicio and b.inicio and abs((a.inicio - b.inicio).total_seconds()) > minutos * 60:
+        return "", 0.0
+    if a.deporte and b.deporte and deporte_comun(a.deporte) != deporte_comun(b.deporte):
+        return "", 0.0
+    igual = parecido_equipo(a.local, b.local)
+    if igual >= minimo:
+        igual = min(igual, parecido_equipo(a.visita, b.visita))
+    girado = parecido_equipo(a.local, b.visita)
+    if girado >= minimo:
+        girado = min(girado, parecido_equipo(a.visita, b.local))
+    if igual >= minimo and igual >= girado:
+        return "igual", igual
+    if girado >= minimo:
+        return "girado", girado
+    return "", 0.0
 
 
 def mismo_partido(a: Evento, b: Evento, minimo: float = 0.8, minutos: int = 45) -> str:
     """'' si no es el mismo; 'igual' si coincide; 'girado' si una casa puso local/visita al revés."""
-    if a.inicio and b.inicio and abs((a.inicio - b.inicio).total_seconds()) > minutos * 60:
-        return ""
-    if a.deporte and b.deporte and clave(a.deporte) != clave(b.deporte):
-        return ""
-    if min(parecido_equipo(a.local, b.local), parecido_equipo(a.visita, b.visita)) >= minimo:
-        return "igual"
-    if min(parecido_equipo(a.local, b.visita), parecido_equipo(a.visita, b.local)) >= minimo:
-        return "girado"
-    return ""
+    return comparar(a, b, minimo, minutos)[0]
 
 
 @dataclass
@@ -109,23 +152,51 @@ class Grupo:
         return [e.casa for e in self.eventos]
 
 
+_VENTANA = 45 * 60      # segundos: hasta cuánto puede diferir la hora del mismo partido entre casas
+
+
+def _franja(e: Evento) -> int | None:
+    return int(e.inicio.timestamp() // _VENTANA) if e.inicio else None
+
+
 def agrupar(eventos: list[Evento]) -> list[Grupo]:
-    """Junta el mismo partido de casas distintas. Solo devuelve los que están en 2 casas o más."""
+    """Junta el mismo partido de casas distintas. Solo devuelve los que están en 2 casas o más.
+    Cada partido va al grupo MÁS parecido (no al primero que se le parezca), y solo se compara con los partidos
+    del mismo deporte y de una hora cercana: así miles de partidos se juntan en segundos (la 1.8 tardaba)."""
     grupos: list[Grupo] = []
+    por_franja: dict[tuple[str, int | None], list[Grupo]] = {}
+    sin_deporte: list[Grupo] = []          # grupos cuyo partido no dice el deporte: se comparan con todos
+
+    def candidatos(ev: Evento):
+        dep, f = deporte_comun(ev.deporte) if ev.deporte else "", _franja(ev)
+        if not dep or f is None:           # sin deporte o sin hora: se compara con todos (pocos casos)
+            return grupos
+        vistos = []
+        for k in ((dep, f - 1), (dep, f), (dep, f + 1), (dep, None)):
+            vistos += por_franja.get(k, [])
+        return vistos + [g for g in sin_deporte if g not in vistos]
+
     for ev in eventos:
-        puesto = False
-        for g in grupos:
+        mejor, como_mejor, puntos = None, "", 0.0
+        for g in candidatos(ev):
             if ev.casa in g.casas:
                 continue
-            como = mismo_partido(g.base, ev)
-            if como:
-                g.eventos.append(ev)
-                if como == "girado":
-                    g.girados.add(len(g.eventos) - 1)
-                puesto = True
-                break
-        if not puesto:
-            grupos.append(Grupo(base=ev, eventos=[ev]))
+            como, p = comparar(g.base, ev)
+            if como and p > puntos:
+                mejor, como_mejor, puntos = g, como, p
+                if p >= 1.0:
+                    break
+        if mejor is not None:
+            mejor.eventos.append(ev)
+            if como_mejor == "girado":
+                mejor.girados.add(len(mejor.eventos) - 1)
+            continue
+        g = Grupo(base=ev, eventos=[ev])
+        grupos.append(g)
+        if ev.deporte:
+            por_franja.setdefault((deporte_comun(ev.deporte), _franja(ev)), []).append(g)
+        else:
+            sin_deporte.append(g)
     return [g for g in grupos if len(set(g.casas)) >= 2]
 
 

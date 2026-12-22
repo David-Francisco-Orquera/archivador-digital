@@ -181,8 +181,9 @@ def test_busqueda_completa_en_segundo_plano(tmp_path, monkeypatch):
         QCoreApplication.processEvents()
     QCoreApplication.processEvents()
     assert errores == []
-    assert v.estado.text() == "Listo."
+    assert "1 surebet" in v.estado.text()
     assert v.tabla.rowCount() == 1
+    assert not v.buscando
     v.close()
 
 
@@ -489,3 +490,83 @@ def test_leer_con_navegador_otros_deportes(tmp_path, monkeypatch):
     est = ventana.leer_con_navegador(nav, casa, eventos, extras=False)
     assert "otros deportes" not in est["detalle"]
     lectores._memoria.clear()
+
+
+# ---------------------------------------------------------------- 1.9
+def test_deporte_comun_junta_nombres_de_cada_casa():
+    assert {nucleo.deporte_comun(x) for x in ("Fútbol", "Football", "soccer_epl", "Futbol", "66")} == {"FUTBOL"}
+    assert nucleo.deporte_comun("Basketball") == nucleo.deporte_comun("Baloncesto") == "BALONCESTO"
+    assert nucleo.deporte_comun("American Football") == "FUTBOL AMERICANO"
+    # parecidos pero distintos: no se mezclan con el fútbol de verdad
+    for otro in ("Fútbol sala", "Futsal", "eSports FIFA", "E-Football", "Fútbol playa", "Cyber Football"):
+        assert nucleo.deporte_comun(otro) != "FUTBOL", otro
+
+
+def test_casas_con_nombre_de_deporte_distinto_si_se_juntan():
+    a = ev("A", "Uno", "Dos", {"1X2": {"1": 2.6, "X": 3.1, "2": 2.7}}, deporte="Fútbol")
+    b = ev("B", "Uno", "Dos", {"1X2": {"1": 2.2, "X": 3.8, "2": 3.3}}, deporte="Football")
+    assert len(nucleo.buscar_arbitrajes([a, b])) == 1
+    c = ev("C", "Uno", "Dos", {"1X2": {"1": 2.2, "X": 3.8, "2": 3.3}}, deporte="eSports FIFA")
+    assert nucleo.buscar_arbitrajes([a, c]) == []
+
+
+def test_altenar_sin_lista_de_deportes_usa_el_id():
+    datos = dict(ALTENAR_CAPTURA)
+    datos.pop("sports")
+    assert lectores.leer_altenar_json(datos, "X")[0].deporte == "Fútbol"
+
+
+def test_agrupar_elige_el_partido_mas_parecido():
+    """La 1.8 metía el partido en el PRIMER grupo que se le pareciera; ahora va al más parecido."""
+    a1 = ev("A", "Barcelona", "Emelec", {"1X2": {"1": 2, "X": 3, "2": 4}})
+    a2 = ev("A", "Barcelona Guayaquil", "Emelec", {"1X2": {"1": 2, "X": 3, "2": 4}})
+    b = ev("B", "Barcelona Guayaquil", "Emelec", {"1X2": {"1": 2, "X": 3, "2": 4}})
+    grupos = nucleo.agrupar([a1, a2, b])
+    assert len(grupos) == 1 and grupos[0].base is a2
+
+
+def test_agrupar_miles_de_partidos_rapido():
+    import random
+    import time
+    random.seed(3)
+    pal = ["Real", "Atletico", "Deportivo", "Union", "Sporting", "Independiente", "Racing", "Olimpia", "Nacional",
+           "Liverpool", "Emelec", "Aucas", "Macara", "Cuenca", "Quito", "City", "United", "Rovers"]
+    equipos = [" ".join(random.sample(pal, 2)) + f" {i}" for i in range(2000)]
+    eventos = []
+    for p in range(800):
+        inicio = FUTURO + dt.timedelta(minutes=15 * random.randint(0, 300))
+        for casa in random.sample("ABCDEFG", 4):
+            eventos.append(ev(casa, equipos[2 * p], equipos[2 * p + 1], {"1X2": {"1": 2, "X": 3, "2": 4}}, inicio))
+    random.shuffle(eventos)
+    t0 = time.perf_counter()
+    grupos = nucleo.agrupar(eventos)
+    assert len(grupos) == 800 and all(len(g.eventos) == 4 for g in grupos)
+    assert time.perf_counter() - t0 < 5          # la 1.8 tardaba unas 10 veces más
+
+
+def test_buscar_solo_marca_las_nuevas_y_no_abre_avisos(tmp_path, monkeypatch):
+    monkeypatch.setenv("BUSCADOR_DE_ARBITRAJE_DATOS", str(tmp_path / "trabajo"))
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from app import ventana
+    _app = QApplication.instance() or QApplication([])  # noqa: F841
+    avisos = []
+    monkeypatch.setattr(ventana.Ventana, "aviso", lambda self, texto, *a, **k: avisos.append(texto))
+    v = ventana.Ventana()
+    a = ev("A", "Uno", "Dos", {"1X2": {"1": 2.6, "X": 3.1, "2": 2.7}})
+    b = ev("B", "Uno", "Dos", {"1X2": {"1": 2.2, "X": 3.8, "2": 3.3}})
+    c = ev("A", "Tres", "Cuatro", {"GANADOR": {"1": 2.2, "2": 1.6}})
+    d = ev("B", "Tres", "Cuatro", {"GANADOR": {"1": 1.6, "2": 2.0}})
+    v.mostrar((nucleo.buscar_arbitrajes([a, b]), []))
+    assert v.nuevas == set()                     # la primera búsqueda no marca nada como nuevo
+    v.mostrar((nucleo.buscar_arbitrajes([a, b, c, d]), []))
+    assert len(v.nuevas) == 1 and "NUEVA" in "".join(v.tabla.item(i, 0).text() for i in range(v.tabla.rowCount()))
+    v.repetir.blockSignals(True)
+    v.repetir.setChecked(True)
+    v.repetir.blockSignals(False)
+    v.mostrar(([], []))
+    assert avisos == [] and "sin surebets" in v.estado.text()
+    v._programar()
+    assert v.reloj.isActive() and "Próxima" in v.proxima.text()
+    v.close()
+    assert not v.reloj.isActive()
