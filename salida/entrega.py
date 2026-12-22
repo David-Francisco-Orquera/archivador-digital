@@ -2427,7 +2427,7 @@ def pdfsIlegibles(archivos: list[Path]) -> list[tuple[Path, str]]:
             continue
         try:
             if p.stat().st_size == 0:
-                malos.append((p, "está vacío (0 KB)"))
+                malos.append((p, "está vacío, 0 KB"))
                 continue
             with fitz.open(str(p)) as d:
                 if d.needs_pass:
