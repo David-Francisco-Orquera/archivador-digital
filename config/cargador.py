@@ -23,6 +23,7 @@ VALORES_DEFECTO = {
         "deskew": True,
         "rotacion_osd": True,
         "verificar_rotacion": True,
+        "rotacion_por_lectura": True,   # si OSD no decide (poco texto), se prueba leyendo
         "eliminar_ruido": True,
         "binarizacion_adaptativa": True,
         "limite_inclinacion_grados": 10,

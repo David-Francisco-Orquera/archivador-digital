@@ -117,19 +117,11 @@ def procesarPagina(pagina: "fitz.Page", indice: int, config: dict, motor: MotorO
 
     color = preprocesado.rasterizarPagina(pagina, dpi, color=True)
     gris = preprocesado.a_gris(color)
-    if pre.get("rotacion_osd", True):
-        rot = preprocesado.detectarRotacionOSD(gris)
-        if rot and pre.get("verificar_rotacion", True):
-            # OSD se equivoca en paginas con poco texto o texto tenue: solo se
-            # gira si el OCR de la pagina girada es claramente mejor.
-            sin_girar = motor.ocrPagina(gris).confianza_media
-            girada = motor.ocrPagina(preprocesado.aplicarRotacion(gris, rot)).confianza_media
-            if girada < sin_girar + 5:
-                rot = 0
-        if rot:
-            gris = preprocesado.aplicarRotacion(gris, rot)
-            color = preprocesado.aplicarRotacion(color, rot)
-            res.rotacion_aplicada = rot
+    rot = preprocesado.elegirRotacion(gris, motor, pre)   # OSD y, si no decide, la lectura
+    if rot:
+        gris = preprocesado.aplicarRotacion(gris, rot)
+        color = preprocesado.aplicarRotacion(color, rot)
+        res.rotacion_aplicada = rot
     if pre.get("deskew", True):
         angulo = preprocesado.medirInclinacion(
             gris, limite=float(pre.get("limite_inclinacion_grados", 10)))

@@ -558,8 +558,13 @@ def quitarInformes(archivos: list[Path], informe: Path | None = None,
     return buenos, fuera
 
 
+class EntregaDetenida(Exception):
+    """El usuario pulsó Detener mientras se creaba la carpeta de entrega."""
+
+
 class LectorGrandes:
     """Lee (una sola vez y con cache de OCR) los PDF grandes y los separa en documentos."""
+    cancelado = None   # función: True si el usuario pulsó Detener
 
     def __init__(self, config: dict | None, cache_ruta, avance, esperar_ocr: bool = True):
         self.config = config
@@ -584,6 +589,7 @@ class LectorGrandes:
                 self.cache = CacheOcr(Path(self.cache_ruta) if self.cache_ruta else None)
             faltan: list[int] = []
             self.leidas[pdf] = textoPaginas(pdf, self.config, self.cache, avance=self.avance,
+                                            cancelado=self.cancelado,
                                             etiqueta=f"Leyendo {pdf.name} para buscar el documento: ",
                                             sin_ocr=not self.esperar_ocr, faltan=faltan)
             if faltan:
@@ -627,6 +633,7 @@ class LectorGrandes:
                 self.cache = CacheOcr(Path(self.cache_ruta) if self.cache_ruta else None)
             faltan: list[int] = []
             leidas = textoPaginas(pdf, self.config, self.cache, avance=self.avance, solo=list(paginas),
+                                  cancelado=self.cancelado,
                                   etiqueta=f"Leyendo {pdf.name} para separar sus documentos: ",
                                   sin_ocr=not self.esperar_ocr, faltan=faltan)
             if faltan:
@@ -1736,8 +1743,11 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                  incluir_escaneos_fisicos: bool = False, config: dict | None = None,
                  cache_ruta: str | Path | None = None,
                  informe_final: str | Path | None = None, actualizar: bool = True,
-                 memoria=None, esperar_ocr: bool = True) -> dict:
-    """Crea la carpeta de entrega y el informe. `destino` es la carpeta nueva
+                 memoria=None, esperar_ocr: bool = True, cancelado=None) -> dict:
+    """Crea la carpeta de entrega y el informe. `cancelado()` True = el usuario pulsó Detener: se
+    para en el documento siguiente, se borra SOLO la carpeta a medio armar (copias que hizo el
+    programa; los originales y la carpeta de entrega anterior quedan como estaban) y se lanza
+    EntregaDetenida. `destino` es la carpeta nueva
     (si ya existe se usa otro nombre con _2, _3...). `avance(texto)` opcional.
     Los documentos marcados FISICO en el indice no se copian, salvo que
     `incluir_escaneos_fisicos` sea True y ya exista su escaneo.
@@ -1790,6 +1800,7 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
     buscador.manuales = set(manuales)
     buscador.huellas = huellas
     lector = LectorGrandes(config, cache_ruta, avance, esperar_ocr=esperar_ocr)
+    lector.cancelado = cancelado
     marcador = _Marcador(informe_final, convenio, config, avance) if informe_final else None
     if marcador is not None and not esperar_ocr:
         marcador.sin_ocr = True   # sin esperar OCR: solo se marcan hojas que ya tienen texto
@@ -1803,6 +1814,16 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
     orden = sorted(enumerate(entradas), key=lambda t: (-_orden(t[1]).toordinal(), t[0]))
     ancho = max(2, len(str(len(orden))))
     destino.mkdir(parents=True)
+
+    def _parar():   # Detener (revisión 2026-12-22, error 11)
+        if cancelado is not None and cancelado():
+            if lector.cache is not None:
+                lector.cache.guardar()   # lo ya leído con OCR no se pierde
+            shutil.rmtree(destino, ignore_errors=True)
+            raise EntregaDetenida(
+                "Se detuvo. No se cambió nada: la carpeta a medio armar se borró"
+                + (f" y «{carpeta_final.name}» quedó como estaba." if carpeta_final != destino
+                   else ".") + " Lo ya leído de los escaneados se guardó; la próxima vez va más rápido.")
     resultados: list[Resultado] = []
     usados: set[str] = set()
     usados_origen: set[Path] = set()
@@ -1811,6 +1832,7 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
     capas = 0  # hojas escaneadas que quedaron con texto buscable (OCR guardado)
     numero = 0  # solo cuentan los documentos que si se copian (sin huecos)
     for pos, (_, ent) in enumerate(orden, start=1):
+        _parar()
         avance(f"Documento {pos} de {len(orden)}: {ent.documento[:60]}")
         if _RE_PROCESO.match(ent.documento or ""):
             # índice viejo con filas «Proceso …»: un proceso no es un documento (David 2026-12-07)
@@ -2137,6 +2159,7 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
     # el 01 es el documento más reciente y el último el más antiguo, ya con la fecha final
     _renumerar(destino, resultados, ancho)
 
+    _parar()
     avance("Armando el índice en PDF con enlaces…")
     indice_pdf = escribirIndicePdf(destino, resultados, convenio, indice)
 

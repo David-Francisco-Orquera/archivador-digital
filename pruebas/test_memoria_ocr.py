@@ -194,7 +194,7 @@ def _ocrFalso(monkeypatch, llamadas):
             return Res()
 
     monkeypatch.setattr(procesador, "MotorOCR", Motor)
-    monkeypatch.setattr(procesador.preprocesado, "detectarRotacionOSD", lambda g: 0)
+    monkeypatch.setattr(procesador.preprocesado, "rotacionOSD", lambda g: 0)
 
 
 def test_pantalla1_original_bloqueado_no_repite_ocr(tmp_path, monkeypatch):

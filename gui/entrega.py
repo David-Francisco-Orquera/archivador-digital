@@ -3,6 +3,7 @@ con los documentos que pide un indice (.docx/.xlsx), del mas reciente al mas
 antiguo. Solo COPIA archivos; los originales no se tocan (salida/entrega.py)."""
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, QThread, QUrl, Signal
@@ -18,7 +19,7 @@ from ocr.memoria_ocr import rutaCache
 from gui.herramientas_comun import guardar_json, leer_json, ponerTexto, rutaPaso
 
 from salida.entrega import (CITA_INDIRECTA, ESTADOS_ORDEN, EXTRAIDO, EXTRAIDO_REVISAR, FISICO, NO_ADENTRO, NO_COINCIDE,
-                            crearEntrega, leerIndice, nombreSugerido, resumenFinal, revisionAnterior,
+                            EntregaDetenida, crearEntrega, leerIndice, nombreSugerido, resumenFinal, revisionAnterior,
                             textoAvance)
 
 COLOR = {"Copiado": "#2E7D32", "Copiado - revisar": "#EF6C00", "No encontrado": "#C62828",
@@ -80,12 +81,14 @@ class _Trabajo(QObject):
     avance = Signal(str)
     terminado = Signal(object)
     fallo = Signal(str)
+    detenido = Signal(str)
 
     def __init__(self, indice, carpetas, destino, incluir, escaneos, informe_final=None,
                  esperar_ocr=True):
         super().__init__()
         self.args = (indice, carpetas, destino, incluir, escaneos, informe_final)
         self.esperar_ocr = esperar_ocr
+        self.parar = threading.Event()
 
     def ejecutar(self):
         try:
@@ -95,8 +98,11 @@ class _Trabajo(QObject):
                              config=cargarConfig(),
                              cache_ruta=str(rutaCache()),
                              informe_final=informe_final,
-                             memoria=_memoria(), esperar_ocr=self.esperar_ocr)
+                             memoria=_memoria(), esperar_ocr=self.esperar_ocr,
+                             cancelado=self.parar.is_set)
             self.terminado.emit(r)
+        except EntregaDetenida as e:
+            self.detenido.emit(str(e))
         except Exception as e:  # se muestra al usuario
             self.fallo.emit(str(e))
 
@@ -222,6 +228,13 @@ class PantallaEntrega(QWidget):
         self.b_crear.clicked.connect(self._crear)
         self.e_nombre.textChanged.connect(lambda _: self._revisarAnterior())
         self.e_destino.textChanged.connect(lambda _: self._revisarAnterior())
+        # Detener (revisión 2026-12-22, error 11): para en el documento siguiente y no deja nada a medias
+        self.b_detener = _boton("Detener")
+        self.b_detener.setToolTip("Para en el documento siguiente. No se cambia nada: la carpeta a "
+                                  "medio armar se borra y la de antes queda como estaba.")
+        self.b_detener.setEnabled(False)
+        self.b_detener.clicked.connect(self._detener)
+        fila4.addWidget(self.b_detener)
         fila4.addWidget(self.b_crear)
         v.addLayout(fila4)
 
@@ -446,18 +459,35 @@ class PantallaEntrega(QWidget):
         self.trabajo.avance.connect(self.lbl.setText)
         self.trabajo.terminado.connect(self._alTerminar)
         self.trabajo.fallo.connect(self._alFallar)
+        self.trabajo.detenido.connect(self._alDetener)
         self.trabajo.terminado.connect(self.hilo.quit)
         self.trabajo.fallo.connect(self.hilo.quit)
+        self.trabajo.detenido.connect(self.hilo.quit)
         self.hilo.finished.connect(self.trabajo.deleteLater)
+        self.b_detener.setEnabled(True)
         self.hilo.start()
 
+    def _detener(self):
+        if self.ocupado() and getattr(self, "trabajo", None) is not None:
+            self.trabajo.parar.set()
+            self.b_detener.setEnabled(False)
+            self.lbl.setText("Deteniendo… (termina el documento que está copiando)")
+
+    def _alDetener(self, msg: str):
+        self.b_detener.setEnabled(False)
+        self.b_crear.setEnabled(True)
+        self.b_crear_indice.setEnabled(True)
+        self.lbl.setText(msg)
+
     def _alFallar(self, msg: str):
+        self.b_detener.setEnabled(False)
         self.b_crear.setEnabled(True)
         self.b_crear_indice.setEnabled(True)
         self.lbl.setText("")
         QMessageBox.critical(self, "No se pudo crear la entrega", msg)
 
     def _alTerminar(self, r: dict):
+        self.b_detener.setEnabled(False)
         self.b_crear.setEnabled(True)
         self.b_crear_indice.setEnabled(True)
         self.ultimo = r
