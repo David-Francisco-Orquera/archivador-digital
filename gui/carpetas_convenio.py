@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 from config.cargador import cargarConfig
 from gui.barra_archivos import BarrasArchivos
 from ocr.memoria_ocr import rutaCache
-from gui.herramientas_comun import ponerTexto
+from gui.herramientas_comun import ponerTexto, ponerPrincipal, masOpciones
 from gui.herramientas_comun import guardar_json, leer_json
 from salida import carpeta_convenio as cc
 
@@ -30,8 +30,8 @@ COLOR = {cc.YA_ESTA: "#2E7D32", cc.CUARENTENA_ACCION: "#C62828", cc.SEPARAR: "#1
 
 
 GRUPO_SELECCION = "Las filas seleccionadas"
-GRUPOS = ["Todo", "Cuarentena (todos los repetidos)", "Cuarentena: solo archivos idénticos",
-          "Cuarentena: solo «mismo contenido»", "Separar", "Mover", "Copiar", cc.QUITAR_VACIA,
+GRUPOS = ["Todo", "Apartar (todos los repetidos)", "Apartar: solo archivos idénticos",
+          "Apartar: solo «mismo contenido»", "Separar", "Mover", "Copiar", cc.QUITAR_VACIA,
           "Lo aprendido", GRUPO_SELECCION]
 
 
@@ -41,7 +41,7 @@ def enGrupo(a, grupo: str) -> bool:
         return True
     if grupo == "Lo aprendido":
         return "aprendido" in a.motivo or "antes lo" in a.motivo
-    if grupo.startswith("Cuarentena"):
+    if grupo.startswith("Apartar"):
         if a.tipo != cc.CUARENTENA_ACCION:
             return False
         if "idénticos" in grupo:
@@ -128,19 +128,19 @@ class PantallaCarpetas(QWidget):
         self.inventarios: list[cc.Inventario] = []
         self.general: Path | None = None
         v = QVBoxLayout(self)
-        titulo = QLabel("Ordenar carpetas de convenio")
+        titulo = QLabel("Ordenar carpeta del convenio")
         titulo.setObjectName("titulo")
         v.addWidget(titulo)
         ayuda = QLabel(
-            "Elija la carpeta de un convenio (ej. 33-PSM-2020_AMBUQUI) o la carpeta CONVENIOS entera y pulse "
-            "Revisar: dice qué tiene cada convenio y dónde, qué falta del checklist A01-A13 y qué está repetido "
-            "(Excel de inventario en 00_CONTROL), y propone cómo dejarla ordenada: todos los documentos en "
-            "01_HABILITANTES (separados de los escaneados grandes), el Excel maestro en 00_CONTROL, fotos en "
-            "06_CAMPO, informes e índices en 09_INFORME_CIERRE y lo repetido a cuarentena. Con «Cruzar "
-            "documentos nuevos» compara lo que llegó con lo que ya tiene. También quita carpetas vacías, encuentra "
-            "Word/Excel/fotos repetidos y APRENDE: dónde guarda usted cada cosa y lo que deja sin marcar. Para "
-            "carpetas viejas, revise CONVENIOS entera y use «Aplicar en todos los convenios». Solo se hace lo que "
-            "usted marque, y se puede deshacer.")
+            "Elija la carpeta del convenio y pulse «Revisar»: verá qué hay, qué falta de la lista de "
+            "requisitos (A01 a A13) y a dónde va cada archivo. Solo se hace lo que usted marque, y se puede "
+            "deshacer.")
+        ayuda.setToolTip(
+            "Propone: documentos en 01_HABILITANTES (separados de los escaneados grandes), el Excel maestro en "
+            "00_CONTROL, fotos en 06_CAMPO, informes e índices en 09_INFORME_CIERRE y lo repetido a una "
+            "carpeta de apartados (se puede devolver). Con «Cruzar documentos nuevos» compara lo que llegó "
+            "con lo que ya tiene. Aprende dónde guarda usted cada cosa. Para carpetas viejas: elija CONVENIOS "
+            "entera y use «Más opciones › Aplicar en todos los convenios».")
         ayuda.setWordWrap(True)
         v.addWidget(ayuda)
 
@@ -169,7 +169,7 @@ class PantallaCarpetas(QWidget):
 
         self.t_conv = QTableWidget(0, 7)
         self.t_conv.setHorizontalHeaderLabels(["Convenio", "PDF", "Págs.", "Documentos", "Repetidos",
-                                               "Falta del checklist", "En cuarentena"])
+                                               "Falta de la lista", "Apartados"])
         h = self.t_conv.horizontalHeader()
         h.setSectionResizeMode(QHeaderView.ResizeToContents)
         h.setSectionResizeMode(5, QHeaderView.Stretch)
@@ -184,7 +184,7 @@ class PantallaCarpetas(QWidget):
         fila_n = QHBoxLayout()
         self.lbl_prop = QLabel("Propuesta para el convenio elegido:")
         fila_n.addWidget(self.lbl_prop, 1)
-        self.c_financiero = QCheckBox("Lo nuevo es un expediente de Financiero (guardarlo entero en 05)")
+        self.c_financiero = QCheckBox("Lo nuevo es de Financiero (va entero a 05)")
         fila_n.addWidget(self.c_financiero)
         self.b_nuevos = _boton("Cruzar documentos nuevos…")
         self.b_nuevos.setEnabled(False)
@@ -229,12 +229,18 @@ class PantallaCarpetas(QWidget):
         self.b_todos = _boton("Aplicar en todos los convenios…")
         self.b_todos.setToolTip("Para carpetas viejas: aplica lo marcado en todos los convenios revisados a la vez")
         self.b_deshacer = _boton("Deshacer el último orden")
-        self.b_devolver = _boton("Devolver la cuarentena")
-        self.b_borrar = _boton("Borrar la cuarentena para siempre…")
+        self.b_devolver = _boton("Devolver lo apartado")
+        self.b_borrar = _boton("Borrar lo apartado para siempre…")
         for x in (self.b_excel, self.b_abrir, self.b_aplicar, self.b_todos, self.b_deshacer, self.b_devolver,
                   self.b_borrar):
             x.setEnabled(False)
+        # lo poco usado, en «Más opciones» (revisión 2026-12-22: 7 botones en fila no cabían)
+        for x in (self.b_excel, self.b_abrir):
             fila2.addWidget(x)
+        fila2.addStretch()
+        fila2.addWidget(masOpciones([self.b_todos, self.b_deshacer, self.b_devolver, self.b_borrar]))
+        fila2.addWidget(self.b_aplicar)
+        ponerPrincipal(self.b_aplicar, False)   # el azul es «Revisar» hasta que haya propuesta
         self.b_excel.clicked.connect(lambda: self._actual() and self._actual().excel
                                      and self._abrir(self._actual().excel))
         self.b_abrir.clicked.connect(lambda: self._actual() and self._abrir(self._actual().carpeta))
@@ -418,7 +424,8 @@ class PantallaCarpetas(QWidget):
         for a in acciones:
             i = self.t_prop.rowCount()
             self.t_prop.insertRow(i)
-            texto = a.tipo if a.tipo != cc.SEPARAR else f"Separar págs. {cc.rangos([p + 1 for p in a.paginas])}"
+            texto = ("Apartar (repetido)" if a.tipo == cc.CUARENTENA_ACCION else a.tipo) if a.tipo != cc.SEPARAR \
+                else f"Separar págs. {cc.rangos([p + 1 for p in a.paginas])}"
             for col, val in enumerate([texto, a.origen, a.destino or "—", a.motivo]):
                 it = QTableWidgetItem(val)
                 it.setToolTip(val)
@@ -440,7 +447,11 @@ class PantallaCarpetas(QWidget):
         for b in (self.b_marcar, self.b_desmarcar):
             b.setEnabled(any(a.tipo != cc.YA_ESTA for a in acciones))
         self._contarMarcadas()
-        self.b_aplicar.setEnabled(any(a.tipo != cc.YA_ESTA for a in acciones))
+        hay_que_hacer = any(a.tipo != cc.YA_ESTA for a in acciones)
+        self.b_aplicar.setEnabled(hay_que_hacer)
+        # un solo azul: «Aplicar» cuando hay propuesta, si no «Revisar»
+        ponerPrincipal(self.b_aplicar, hay_que_hacer)
+        ponerPrincipal(self.b_revisar, not hay_que_hacer)
         self.b_todos.setEnabled(len(self.inventarios) > 1 and any(
             a.tipo != cc.YA_ESTA for x in self.inventarios for a in getattr(x, "propuesta", [])))
         self.b_deshacer.setEnabled(bool(inv and cc.hayOrdenParaDeshacer(inv.carpeta)))
@@ -505,7 +516,7 @@ class PantallaCarpetas(QWidget):
         r = self._aplicarInv(inv)
         if r is None:
             return
-        msg = (f"Hecho: {len(r['hechas'])} cosa(s) ordenadas y {len(r['cuarentena'])} archivo(s) a cuarentena. "
+        msg = (f"Hecho: {len(r['hechas'])} cosa(s) ordenadas y {len(r['cuarentena'])} archivo(s) apartados. "
                "Se puede deshacer. Pulse Revisar para actualizar el inventario.")
         if r["fallas"]:
             msg += " No se pudo: " + "; ".join(m for _, m in r["fallas"][:4])
@@ -531,7 +542,7 @@ class PantallaCarpetas(QWidget):
                 self, "Aplicar en todos los convenios",
                 f"Se aplicará lo marcado en {len(conv)} convenio(s):\n{detalle}\n\n"
                 "En los convenios que no abrió se usa lo que viene marcado por defecto. Nada se borra: "
-                "lo repetido va a la cuarentena de cada convenio y cada convenio se puede deshacer.\n\n¿Aplicar?"
+                "lo repetido se aparta en una carpeta de cada convenio y cada convenio se puede deshacer.\n\n¿Aplicar?"
         ) != QMessageBox.Yes:
             return
         hechas = cuar = 0
@@ -543,7 +554,7 @@ class PantallaCarpetas(QWidget):
                 cuar += len(r["cuarentena"])
                 fallas += [f"{inv.convenio}: {m}" for _, m in r["fallas"]]
         self.lbl.setText(f"Hecho en {len(conv)} convenio(s): {hechas} cosa(s) ordenadas y {cuar} archivo(s) a "
-                         "cuarentena. Pulse Revisar para actualizar los inventarios."
+                         "apartados. Pulse Revisar para actualizar los inventarios."
                          + (" No se pudo: " + "; ".join(fallas[:4]) if fallas else ""))
         self._llenarConvenios(self.t_conv.currentRow())
 
@@ -552,7 +563,7 @@ class PantallaCarpetas(QWidget):
         if not inv:
             return
         n, fallas = cc.deshacerUltimoOrden(inv.carpeta)
-        self.lbl.setText(f"Deshecho: {n} archivo(s) vuelven a como estaban (la cuarentena se devuelve con su botón)."
+        self.lbl.setText(f"Deshecho: {n} archivo(s) vuelven a como estaban (lo apartado se devuelve con «Más opciones»)."
                          + (" No se pudo: " + "; ".join(fallas[:4]) + ". Eso quedó guardado: quite "
                             "lo que estorba y pulse «Deshacer el último orden» otra vez." if fallas else "")
                          + " Pulse Revisar para actualizar.")
@@ -575,10 +586,10 @@ class PantallaCarpetas(QWidget):
         n, b = sum(x[1] for x in ses), sum(x[2] for x in ses)
         if QMessageBox.warning(
                 self, "Borrar para siempre",
-                f"Se borrarán PARA SIEMPRE {n} archivo(s) ({_kb(b)}) de la cuarentena del convenio "
+                f"Se borrarán PARA SIEMPRE {n} archivo(s) ({_kb(b)}) apartados del convenio "
                 f"{inv.convenio}. No van a la Papelera y no se pueden recuperar.\n\n¿Borrar?",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         borrados = cc.borrarCuarentena(inv.carpeta)
-        self.lbl.setText(f"{borrados} archivo(s) borrados para siempre de la cuarentena de {inv.convenio}.")
+        self.lbl.setText(f"{borrados} archivo(s) apartados de {inv.convenio} borrados para siempre.")
         self._llenarConvenios(self.t_conv.currentRow())

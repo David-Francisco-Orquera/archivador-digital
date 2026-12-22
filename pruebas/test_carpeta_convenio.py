@@ -131,11 +131,11 @@ def test_pantalla(tmp_path, monkeypatch):
     p.c_grupo.setCurrentText("Todo")
     p._marcarGrupo(False)
     assert marcadas() == [] and p.lbl_marcadas.text().startswith("0 de")
-    p.c_grupo.setCurrentText("Cuarentena (todos los repetidos)")
+    p.c_grupo.setCurrentText("Apartar (todos los repetidos)")
     p._marcarGrupo(True)
     acc = p._actual().propuesta
     assert i_cont in marcadas() and all(acc[i].tipo == "Cuarentena" for i in marcadas())
-    p.c_grupo.setCurrentText("Cuarentena: solo «mismo contenido»")
+    p.c_grupo.setCurrentText("Apartar: solo «mismo contenido»")
     p._marcarGrupo(False)
     assert i_cont not in marcadas()
     p.c_grupo.setCurrentText("Todo")
@@ -150,7 +150,7 @@ def test_pantalla(tmp_path, monkeypatch):
         p.t_prop.item(i, 0).setCheckState(Qt.Checked)
     assert marcadas() == antes
     p._aplicar()
-    assert "a cuarentena" in p.lbl.text() and p.b_borrar.isEnabled() and p.b_deshacer.isEnabled()
+    assert "apartados" in p.lbl.text() and p.b_borrar.isEnabled() and p.b_deshacer.isEnabled()
     assert (c / "01_HABILITANTES").glob("*Oficio*")
     monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: QMessageBox.Yes)
     p._borrar()
