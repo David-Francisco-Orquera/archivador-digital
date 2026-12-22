@@ -14,7 +14,9 @@ _RX_PROC = re.compile(r"\b(COTO|MCO|LICO|SIE|MCBS|CDC|RE|LICS|MCS)\s*-\s*GAD(?:M
 _RX_NEW = re.compile(r"\b(COTO|MCO|LICO|SIE|MCBS|CDC|LICS|MCS)\s*-\s*GAD\s*M?\s*[-. ]\s*IBARRA\s*-\s*(\d{4})\s*-\s*(\d{3})", re.I)
 _RX_OLD = re.compile(r"\b(COTO|MCO|LICO|SIE|MCBS|CDC|LICS|MCS)\s*-\s*GAD\s*-\s*I\s*-\s*(\d{3})\s*-\s*(\d{4})", re.I)
 _RX_CONTRATO = re.compile(r"DA\s*[-.]\s*UEC\s*-\s*(\d{4})\s*-\s*(\d{3})", re.I)
-_RX_CONVENIO = re.compile(r"\b(\d{1,3})\s*-\s*(PSM|DPCYG|GADPI-PS|GPI-PS|DPCG)\s*-\s*(\d{4})\b", re.I)
+# Sin «SP-», «STE-»... delante: «SP-023-PSM-2025» es un contrato de servicios, no el convenio 023-PSM-2025
+# (David 22/12: el Excel 3 los confundía y quitaba obras del convenio como pagadas).
+_RX_CONVENIO = re.compile(r"(?<![A-Z]-)(?<![A-Z]{2}-)(?<![A-Z]{3}-)(?<![A-Z]{4}-)\b(\d{1,3})\s*-\s*(PSM|DPCYG|GADPI-PS|GPI-PS|DPCG)\s*-\s*(\d{4})\b", re.I)
 
 def procesos_en(texto) -> list[str]:
     """Códigos de proceso SERCOP en un texto, normalizados a TIPO-GADM-IBARRA-AAAA-NNN o TIPO-GAD-I-NNN-AAAA."""

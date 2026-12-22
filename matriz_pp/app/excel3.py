@@ -23,6 +23,8 @@ from . import lectura as L
 from . import pagos_smartgob as PS
 
 PAGADA, FALTA, NO_ESTA = "Pagada: se quitó", "Falta pagar: se queda", "No se encontró en SmartGob: se queda"
+NO_REVISADA = "No se revisó en SmartGob: se queda"
+POR_CONFIRMAR = "Unión dudosa (confírmela): se queda"
 
 
 @dataclass
@@ -35,30 +37,43 @@ class EstadoObra:
     pagado: float = 0.0
     ultimo_pago: str = ""
     compromisos: list = field(default_factory=list)
+    union: str = ""                      # uniones.CODIGO / CONFIRMADA / POR_CONFIRMAR
+    asignado: float = 0.0                # lo que dice su matriz (todos los años)
+    certificado: float = 0.0
+    saldo: float = 0.0
+    fuente: str = ""                     # de qué dato exacto de SmartGob sale cada número
+    comparte: int = 0                    # cuántas obras de su matriz (en esta parroquia) tiene ese contrato
 
 
 def _codigos_de(p, o) -> set[str]:
+    from . import uniones as U
     out = set()
     for f in getattr(p, "filas", None) or []:
         if f.get("id") != o.id:
             continue
         for k in ("contrato", "convenio", "proceso"):
-            out |= {x.strip() for x in str(f.get(k) or "").split(",") if x.strip()}
+            out |= {U.normalizar(x) for x in str(f.get(k) or "").split(",") if x.strip()}
     texto = " ".join([o.notas or ""] + [str(v or "") for v in (o.observaciones or {}).values()])
-    out |= set(L.contratos_en(texto)) | set(L.convenios_en(texto)) | set(L.procesos_en(texto))
-    return out
+    out |= U.codigos_en(texto)
+    return {x for x in out if x}
 
 
 def _misma_parroquia(a: str, b: str) -> bool:
-    na, nb = L.norm(a), L.norm(b)
-    return not na or not nb or na in nb or nb in na
+    from . import uniones as U
+    return U.misma_parroquia(a, b)
 
 
 def _por_codigo(c, codigos: set[str]) -> bool:
-    if c.contrato and c.contrato in codigos:
-        return True
-    texto = L.norm(" ".join((c.descripcion, c.desc_cert, c.obra)))
-    return any(len(k) >= 8 and L.norm(k) in texto for k in codigos)
+    """El MISMO código (antes bastaba con que el código de la matriz estuviera dentro del texto: el convenio
+    023-PSM-2025 se confundía con el contrato de servicios SP-023-PSM-2025)."""
+    from . import uniones as U
+    return bool(U.de_compromiso(c) & codigos)
+
+
+def _por_codigo_parecido(c, codigos: set[str]) -> str:
+    from . import uniones as U
+    raros = U.sueltos(" ".join((c.descripcion, c.desc_cert))) | ({c.contrato} if c.contrato else set())
+    return next((k for x in sorted(raros) for k in sorted(codigos) if U.parecido(x, k)), "")
 
 
 def _por_nombre(c, o) -> bool:
@@ -78,53 +93,117 @@ def _grupos(lista) -> dict:
     return g
 
 
-def _liquidado(del_anio) -> bool:
+def _liquidado(del_anio, confirmadas: dict | None = None) -> bool:
     """Todo lo planillado está pagado y hay planilla o ajuste de LIQUIDACIÓN: el saldo que queda del compromiso no se
-    paga (se libera), así que el contrato está cerrado."""
-    if any(c.sin_pagar > PS.TOL for c in del_anio):
+    paga (se libera), así que el contrato está cerrado. En los PDF (pago neto) la retención supuesta cuenta como
+    pagada solo si usted la confirmó."""
+    from . import uniones as U
+    conf = confirmadas or {}
+
+    def sin_pagar(c):
+        ret = c.retencion_supuesta if U.respuesta(conf, U.clave_retencion(c)) == "si" else 0.0
+        return c.sin_pagar - ret
+    if any(sin_pagar(c) > PS.TOL for c in del_anio):
         return False
     textos = [m.get("descripcion", "") for c in del_anio for m in c.movimientos] + [c.descripcion for c in del_anio]
     return any("LIQUIDACI" in L.norm(t) for t in textos)
 
 
-def evaluar(o, compromisos: list, p=None) -> EstadoObra:
+def _fuente(c) -> str:
+    partida = str(c.partida).split(" - ")[0]
+    trozos = [f"{c.anio}", f"partida {partida}"]
+    if c.certificacion:
+        trozos.append(f"certificación {c.certificacion}")
+    if c.compromiso:
+        trozos.append(f"compromiso {c.compromiso}")
+    return "SmartGob " + ", ".join(trozos)
+
+
+def evaluar(o, compromisos: list, p=None, revisadas: dict | None = None, confirmadas: dict | None = None,
+            incompletas: set | None = None) -> EstadoObra:
+    """Estado de pago de UNA obra. Solo cuenta lo de SU parroquia (antes se sumaba el contrato de todas las parroquias
+    y se quitaban obras de parroquias que ni se habían bajado). Solo se quita si la unión es segura (mismo código, o
+    confirmada por usted) y todo está pagado."""
+    from . import uniones as U
+    confirmadas = U.leer() if confirmadas is None else confirmadas
     e = EstadoObra(o)
+    e.asignado = round(sum(L.num(v) or 0 for v in (o.valores or {}).values()), 2)
+    propios = [c for c in compromisos if _misma_parroquia(c.parroquia, o.parroquia)]
     codigos = _codigos_de(p, o) if p is not None else set()
-    hallados = [c for c in compromisos if codigos and _por_codigo(c, codigos)]
-    e.como = "contrato escrito en la matriz" if hallados else ""
+    hallados = [c for c in propios if codigos and _por_codigo(c, codigos)]
+    if hallados:
+        e.como, e.union = "contrato escrito en la matriz", U.CODIGO
+    else:
+        casi = {id(c): k for c in propios if codigos for k in [_por_codigo_parecido(c, codigos)] if k}
+        por_nombre = [c for c in propios if id(c) in casi or _por_nombre(c, o)]
+        resp = {id(c): U.respuesta(confirmadas, U.clave(c, o.parroquia, o.obra)) for c in por_nombre}
+        hallados = [c for c in por_nombre if resp[id(c)] != "no"]
+        if hallados:
+            e.como = "código parecido (revise)" if any(id(c) in casi for c in hallados) else "barrio y nombre de la obra"
+            e.union = U.CONFIRMADA if all(resp[id(c)] == "si" for c in hallados) else U.POR_CONFIRMAR
     if not hallados:
-        hallados = [c for c in compromisos if _por_nombre(c, o)]
-        e.como = "barrio y nombre de la obra" if hallados else ""
-    if not hallados:
-        e.detalle = "No aparece en lo bajado de SmartGob" + (f" (buscado: {', '.join(sorted(codigos))})" if codigos else "")
+        rev = (revisadas or {}).get(U.parroquia(o.parroquia), {}) if revisadas is not None else None
+        if revisadas is not None and not rev:
+            e.estado = NO_REVISADA
+            e.detalle = "No se revisó: la partida de esta parroquia no está en lo bajado de SmartGob"
+        else:
+            e.detalle = "No aparece en lo bajado de SmartGob" + (
+                f" ({', '.join(str(a) for a in sorted(rev))})" if rev else "") + (
+                f"; buscado: {', '.join(sorted(codigos))}" if codigos else "")
         return e
     e.compromisos = hallados
-    pendientes, liquidados, ultimo_anio = [], [], 0
+    pendientes, liquidados, ultimo_anio, fuentes = [], [], 0, []
     for clave, lista in sorted(_grupos(hallados).items()):
         anio = max(c.anio for c in lista)
         ultimo_anio = max(ultimo_anio, anio)
         del_anio = [c for c in lista if c.anio == anio]
+        antes = [c for c in lista if c.anio < anio]
         comp = sum(c.comprometido for c in del_anio if c.compromiso)
         pag = sum(c.pagado for c in del_anio)
-        e.comprometido += comp
-        e.pagado += pag
-        e.ultimo_pago = max([e.ultimo_pago] + [c.ultimo_pago for c in del_anio if c.ultimo_pago])
+        ret = sum(c.retencion_supuesta for c in del_anio)
+        pagado_antes = sum(c.pagado for c in antes)
+        e.comprometido += comp + pagado_antes      # lo pagado en años anteriores + lo comprometido en el último año
+        e.pagado += pag + pagado_antes
+        e.certificado += sum(c.certificado for c in del_anio) + pagado_antes
+        e.ultimo_pago = max([e.ultimo_pago] + [c.ultimo_pago for c in lista if c.ultimo_pago])
+        fuentes += [_fuente(c) for c in sorted(lista, key=lambda c: (c.anio, c.compromiso))]
+        if incompletas and any((c.anio, str(c.partida).split(" - ")[0]) in incompletas for c in del_anio):
+            pendientes.append(f"{clave}: el reporte de SmartGob de {anio} llegó incompleto (vuelva a actualizar)")
         sin_comp = [c for c in del_anio if not c.compromiso]
         if sin_comp:
             pendientes.append(f"{clave}: solo certificado en {anio} (sin compromiso)")
         elif comp <= PS.TOL:
             pendientes.append(f"{clave}: compromiso en cero en {anio}")
         elif pag < comp - PS.TOL:
-            if _liquidado(del_anio):
+            if ret and pag + ret >= comp - PS.TOL:
+                ok = all(U.respuesta(confirmadas, U.clave_retencion(c)) == "si" for c in del_anio if c.retencion_supuesta)
+                if not ok:
+                    pendientes.append(f"{clave}: pagado neto $ {pag:,.2f} de $ {comp:,.2f} en {anio}; faltan "
+                                      f"$ {comp - pag:,.2f} que pueden ser retenciones al SRI (confírmelo)")
+            elif _liquidado(del_anio, confirmadas):
                 liquidados.append(f"{clave} liquidado en {anio} (saldo de $ {comp - pag:,.2f} sin planillar)")
             else:
+                e.saldo += comp - pag
                 pendientes.append(f"{clave}: pagado $ {pag:,.2f} de $ {comp:,.2f} en {anio}, faltan $ {comp - pag:,.2f}")
+    if p is not None:
+        cods = {c.contrato for c in hallados if c.contrato}
+        e.comparte = len({x.id for x in p.obras if _misma_parroquia(x.parroquia, o.parroquia)
+                          and cods & _codigos_de(p, x)}) if cods else 0
     anios_matriz = [a for a, v in (o.valores or {}).items() if (L.num(v) or 0) > 0]
     if not pendientes and anios_matriz and max(anios_matriz) > ultimo_anio:
         pendientes.append(f"la matriz tiene valor en {max(anios_matriz)} y en SmartGob lo pagado llega hasta {ultimo_anio}")
-    e.comprometido, e.pagado = round(e.comprometido, 2), round(e.pagado, 2)
+    e.comprometido, e.pagado, e.certificado = round(e.comprometido, 2), round(e.pagado, 2), round(e.certificado, 2)
+    e.saldo = round(max(0.0, e.saldo), 2)
+    e.fuente = "; ".join(dict.fromkeys(fuentes))
+    if e.comparte > 1:
+        e.fuente += (f". Los montos son del contrato en esta parroquia, que tiene {e.comparte} obras de su matriz "
+                     "(SmartGob no los separa por obra)")
     if pendientes:
         e.estado, e.detalle = FALTA, "; ".join(pendientes)
+    elif e.union == U.POR_CONFIRMAR:
+        e.estado = POR_CONFIRMAR
+        e.detalle = (f"Parece todo pagado ($ {e.pagado:,.2f} de $ {e.comprometido:,.2f}), pero la unión es solo por "
+                     f"{e.como}: confírmela en el tablero (Pagos › Uniones por confirmar)")
     else:
         e.estado = PAGADA
         e.detalle = (f"Todo pagado: $ {e.pagado:,.2f} de $ {e.comprometido:,.2f} comprometido "
@@ -133,6 +212,7 @@ def evaluar(o, compromisos: list, p=None) -> EstadoObra:
 
 
 def evaluar_todas(p, archivos, avisos: list | None = None, reps: list | None = None) -> list[EstadoObra]:
+    from . import uniones as U
     reps = reps if reps is not None else PS.leer_varios(archivos)
     if avisos is not None:
         avisos += [a for r in reps for a in r.avisos]
@@ -140,7 +220,10 @@ def evaluar_todas(p, archivos, avisos: list | None = None, reps: list | None = N
     if not compromisos:
         raise RuntimeError("En los Excel de SmartGob no encontré certificaciones ni compromisos. Deben ser el «Reporte "
                            "de auxiliares de egresos por certificaciones y por compromisos», en Excel.")
-    return [evaluar(o, compromisos, p) for o in p.obras]
+    rev = PS.revisadas(reps)
+    inc = {(r.anio, k) for r in reps for k in r.incompletas}
+    conf = U.leer()
+    return [evaluar(o, compromisos, p, rev, conf, inc) for o in p.obras]
 
 
 def armar(p, archivos, destino) -> Path:
@@ -152,7 +235,8 @@ def armar(p, archivos, destino) -> Path:
     avisos: list[str] = []
     reps = PS.leer_varios(archivos)
     estados = evaluar_todas(p, archivos, avisos, reps)
-    copia = _con_totales_en_formula(p)
+    copia, sin_cambiar = _con_totales_en_formula(p)
+    avisos += sin_cambiar
     wb = openpyxl.load_workbook(copia)                        # con fórmulas y formato: copia fiel
     import shutil
     shutil.rmtree(copia.parent, ignore_errors=True)
@@ -184,26 +268,30 @@ def armar(p, archivos, destino) -> Path:
 
 
 COLS = [("Parroquia", 16), ("Fila en la matriz", 9), ("No.", 6), ("Barrio / comunidad", 24), ("Obra", 46),
-        ("Estado", 30), ("Cómo se encontró", 22), ("Comprometido", 14), ("Pagado", 14), ("Último pago", 12),
-        ("Detalle (SmartGob)", 70)]
+        ("Estado", 30), ("Qué tan segura es la unión", 24), ("Cómo se encontró", 22), ("Asignado (su matriz)", 14),
+        ("Certificado", 14), ("Comprometido", 14), ("Pagado", 14), ("Saldo por pagar", 14), ("Último pago", 12),
+        ("Detalle (SmartGob)", 70), ("De dónde sale cada número", 70)]
+_DINERO = {9, 10, 11, 12, 13}
 
 
 def _tabla(ws, fila: int, estados: list[EstadoObra]) -> None:
+    from . import uniones as U
     for j, (t, ancho) in enumerate(COLS, 1):
         F._celda(ws, fila, j, t, fondo=F.FONDO_CAB, letra="FFFFFF", negrita=True)
         ws.column_dimensions[openpyxl.utils.get_column_letter(j)].width = ancho
     ws.freeze_panes = ws.cell(fila + 1, 1)
     for i, e in enumerate(estados, fila + 1):
         o = e.obra
-        fondo = {PAGADA: F.GRUPOS["ejecutado"][2], FALTA: F.REVISAR[1]}.get(e.estado)
-        vals = [o.parroquia, o.fila, o.numero, o.barrio, o.obra, e.estado, e.como, e.comprometido or None,
-                e.pagado or None, e.ultimo_pago, e.detalle]
+        fondo = {PAGADA: F.GRUPOS["ejecutado"][2], FALTA: F.REVISAR[1], POR_CONFIRMAR: F.REVISAR[1]}.get(e.estado)
+        vals = [o.parroquia, o.fila, o.numero, o.barrio, o.obra, e.estado, U.TEXTO.get(e.union, ""), e.como,
+                e.asignado or None, e.certificado or None, e.comprometido or None, e.pagado or None,
+                e.saldo or None, e.ultimo_pago, e.detalle, e.fuente]
         for j, v in enumerate(vals, 1):
-            F._celda(ws, i, j, v, fondo=fondo, formato=F.DINERO if j in (8, 9) else None)
+            F._celda(ws, i, j, v, fondo=fondo, formato=F.DINERO if j in _DINERO else None)
     ws.auto_filter.ref = f"A{fila}:{openpyxl.utils.get_column_letter(len(COLS))}{max(fila, fila + len(estados))}"
 
 
-def _con_totales_en_formula(p) -> Path:
+def _con_totales_en_formula(p) -> tuple[Path, list[str]]:
     """Copia de la matriz donde TODOS los totales son fórmulas (David 18/12: «en algunas pestañas el total está
     sumado y en otras solo escrito»). Así, al quitar las filas pagadas, los totales bajan solos. Se aplican los
     arreglos seguros de «Reparar» y los totales escritos a mano pasan a fórmula; cada celda cambiada lleva su nota
@@ -211,10 +299,14 @@ def _con_totales_en_formula(p) -> Path:
     import tempfile
     from . import reparar as R
     arreglos = R.diagnosticar(p.ruta_parroquias, p.obras, "X")
-    decisiones = {a.id: "sugerencia" for a in arreglos if a.tipo == "decidir" and "ESCRITO a mano" in a.motivo}
+    # David 22/12: copia FIEL con los totales en fórmula. Solo se pasan a fórmula los totales escritos a mano; lo
+    # demás que encuentre «Reparar» (totales que dejan filas afuera, nombres de hoja...) NO se cambia: se avisa.
+    totales = [a for a in arreglos if "ESCRITO a mano" in a.motivo]
+    otros = [a for a in arreglos if a not in totales]
+    decisiones = {a.id: "sugerencia" for a in totales if a.tipo == "decidir"}
     destino = Path(tempfile.mkdtemp(prefix="excel3_")) / Path(p.ruta_parroquias).name
-    R.reparar(p.ruta_parroquias, destino, arreglos, decisiones)
-    return destino
+    R.reparar(p.ruta_parroquias, destino, totales, decisiones)
+    return destino, [f"No se cambió (queda como en su matriz): {a.hoja} {a.celda}: {a.motivo}" for a in otros]
 
 
 def _cuadros_resumen(wb, p, reps) -> None:
@@ -238,8 +330,9 @@ def _hoja_quitadas(wb, quitadas: list[EstadoObra]) -> None:
 
 def _hoja_estado(wb, estados: list[EstadoObra]) -> None:
     ws = wb.create_sheet("ESTADO DE PAGO")
-    n = {k: sum(1 for e in estados if e.estado == k) for k in (PAGADA, FALTA, NO_ESTA)}
+    n = {k: sum(1 for e in estados if e.estado == k) for k in (PAGADA, FALTA, NO_ESTA, NO_REVISADA, POR_CONFIRMAR)}
     f = F._titulo(ws, "Estado de pago de cada obra (SmartGob)",
-                  f"{n[PAGADA]} pagadas (quitadas) · {n[FALTA]} faltan pagar · {n[NO_ESTA]} no encontradas en "
-                  "SmartGob. Solo se quita una fila si está TODO pagado. " + F.generado(), len(COLS))
+                  f"{n[PAGADA]} pagadas (quitadas) · {n[FALTA]} faltan pagar · {n[POR_CONFIRMAR]} con unión dudosa · "
+                  f"{n[NO_ESTA]} no encontradas · {n[NO_REVISADA]} no revisadas (su parroquia no se bajó). Solo se quita "
+                  "una fila si está TODO pagado y la unión es segura. " + F.generado(), len(COLS))
     _tabla(ws, f, estados)

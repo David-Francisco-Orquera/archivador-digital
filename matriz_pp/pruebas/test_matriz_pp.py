@@ -650,6 +650,8 @@ def _reporte_smartgob(ruta, anio=2026, hasta="2026/12/15"):
              fila(f"{anio}-06-01", f"0000002-{anio}", "AH/ 002 ALCANTARILLADO FICTICIO", cert=5000.0),
              marca("Total por PARTIDA:")]
     filas[-1][22], filas[-1][24], filas[-1][25], filas[-1][26] = 15000.0, 10000.0, 6500.0, 4000.0
+    filas.append(marca("Total GENERAL:"))           # como el reporte real: al final, el total de todo
+    filas[-1][22], filas[-1][24], filas[-1][25], filas[-1][26] = 15000.0, 10000.0, 6500.0, 4000.0
     wb = openpyxl.Workbook()
     for r in filas:
         wb.active.append(r)
@@ -809,15 +811,28 @@ def test_smartgob_sigue_donde_se_quedo(tmp_path):
 
 
 def test_smartgob_excel_sin_movimientos_cuenta_como_bajado(tmp_path):
-    """Un Excel sin movimientos ya no se borra: va a «sin datos» y no se vuelve a pedir."""
+    """David 22/12: en «sin datos» solo cuenta el reporte que de verdad no tiene movimientos. Uno que no se pudo leer
+    se aparta (no se borra) y esas partidas se vuelven a pedir (antes contaba como bajado para siempre)."""
     import json
     from app import smartgob as S
     v = S.carpeta_sin_datos(tmp_path) / "Auxiliares egresos PP 2025 parte 03.xlsx"
     v.write_bytes(b"no es un excel")
     v.with_suffix(".txt").write_text("P9", encoding="utf-8")
-    (tmp_path / "Partidas 2025.json").write_text(json.dumps(["P9"]), encoding="utf-8")
+    (tmp_path / "Partidas 2025.json").write_text(json.dumps(["P9", "P8"]), encoding="utf-8")
     r = S.ya_bajado(tmp_path, "2025")
-    assert r["completo"] and r["ultima"] == 3 and r["archivos"] == []
+    assert not r["completo"] and r["cubiertas"] == set() and r["ultima"] == 3
+    assert not v.exists() and (S.carpeta_apartados(tmp_path) / v.name).exists()        # apartado, no borrado
+    # un reporte entero sin movimientos (solo títulos y «Total GENERAL» en cero) sí cuenta
+    cab = [None, "Fecha", None, "Código de Documento", "Información Planificación"]
+    wb = openpyxl.Workbook()
+    for f in ([None] * 8 + ["Desde:", "2025/01/01", None, "Hasta:", None, "2025/12/31"], cab,
+              [None, "Total GENERAL:"] + [0.0] * 26):
+        wb.active.append(f)
+    vacio = S.carpeta_sin_datos(tmp_path) / "Auxiliares egresos PP 2025 parte 04.xlsx"
+    wb.save(vacio)
+    vacio.with_suffix(".txt").write_text("P8", encoding="utf-8")
+    assert S.revisar_excel(vacio, "2025")[0] == "sin_movimientos"
+    assert S.ya_bajado(tmp_path, "2025")["cubiertas"] == {"P8"}
 
 
 # ------------------------------------------------------------------ Excel 3: obra por obra (David 18/12)
@@ -851,6 +866,8 @@ def _reporte_obras(ruta, anio, items):
                       fila(f"CE{k:08d}\nCP:{cert}-{anio}\nCMP:{k:07d}-{anio}", desc="PAGO PLANILLA", pag=pag)]
         tot = [tot[0] + monto, tot[1] + monto, tot[2] + pag, tot[3] + pag]
     filas.append(marca("Total por PARTIDA:"))
+    filas[-1][22], filas[-1][24], filas[-1][25], filas[-1][26] = tot
+    filas.append(marca("Total GENERAL:"))
     filas[-1][22], filas[-1][24], filas[-1][25], filas[-1][26] = tot
     wb = openpyxl.Workbook()
     for r in filas:
@@ -1083,10 +1100,11 @@ def test_auxiliar_pdf_de_anios_cerrados(tmp_path):
     casa, cancha = rep.compromisos
     assert casa.parroquia == "PRUEBA NORTE" and casa.contrato == "DA-UEC-2099-001"
     assert casa.compromiso == "000035-2023" and "COMUNAL BARRIO UNO" in casa.descripcion
-    assert (casa.comprometido, casa.devengado, casa.pagado) == (3000.0, 2500.0, 2500.0)   # 100 de retenciones
-    assert any(m["doc"] == "RETENCIONES" and m["pagado"] == 100.0 for m in casa.movimientos)
-    assert "LIQUIDACIÓN" in casa.movimientos[-2]["descripcion"]      # el concepto sigue en la línea de abajo
-    assert (cancha.comprometido, cancha.devengado, cancha.pagado) == (500.0, 300.0, 300.0)
+    # David 22/12: no se inventa el pago; los 100 que faltan PUEDEN ser retenciones, pero quedan aparte
+    assert (casa.comprometido, casa.devengado, casa.pagado) == (3000.0, 2500.0, 2400.0)
+    assert casa.retencion_supuesta == 100.0 and not any(m["doc"] == "RETENCIONES" for m in casa.movimientos)
+    assert "LIQUIDACIÓN" in casa.movimientos[-1]["descripcion"]      # el concepto sigue en la línea de abajo
+    assert (cancha.comprometido, cancha.devengado, cancha.pagado, cancha.retencion_supuesta) == (500.0, 300.0, 290.0, 10.0)
 
 
 def test_excel3_usa_pdf_y_contrato_liquidado_cuenta_como_pagado(tmp_path, datos):
@@ -1109,7 +1127,9 @@ def test_excel3_usa_pdf_y_contrato_liquidado_cuenta_como_pagado(tmp_path, datos)
     assert estados["1"].estado == excel3.PAGADA                   # 2025 todo pagado (y 2023 liquidado)
     assert estados["3"].estado == excel3.FALTA                    # cancha: 200 sin planillar, sin liquidación
     c = next(c for r in reps for c in r.compromisos if c.contrato == "DA-UEC-2099-001" and c.anio == 2023)
-    assert excel3._liquidado([c])
+    assert not excel3._liquidado([c])                           # 100 sin pagar (retención sin confirmar)
+    from app import uniones as U
+    assert excel3._liquidado([c], {U.clave_retencion(c): {"respuesta": "si"}})   # usted confirmó la retención
 
 
 def test_dos_reportes_del_mismo_anio_que_no_coinciden_se_avisan(tmp_path):
@@ -1219,7 +1239,9 @@ def test_convenios_dicen_que_es_cada_uno(datos, tmp_path):
     sercop = next(x for x in p.no_en_matriz if x["proceso"] == "MCO-GADM-IBARRA-2099-009")
     assert sercop["convenio"] == "007-PS-2099" and "007-PS-2099" in sercop["pista"]
     m = P.matrices_de(p)                                                      # SmartGob ya reconoce el convenio
-    assert {"007-PS-2099", "7-PS-2099"} <= m.codigos["PRUEBA NORTE"] and "009-PSM-2099" not in m.codigos["PRUEBA NORTE"]
+    from app import uniones as U
+    assert "007-PS-2099" in m.codigos["PRUEBA NORTE"] and U.normalizar("7-PS-2099") == "007-PS-2099"   # sin ceros
+    assert "009-PSM-2099" not in m.codigos["PRUEBA NORTE"]
     n = [x for x in novedades.desde_convenios(p)]
     assert len(n) == 1 and n[0].texto == "Convenio 007-PS-2099 del 10/04/2099 (página del Municipio)"
     assert n[0].fila == 7 and n[0].anio == 2026          # el último año de la matriz hasta el del convenio
@@ -1808,3 +1830,228 @@ def test_quipux_traer_usa_la_busqueda_avanzada(tmp_path, monkeypatch):
     r = QX.traer(navegador=Nav(), dormir=lambda s: None)
     assert r["bandejas"] == ["Búsqueda avanzada"] and r["n"] == 31 and not r["faltan"]
     assert not any("busqRadicados=participativo" in u for u in tab.pedidos)   # no hizo falta mirar las bandejas
+
+
+# ------------------------------------------------------------------ revisión 22/12 (con los casos reales de David)
+def _cambiar_textos(ruta, cambios: dict):
+    wb = openpyxl.load_workbook(ruta)
+    for fila in wb.active.iter_rows():
+        for c in fila:
+            if isinstance(c.value, str):
+                for a, b in cambios.items():
+                    c.value = c.value.replace(a, b)
+    wb.save(ruta)
+    return str(ruta)
+
+
+def test_convenio_no_se_confunde_con_contrato_de_servicios(tmp_path, datos):
+    """Caso real (Sagrario, 2026): el convenio 023-PSM-2025 (adoquinado Aloburo–Manzano) se confundía con el contrato de
+    servicios SP-023-PSM-2025 ($326,80) y el Excel 3 quitaba 8 obras como pagadas."""
+    from app import excel3, nucleo
+    from app.lectura import convenios_en
+    assert convenios_en("PAGO.- CONTRATO NO. SP-023-PSM-2025 CONTRATO CIVIL") == []
+    assert convenios_en("STE-11-PSM-2026") == [] and convenios_en("CONVENIO NRO. 003-PSM-2025") == ["003-PSM-2025"]
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
+    o = next(x for x in p.obras if x.numero == "1")
+    o.notas = "CONVENIO 023-PSM-2099"                     # la obra es del convenio 023-PSM-2099
+    rep = _reporte_obras(tmp_path / "aux 2025.xlsx", 2025, [
+        ("0000001", "EP/ 114 SERVICIOS TECNICOS", "PAGO.- CONTRATO NO. SP-023-PSM-2099 CONTRATO CIVIL", 326.8, 326.8)])
+    from app import pagos_smartgob as P
+    e = excel3.evaluar(o, [c for r in P.leer_varios([rep]) for c in r.compromisos], p)
+    assert e.estado != excel3.PAGADA and e.union != "codigo"
+
+
+def test_excel3_solo_cuenta_su_parroquia_y_dice_no_se_reviso(tmp_path, datos):
+    """Caso real: el DA-UEC-2025-112 cubre 7 parroquias; se quitaban obras de Alpachaca con lo pagado en Sagrario, sin
+    haber bajado Alpachaca. Ahora cada obra solo mira su parroquia y, si no se bajó, dice «No se revisó»."""
+    from app import excel3, nucleo
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
+    rep = _cambiar_textos(_reporte_obras(tmp_path / "aux 2025.xlsx", 2025, [
+        ("0000001", "AH/ 001 CASA COMUNAL", "PAGO.- CONTRATO NO. DA-UEC-2099-001", 3000.0, 3000.0)]),
+        {"PRUEBA NORTE": "OTRA PARROQUIA"})
+    estados = {e.obra.numero: e for e in excel3.evaluar_todas(p, [rep])}
+    assert estados["1"].estado == excel3.NO_REVISADA and "No se revisó" in estados["1"].detalle
+    assert not any(e.estado == excel3.PAGADA for e in estados.values())
+
+
+def test_union_por_nombre_es_dudosa_y_se_recuerda(tmp_path, datos):
+    """Una unión solo por nombre nunca quita una obra; David la confirma una vez y el programa la recuerda."""
+    from app import excel3, nucleo, uniones
+    from app import pagos_smartgob as P
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
+    rep = _reporte_obras(tmp_path / "aux 2025.xlsx", 2025, [
+        ("0000002", "AH/ 002 CUBIERTA DE CANCHA BARRIO TRES", "CUBIERTA", 500.0, 500.0)])
+    o3 = next(x for x in p.obras if x.numero == "3")
+    o3.valores = {2025: 500}
+    comps = [c for r in P.leer_varios([rep]) for c in r.compromisos]
+    e = excel3.evaluar(o3, comps, p, confirmadas={})
+    assert e.estado == excel3.POR_CONFIRMAR and e.union == uniones.POR_CONFIRMAR
+    k = uniones.clave(comps[0], o3.parroquia, o3.obra)
+    uniones.guardar(k, "si", "prueba")
+    assert excel3.evaluar(o3, comps, p).estado == excel3.PAGADA          # confirmada: ahora sí se quita
+    uniones.guardar(k, "no")
+    assert excel3.evaluar(o3, comps, p).estado == excel3.NO_ESTA        # usted dijo que no es: no se propone más
+    # en el tablero sale como dudosa y con su clave para confirmarla
+    uniones.guardar(k, "")
+    d = P.pagos_web(p, [rep])
+    x = next(i for i in d["items"] if i["certificacion"].startswith("0000002"))
+    assert x["union"] == uniones.POR_CONFIRMAR and x["clave"] and d["dudosas"]["n"] >= 1
+
+
+def test_codigo_mal_escrito_en_smartgob_se_propone():
+    """Casos reales: DA-UEC-226-125 (Ambuquí) y DSA-UEC-2026-092 (Sagrario)."""
+    from app import uniones as U
+    assert U.parecido("DA-UEC-226-125", "DA-UEC-2026-125") and U.parecido("DSA-UEC-2026-092", "DA-UEC-2026-092")
+    assert not U.parecido("DA-UEC-2026-116", "DA-UEC-2025-116")          # otro año: otro contrato
+    assert not U.parecido("SP-023-PSM-2025", "023-PSM-2025") and not U.parecido("026-PSM-2026", "025-PSM-2026")
+    assert U.misma_parroquia("EL SAGRARIO", "SAGRARIO") and not U.misma_parroquia("SAGRARIO", "SAN FRANCISCO")
+
+
+def test_pagos_muestra_solo_obras_de_su_parroquia(tmp_path):
+    """Caso real: el pago del DA-UEC-2025-112 en Sagrario mostraba una obra de Alpachaca."""
+    from types import SimpleNamespace
+    from app import pagos_smartgob as P
+    a = SimpleNamespace(parroquia="LOMA VERDE", obra="Construcción de cancha ficticia", barrio="")
+    b = SimpleNamespace(parroquia="CERRO ALTO", obra="Casa barrial del cerro", barrio="")
+    proy = SimpleNamespace(obras=[b, a], ruta_contratos=None, filas=[
+        {"parroquia": "CERRO ALTO", "obra": b.obra, "contrato": "DA-UEC-2025-901", "convenio": ""},
+        {"parroquia": "LOMA VERDE", "obra": a.obra, "contrato": "DA-UEC-2025-901", "convenio": ""}])
+    rep = P.leer_reporte(_reporte_smartgob(tmp_path / "aux 2026.xlsx"))
+    dentro, _f = P.cruzar(rep.compromisos, P.matrices_de(proy), {})
+    assert dentro["LOMA VERDE"][0][1] == ["Construcción de cancha ficticia"]
+
+
+def test_reporte_cortado_se_avisa_y_se_vuelve_a_pedir(tmp_path):
+    from app import pagos_smartgob as P
+    from app import smartgob as S
+    ruta = _reporte_smartgob(tmp_path / "Auxiliares egresos PP 2026 parte 01.xlsx")
+    wb = openpyxl.load_workbook(ruta)
+    ws = wb.active
+    ws.delete_rows(ws.max_row - 1, 2)                     # sin «Total por PARTIDA» ni «Total GENERAL»
+    wb.save(ruta)
+    rep = P.leer_reporte(ruta)
+    assert not rep.completo and rep.incompletas and any("INCOMPLETO" in a for a in rep.avisos)
+    assert S.revisar_excel(ruta, "2026")[0] == "incompleto" and not S.sirve(ruta)
+
+
+def test_revisar_excel_de_otro_anio_o_de_otras_partidas(tmp_path):
+    from app import smartgob as S
+    bueno = _reporte_smartgob(tmp_path / "a.xlsx")
+    assert S.revisar_excel(bueno, "2026", ["F211.312.000.730605.901 - PRESUPUESTO PARTICIPATIVO PARROQUIA LOMA VERDE"])[0] == "bueno"
+    assert S.revisar_excel(bueno, "2025")[0] == "otro_anio"
+    estado, motivo, trae = S.revisar_excel(bueno, "2026", ["X"], anterior=None)
+    assert estado == "bueno"                              # no se puede comparar: no se rechaza por eso
+    assert S.revisar_excel(bueno, "2026", ["X"], anterior=trae)[0] == "otras_partidas"   # el mismo grupo otra vez
+
+
+def test_pdf_y_excel_del_mismo_anio_cerrado_no_se_suman(tmp_path):
+    from app import pagos_smartgob as P
+    import app.auxiliar_pdf as A
+    pdf = tmp_path / "Auxiliar Gastos 2023.pdf"
+    pdf.write_bytes(b"%PDF-1.4 ficticio")
+    xl = _reporte_obras(tmp_path / "aux 2023.xlsx", 2023, [("0000009", "AH/ 009 X", "CONTRATO NO. DA-UEC-2099-001",
+                                                           100.0, 100.0)])
+    orig = A.lineas
+    A.lineas = lambda ruta: _PDF_2023
+    try:
+        reps = P.leer_varios([str(pdf), xl])
+    finally:
+        A.lineas = orig
+    assert all(r.es_pdf for r in reps if r.compromisos)
+    assert any("se usa el PDF" in a for r in reps for a in r.avisos)
+
+
+def test_actualizar_guarda_lo_anterior_y_dice_que_cambio(tmp_path):
+    """Un año vivo se vuelve a bajar en «actualizando»; al completarse, lo de antes pasa a «anteriores» (no se borra) y
+    se anota qué cambió."""
+    import json
+    from app import smartgob as S
+    viejo = _reporte_smartgob(tmp_path / "Auxiliares egresos PP 2026 parte 01.xlsx")
+    viejo.with_suffix(".txt").write_text("P1", encoding="utf-8")
+    act = S.carpeta_actualizando(tmp_path, "2026")
+    nuevo = _cambiar_textos(_reporte_smartgob(act / "Auxiliares egresos PP 2026 parte 01.xlsx"), {})
+    wb = openpyxl.load_workbook(nuevo)
+    for fila in wb.active.iter_rows():
+        if fila[3].value and str(fila[3].value).startswith("CE00000001"):
+            fila[26].value = 3000.0                          # pago más alto: un pago nuevo
+    for fila in wb.active.iter_rows():
+        if fila[1].value in ("Total por PARTIDA:", "Total GENERAL:"):
+            fila[26].value = 3100.0
+    wb.save(nuevo)
+    Path(nuevo).with_suffix(".txt").write_text("P1", encoding="utf-8")
+    (act / "Partidas 2026.json").write_text(json.dumps(["P1"]), encoding="utf-8")
+    assert S.ya_bajado(act, "2026")["completo"]
+    r = S.cerrar_ronda(tmp_path, "2026")
+    assert r["terminado"] and r["cuadra"] and any("Pago nuevo" in c for c in r["cambios"])
+    assert (tmp_path / "Auxiliares egresos PP 2026 parte 01.xlsx").exists() and not act.exists()
+    assert list((tmp_path / "anteriores").rglob("Auxiliares egresos PP 2026 parte 01.xlsx"))      # lo de antes
+    assert S.ultima_actualizacion(tmp_path)["2026"] and S.archivos_vigentes(tmp_path)
+    assert S.anios_vivos()[0] == "2025"
+
+
+def test_smartgob_nunca_guarda_la_clave():
+    """David 22/12: «Nunca guardar mi clave». El recorrido no escribe claves y la ventana ya no tiene «Mi usuario...»."""
+    import inspect
+    from app import smartgob as S
+    from app import ventana
+    assert "M.entrar" not in S.JS and "credenciales.leer" not in inspect.getsource(S)
+    assert "credenciales.guardar" not in inspect.getsource(ventana) and "Mi usuario" not in inspect.getsource(ventana)
+    assert "credenciales.olvidar" in inspect.getsource(S.Recorrido.correr)
+
+
+def test_excel3_es_copia_fiel_solo_totales_a_formula(tmp_path, datos, matriz_danada):
+    """David 22/12: el Excel 3 es copia fiel con los totales en fórmula; lo demás que encuentre Reparar solo se avisa."""
+    from app import excel3, nucleo
+    p = nucleo.cargar(None, matriz_danada, datos["contratos"], datos["sercop"])
+    rep = _reporte_obras(tmp_path / "aux 2025.xlsx", 2025, [
+        ("0000001", "AH/ 001 CASA COMUNAL", "PAGO.- CONTRATO NO. DA-UEC-2099-001", 10.0, 0.0)])
+    ruta = excel3.armar(p, [rep], tmp_path / "Exportados")
+    wb = openpyxl.load_workbook(ruta)
+    assert wb["PRUEBA NORTE"]["G8"].value == "=SUM(G5:G6)"     # como en su matriz (Reparar lo alargaría)
+    assert wb["PRUEBA NORTE"]["H6"].value == "=-H6"
+    textos = [str(c.value) for f in wb["REVISAR"].iter_rows() for c in f if c.value]
+    assert any("No se cambió" in t and "G8" in t for t in textos)
+    cab = [c.value for c in next(r for r in wb["ESTADO DE PAGO"].iter_rows() if r[0].value == "Parroquia")]
+    for t in ("Asignado (su matriz)", "Certificado", "Comprometido", "Pagado", "Saldo por pagar",
+              "Qué tan segura es la unión", "De dónde sale cada número"):
+        assert t in cab
+
+
+def test_tablero_confirma_uniones_y_tiene_obras_con_filtros(datos, tmp_path):
+    import urllib.request
+    from app import nucleo, servidor, uniones
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
+    rep = _reporte_obras(tmp_path / "aux 2025.xlsx", 2025, [
+        ("0000002", "AH/ 002 CUBIERTA DE CANCHA BARRIO TRES", "CUBIERTA", 500.0, 500.0)])
+    s = servidor.Servidor()
+    s.estado.archivos_pagos = lambda: [rep]
+    try:
+        base = f"http://127.0.0.1:{s.http.server_address[1]}"
+
+        def pedir(ruta, cuerpo=None):
+            req = urllib.request.Request(base + ruta, data=json.dumps(cuerpo).encode() if cuerpo is not None else None,
+                                         headers={"X-Clave": s.clave, "Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return json.loads(r.read())
+        s.estado.poner(p)
+        d = pedir("/api/pagos")
+        x = next(i for i in d["items"] if i["union"] == uniones.POR_CONFIRMAR)
+        assert d["revisadas"]["PRUEBA NORTE"] == [2025]
+        assert pedir("/api/union", {"clave": x["clave"], "respuesta": "si", "texto": x["obra"]})["ok"]
+        assert uniones.respuesta(uniones.leer(), x["clave"]) == "si"
+        d2 = pedir("/api/pagos")
+        assert next(i for i in d2["items"] if i["clave"] == x["clave"])["union"] == uniones.CONFIRMADA
+        js = urllib.request.urlopen(base + "/app.js", timeout=10).read()
+        assert b"vistaObras" in js and b"/api/union" in js and b"f-estado" in js
+    finally:
+        s.apagar()
+
+
+def test_resumen_de_smartgob_en_palabras():
+    from app import ventana
+    t = ventana.resumen_smartgob({"resumen": {
+        "2025": {"terminado": True, "partidas": 12, "archivos": 3, "cuadra": True, "antes": "2026-12-21 10:00",
+                 "cambios": ["Pago nuevo · SAGRARIO: compromiso 1"], "fallaron": []},
+        "2026": {"terminado": False, "partidas": 5, "fallaron": ["Año 2026, parte 2 de 3: SmartGob no entregó el Excel"]}},
+        "faltan": []})
+    assert "cuadran al centavo" in t and "1 cambios" in t and "quedó a medias" in t and "✗" in t and "Siguiente" in t

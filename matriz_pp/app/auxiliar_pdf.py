@@ -77,7 +77,7 @@ def _n(t: str) -> float:
 
 
 def leer(ruta, texto: list[str] | None = None) -> PS.Reporte:
-    rep = PS.Reporte(Path(ruta))
+    rep = PS.Reporte(Path(ruta), es_pdf=True)
     texto = texto if texto is not None else lineas(ruta)
     partida = parroquia = ""
     actual: PS.Compromiso | None = None
@@ -93,10 +93,9 @@ def leer(ruta, texto: list[str] | None = None) -> PS.Reporte:
         neto = actual.pagado
         falta = round(actual.devengado - neto, 2)
         if neto > PS.TOL and PS.TOL < falta <= RETENCION_MAX * actual.devengado:
-            actual.pagado = actual.devengado
-            actual.movimientos.append({"fecha": actual.ultimo_pago, "doc": "RETENCIONES", "beneficiario": "SRI",
-                                       "descripcion": "Retenciones pagadas aparte al SRI (el PDF trae el pago neto)",
-                                       "compromiso": 0.0, "devengado": 0.0, "pagado": falta})
+            # David 22/12: no se inventa el pago. Lo que falta PUEDE ser la retención al SRI (el PDF trae el pago
+            # neto), pero queda anotado aparte y la obra no se quita hasta que usted lo confirme.
+            actual.retencion_supuesta = falta
 
     for crudo in texto:
         linea = crudo.strip()
@@ -170,7 +169,8 @@ def leer(ruta, texto: list[str] | None = None) -> PS.Reporte:
     for p, a in acum.items():                              # lo leído debe dar los acumulados de la partida
         s = suma.get(p, [0.0, 0.0, 0.0])
         for k, nombre in enumerate(("comprometido", "devengado", "pagado")):
-            if abs(round(s[k], 2) - a[k]) > 1:
+            if abs(round(s[k], 2) - a[k]) > PS.CENTAVO:
+                rep.incompletas.add(PS._codigo(p))
                 rep.avisos.append(f"{rep.anio} {PS.parroquia_de_partida(p)}: {nombre} leído $ {s[k]:,.2f}, "
                                   f"el PDF dice $ {a[k]:,.2f}")
     if not rep.compromisos:

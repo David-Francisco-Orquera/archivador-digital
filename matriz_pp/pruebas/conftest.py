@@ -27,3 +27,13 @@ def _sin_navegador(monkeypatch):
         return
     monkeypatch.setattr(servidor, "abrir_en_navegador", lambda url: None)
     monkeypatch.setattr(ventana.Ventana, "_abrir_archivo", staticmethod(lambda ruta: None))
+
+
+@pytest.fixture(autouse=True)
+def _uniones_en_tmp(tmp_path, monkeypatch):
+    """Lo que David confirma (uniones dudosas) se guarda en una carpeta de la prueba, nunca en su Documentos."""
+    try:
+        from app import uniones
+    except Exception:  # noqa: BLE001
+        return
+    monkeypatch.setattr(uniones, "_ruta", lambda: tmp_path / "datos" / "uniones_confirmadas.json")

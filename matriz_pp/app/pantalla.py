@@ -29,6 +29,9 @@ QLabel#subtitulo, QLabel#paso_ayuda, QLabel#t_que, QLabel#acc_d {{ color: {C['te
 QLabel#subtitulo {{ font-size: 14px; }}
 QLabel#paso {{ font-size: 17px; font-weight: 700; margin-top: 8px; }}
 QLabel#paso_ayuda {{ font-size: 13px; }}
+QLabel#siguiente {{ background: {C['acento_suave']}; color: {C['acento']}; border-radius: 10px; padding: 10px 14px;
+    font-size: 14px; font-weight: 700; }}
+QPushButton#acceso:disabled {{ background: {C['fondo']}; }}
 QLabel#t_opcional {{ color: {C['texto3']}; font-size: 12px; }}
 QFrame#tarjeta, QFrame#resumen, QFrame#fuentes {{ background: {C['tarjeta']}; border: 1px solid {C['borde']};
     border-radius: 14px; }}

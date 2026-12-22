@@ -405,3 +405,12 @@ a.pg-obra:hover { color: var(--acento); text-decoration: underline; }
   .pg-det-caja, .pg-item, .pg-mini { grid-template-columns: 1fr; }
   .pg-tres { grid-template-columns: 1fr; }
 }
+
+/* 22/12: filtros de «Obras» y uniones por confirmar */
+.filtros-obras { display: flex; flex-wrap: wrap; gap: 14px; align-items: end; }
+.filtros-obras label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--texto-2, inherit); }
+.filtros-obras select { min-width: 180px; padding: 6px 8px; border-radius: 8px; }
+.pg-dudosas { list-style: none; padding: 0; margin: 10px 0 0; }
+.pg-dudosas .pg-item { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 10px 0;
+  border-bottom: 1px solid var(--borde, rgba(127,127,127,.25)); }
+.pg-dudosas .fila-botones { display: flex; gap: 6px; flex-shrink: 0; }

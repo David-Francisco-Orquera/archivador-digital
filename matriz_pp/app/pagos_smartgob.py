@@ -91,6 +91,9 @@ class Compromiso:
     pagos: int = 0
     ultimo_pago: str = ""
     movimientos: list = field(default_factory=list)
+    retencion_supuesta: float = 0.0     # PDF de años cerrados: lo que falta y PODRÍA ser retención al SRI (sin confirmar)
+    union: str = ""                     # cómo se unió con su matriz: uniones.CODIGO / CONFIRMADA / POR_CONFIRMAR
+    union_motivo: str = ""
 
     @property
     def contrato(self) -> str:
@@ -166,6 +169,14 @@ class Reporte:
     totales: dict = field(default_factory=dict)       # código de partida -> totales del sistema
     parroquia_de: dict = field(default_factory=dict)  # código de partida -> parroquia
     avisos: list = field(default_factory=list)
+    total_general: dict = field(default_factory=dict)
+    incompletas: set = field(default_factory=set)     # partidas que llegaron cortadas (sin su total)
+    es_pdf: bool = False                              # auxiliar en PDF de un año cerrado (2023, 2024)
+
+    @property
+    def completo(self) -> bool:
+        """El reporte llegó entero: cada partida con su «Total por PARTIDA», el «Total GENERAL» y todo cuadra."""
+        return bool(self.parroquia_de) and not self.incompletas and (bool(self.total_general) or self.es_pdf)
 
 
 def parroquia_de_partida(texto: str) -> str:
@@ -304,6 +315,9 @@ def leer_reporte(ruta, filas: list[list] | None = None) -> Reporte:
             if "PARTIDA" in p0 and partida:
                 rep.totales[_codigo(partida)] = {k: _num(celda(fila, k)) for k in
                                                  ("certificado", "compromiso", "devengado", "pagado")}
+            elif "GENERAL" in p0:
+                rep.total_general = {k: _num(celda(fila, k)) for k in
+                                     ("certificado", "compromiso", "devengado", "pagado")}
             continue
         fecha = _fecha(celda(fila, "fecha")) if col else ""
         if not fecha:
@@ -379,15 +393,37 @@ def leer_reporte(ruta, filas: list[list] | None = None) -> Reporte:
     return rep
 
 
+CENTAVO = 0.011
+_CAMPOS = (("certificado", "certificado"), ("compromiso", "comprometido"), ("devengado", "devengado"),
+           ("pagado", "pagado"))
+
+
 def _comprobar(rep: Reporte) -> None:
-    """Compara lo leído con el «Total por PARTIDA» del propio reporte."""
-    for clave, tot in rep.totales.items():
+    """Compara lo leído, al centavo, con el «Total por PARTIDA» y el «Total GENERAL» del propio reporte. Una partida
+    sin su total (o un reporte sin «Total GENERAL») llegó cortada: queda como INCOMPLETA y se vuelve a bajar."""
+    for clave, par in rep.parroquia_de.items():
+        tot = rep.totales.get(clave)
+        if tot is None:
+            rep.incompletas.add(clave)
+            rep.avisos.append(f"{rep.anio} {par}: INCOMPLETO, el reporte llegó cortado (falta su «Total por "
+                              "PARTIDA»). Se vuelve a bajar.")
+            continue
         mios = [c for c in rep.compromisos if _codigo(c.partida) == clave]
-        for k, attr in (("compromiso", "comprometido"), ("devengado", "devengado"), ("pagado", "pagado")):
+        for k, attr in _CAMPOS:
             suma = round(sum(getattr(c, attr) for c in mios), 2)
-            if abs(suma - tot[k]) > 1:
-                rep.avisos.append(f"{rep.anio} {rep.parroquia_de.get(clave, clave)}: {k} leído $ {suma:,.2f}, "
-                                  f"el reporte dice $ {tot[k]:,.2f}")
+            if abs(suma - tot[k]) > CENTAVO:
+                rep.incompletas.add(clave)
+                rep.avisos.append(f"{rep.anio} {par}: {k} leído $ {suma:,.2f}, el reporte dice $ {tot[k]:,.2f}")
+    if rep.parroquia_de and not rep.total_general and not rep.es_pdf:
+        rep.avisos.append(f"«{rep.ruta.name}»: INCOMPLETO, no llegó hasta el «Total GENERAL» (puede estar cortado).")
+    elif rep.total_general:
+        for k, attr in _CAMPOS:
+            suma = round(sum(t[k] for t in rep.totales.values()), 2)
+            if abs(suma - rep.total_general[k]) > CENTAVO:
+                rep.avisos.append(f"{rep.anio}: la suma de las partidas da {k} $ {suma:,.2f} y el «Total GENERAL» "
+                                  f"dice $ {rep.total_general[k]:,.2f}: falta alguna partida en el reporte.")
+                rep.total_general = {}
+                break
 
 
 def _coinciden(viejo: Reporte, nuevo: Reporte, partida: str) -> None:
@@ -421,6 +457,15 @@ def leer_varios(archivos) -> list[Reporte]:
             r = Reporte(Path(a))
             r.avisos.append(f"«{Path(a).name}» no se pudo leer ({e}); no se usó.")
             reps.append(r)
+    # Años cerrados (2023, 2024): mandan los PDF auxiliares que entregó David; un Excel de SmartGob del mismo año no
+    # se suma (las partidas del PDF tienen otro código y se contaría dos veces).
+    anios_pdf = {r.anio for r in reps if r.es_pdf and r.anio}
+    for r in reps:
+        if not r.es_pdf and r.anio in anios_pdf and r.compromisos:
+            r.avisos.append(f"«{r.ruta.name}»: para {r.anio} se usa el PDF auxiliar (año cerrado); este Excel de "
+                            "SmartGob no se suma.")
+            r.compromisos = []
+            r.parroquia_de = {}
     reps.sort(key=lambda r: (r.anio, r.hasta, r.ruta.stat().st_mtime if r.ruta.exists() else 0))
     duenio: dict[tuple, Reporte] = {}
     for r in reps:
@@ -428,10 +473,24 @@ def leer_varios(archivos) -> list[Reporte]:
             antes = duenio.get((r.anio, p))
             if antes is not None:
                 _coinciden(antes, r, p)
+                if p in r.incompletas and p not in antes.incompletas:
+                    continue                        # el nuevo llegó cortado: se queda el anterior, que está entero
             duenio[(r.anio, p)] = r
     for r in reps:
         r.compromisos = [c for c in r.compromisos if duenio.get((r.anio, _codigo(c.partida))) is r]
     return reps
+
+
+def revisadas(reps: list[Reporte]) -> dict:
+    """{parroquia normalizada: {año: True si la partida llegó entera}} de lo que se leyó (para decir «No se revisó»
+    en vez de «No aparece» cuando la parroquia o el año no se bajó)."""
+    from . import uniones as U
+    out: dict[str, dict] = {}
+    for r in reps:
+        for codigo, par in r.parroquia_de.items():
+            d = out.setdefault(U.parroquia(par), {})
+            d[r.anio] = d.get(r.anio, False) or codigo not in r.incompletas
+    return out
 
 
 def obras_por_contrato(proyecto) -> dict[str, list[str]]:
@@ -467,14 +526,6 @@ def _palabras(t: str) -> set[str]:
     return {w for w in L.norm(t).split() if len(w) >= 4 and not w.isdigit() and w not in _VACIAS}
 
 
-def _misma_obra(a: str, b: str) -> bool:
-    pa, pb = _palabras(a), _palabras(b)
-    if not pa or not pb:
-        return False
-    comunes = len(pa & pb)
-    return comunes >= 2 and comunes >= 0.6 * min(len(pa), len(pb))
-
-
 def _codigos(texto) -> list[str]:
     return [x.strip() for x in str(texto or "").split(",") if x.strip()]
 
@@ -485,25 +536,33 @@ class Matrices:
     parroquias: list = field(default_factory=list)
     codigos: dict = field(default_factory=dict)       # parroquia -> {contrato o convenio}
     obras: dict = field(default_factory=dict)         # parroquia -> [obra]
-    obras_de: dict = field(default_factory=dict)      # contrato -> [obra]
+    obras_de: dict = field(default_factory=dict)      # (parroquia, contrato) -> [obra]  (solo de ESA parroquia)
+    objetos: dict = field(default_factory=dict)       # parroquia -> [Obra] (con barrio)
+
+
+def _agregar_obra(m: Matrices, par: str, codigo: str, obra: str) -> None:
+    lista = m.obras_de.setdefault((par, codigo), [])
+    if obra and obra not in lista:
+        lista.append(obra)
 
 
 def matrices_de(proyecto) -> Matrices:
+    from . import uniones as U
     m = Matrices(parroquias=sorted({o.parroquia for o in getattr(proyecto, "obras", None) or [] if o.parroquia}))
     for o in getattr(proyecto, "obras", None) or []:
         m.obras.setdefault(o.parroquia, []).append(o.obra)
+        m.objetos.setdefault(o.parroquia, []).append(o)
     for f in getattr(proyecto, "filas", None) or []:
         for c in _codigos(f.get("contrato")) + _codigos(f.get("convenio")):
+            c = U.normalizar(c)
             m.codigos.setdefault(f["parroquia"], set()).add(c)
-    m.obras_de = obras_por_contrato(proyecto)
+            _agregar_obra(m, f["parroquia"], c, f.get("obra") or "")
     for c in getattr(proyecto, "convenios_web", None) or []:     # convenios del PP en la página del Municipio
         if c.get("es_pp") and c.get("codigo") and c.get("parroquia") in m.parroquias:
-            n, resto = c["codigo"].split("-", 1)
-            for k in {c["codigo"], f"{int(n)}-{resto}"}:            # SmartGob a veces lo escribe sin ceros
-                m.codigos.setdefault(c["parroquia"], set()).add(k)
-                for o in c.get("obras") or []:
-                    if o not in m.obras_de.setdefault(k, []):
-                        m.obras_de[k].append(o)
+            k = U.normalizar(c["codigo"])
+            m.codigos.setdefault(c["parroquia"], set()).add(k)
+            for o in c.get("obras") or []:
+                _agregar_obra(m, c["parroquia"], k, o)
     ruta = getattr(proyecto, "ruta_contratos", None)
     if ruta and Path(ruta).exists():
         try:
@@ -515,33 +574,84 @@ def matrices_de(proyecto) -> Matrices:
             if par not in m.parroquias or not d.contrato:
                 continue
             for c in L.contratos_en(d.contrato) + L.convenios_en(d.contrato) or [d.contrato.strip()]:
+                c = U.normalizar(c)
                 m.codigos.setdefault(par, set()).add(c)
-                if d.obra and d.obra not in m.obras_de.setdefault(c, []):
-                    m.obras_de[c].append(d.obra)
+                _agregar_obra(m, par, c, d.obra or "")
     return m
 
 
-def cruzar(compromisos: list[Compromiso], m: Matrices) -> tuple[dict, list]:
-    """(dentro: parroquia -> [(compromiso, obras de su matriz)], fuera: [(compromiso, parroquia, motivo)])."""
+def _por_nombre(c, o) -> float:
+    """Qué tanto se parece la certificación a la obra (0 si no). Pide el nombre de la obra y, si la obra tiene barrio,
+    también el barrio (antes bastaban 2 palabras iguales y unía «Unidades educativas» con «Techado de la casa
+    comunal»)."""
+    from . import cruce as C
+    texto = " ".join((c.obra or "", c.desc_cert or ""))
+    po = C.parecido(o.obra, texto) if C.fichas(getattr(o, "obra", "")) else 0.0
+    if po < 0.6:
+        return 0.0
+    barrio = getattr(o, "barrio", "") or ""
+    if C.fichas(barrio):
+        pb = C.parecido(barrio, texto)
+        if pb < 0.6:
+            return 0.0
+        return round(0.5 * po + 0.5 * pb, 3)
+    return round(po * 0.9, 3)                   # sin barrio en su matriz: vale un poco menos
+
+
+def cruzar(compromisos: list[Compromiso], m: Matrices, confirmadas: dict | None = None) -> tuple[dict, list]:
+    """(dentro: parroquia -> [(compromiso, obras de su matriz)], fuera: [(compromiso, parroquia, motivo)]).
+    Cada compromiso de «dentro» dice en c.union qué tan segura es la unión (uniones.CODIGO / CONFIRMADA /
+    POR_CONFIRMAR) y en c.union_motivo por qué."""
+    from . import uniones as U
+    confirmadas = U.leer() if confirmadas is None else confirmadas
     dentro: dict[str, list] = {}
     fuera: list = []
+
+    def por_nombre(c, par):
+        mejores = sorted(((_por_nombre(c, o), o) for o in m.objetos.get(par, [])), key=lambda x: -x[0])
+        buenos = [(s_, o) for s_, o in mejores if s_ > 0
+                  and U.respuesta(confirmadas, U.clave(c, par, o.obra)) != "no"]
+        return buenos[0][1] if buenos else None
+
     for c in compromisos:
+        c.union, c.union_motivo = "", ""
         par = _nombre_parroquia(c.parroquia, m.parroquias)
         if par not in m.parroquias:
             fuera.append((c, c.parroquia, "La parroquia no está en su matriz de parroquias."))
             continue
-        k = c.contrato
-        if k:
-            if k in m.codigos.get(par, set()):
-                dentro.setdefault(par, []).append((c, m.obras_de.get(k, [])))
-                continue
-            otras = sorted(p for p, cs in m.codigos.items() if k in cs)
-            fuera.append((c, par, f"El {k} está en sus matrices pero en {', '.join(otras)}, no en {par}." if otras
-                          else f"El {k} no está ni en la matriz de parroquias ni en contratos y convenios."))
+        propios = m.codigos.get(par, set())
+        mios = U.de_compromiso(c)
+        iguales = sorted(mios & propios)
+        if iguales:
+            c.union, c.union_motivo = U.CODIGO, f"mismo código {iguales[0]}"
+            dentro.setdefault(par, []).append((c, m.obras_de.get((par, iguales[0]), [])))
             continue
-        obra = next((o for o in m.obras.get(par, []) if _misma_obra(c.obra or c.desc_cert, o)), "")
-        if obra:
-            dentro.setdefault(par, []).append((c, [obra]))
+        k = c.contrato
+        # código casi igual (error de tipeo en SmartGob): se propone, usted lo confirma
+        raros = U.sueltos(" ".join((c.descripcion, c.desc_cert))) | ({k} if k else set())
+        casi = sorted({p_ for x in raros for p_ in propios if U.parecido(x, p_)})
+        if casi:
+            obras = m.obras_de.get((par, casi[0]), [])
+            r = U.respuesta(confirmadas, U.clave(c, par, obras[0] if obras else casi[0]))
+            if r != "no":
+                c.union = U.CONFIRMADA if r == "si" else U.POR_CONFIRMAR
+                c.union_motivo = f"SmartGob dice {k or sorted(raros)[0]}; en su matriz está {casi[0]} (código parecido)"
+                dentro.setdefault(par, []).append((c, obras))
+                continue
+        otras = sorted(p_ for p_, cs in m.codigos.items() if k and (k in cs or U.normalizar(k) in cs))
+        if otras:                                   # su matriz dice que ese contrato es de otra parroquia
+            fuera.append((c, par, f"El {k} está en sus matrices pero en {', '.join(otras)}, no en {par}."))
+            continue
+        o = por_nombre(c, par)
+        if o is not None:
+            r = U.respuesta(confirmadas, U.clave(c, par, o.obra))
+            c.union = U.CONFIRMADA if r == "si" else U.POR_CONFIRMAR
+            c.union_motivo = "solo por el nombre de la obra y el barrio" + (
+                f" (el {k} no está en sus matrices)" if k else "")
+            dentro.setdefault(par, []).append((c, [o.obra]))
+            continue
+        if k:
+            fuera.append((c, par, f"El {k} no está ni en la matriz de parroquias ni en contratos y convenios."))
         else:
             fuera.append((c, par, f"Sin contrato o convenio, y la obra no aparece en la matriz de {par}."))
     return dentro, fuera
@@ -556,9 +666,12 @@ def pagos_web(proyecto, archivos) -> dict:
         return {"hay": False, "motivo": "sin_archivos"}
     if proyecto is None or not getattr(proyecto, "obras", None):
         return {"hay": False, "motivo": "sin_matriz"}
+    from . import uniones as U
     reps = leer_varios(archivos)
     m = matrices_de(proyecto)
-    dentro, fuera = cruzar([c for r in reps for c in r.compromisos], m)
+    conf = U.leer()
+    dentro, fuera = cruzar([c for r in reps for c in r.compromisos], m, conf)
+    fuente = {id(c): r.ruta.name for r in reps for c in r.compromisos}
     ids: dict[tuple, list] = {}
     for o in proyecto.obras:
         if getattr(o, "id", None):
@@ -579,12 +692,28 @@ def pagos_web(proyecto, archivos) -> dict:
                           "en_tramite": tram, "falta_planillar": round(max(0.0, com - pag - tram), 2),
                           "por_pagar": c.por_pagar, "planillas": c.planillas, "ultimo_pago": c.ultimo_pago,
                           "viene_de": c.viene_de, "estado": texto, "grupo": grupo,
-                          "solo_certificado": not c.compromiso})
+                          "solo_certificado": not c.compromiso, "union": c.union, "union_texto": U.TEXTO.get(c.union, ""),
+                          "union_motivo": c.union_motivo,
+                          "clave": U.clave(c, par, obras[0] if obras else c.obra),
+                          "certificacion": c.certificacion, "compromiso": c.compromiso,
+                          "partida": _codigo(c.partida), "archivo": fuente.get(id(c), ""), "devengado": round(c.devengado, 2),
+                          "retencion_supuesta": round(c.retencion_supuesta, 2)})
+
     items.sort(key=lambda x: (x["anio"], x["parroquia"], -x["por_pagar"]))
     anios = sorted({r.anio for r in reps if r.anio})
+    dudosas = [x for x in items if x["union"] == U.POR_CONFIRMAR]
     return {"hay": bool(items), "motivo": "" if items else "nada_cuadra", "anios": anios,
             "hasta": {str(r.anio): r.hasta for r in reps if r.anio and r.hasta},
-            "items": items, "no_cuadra": {"n": len(fuera), "pagado": round(sum(c.pagado for c, _p, _m in fuera), 2)}}
+            "items": items, "no_cuadra": {"n": len(fuera), "pagado": round(sum(c.pagado for c, _p, _m in fuera), 2)},
+            "dudosas": {"n": len(dudosas), "pagado": round(sum(x["pagado"] for x in dudosas), 2)},
+            "fuera": [{"parroquia": p_, "anio": c.anio, "obra_sg": c.obra, "contrato": c.contrato, "motivo": mot,
+                       "comprometido": round(c.comprometido, 2), "pagado": round(c.pagado, 2)}
+                      for c, p_, mot in fuera if c.compromiso or c.pagado > TOL][:300],
+            "avisos": [a for r in reps for a in r.avisos][:50],
+            "revisadas": {par: sorted({a for pn, d in revisadas(reps).items() if U.misma_parroquia(pn, par)
+                                       for a, ok in d.items() if ok})
+                          for par in m.parroquias},
+            "incompletos": sorted({f"{r.anio} {r.parroquia_de.get(k, k)}" for r in reps for k in r.incompletas})}
 
 
 # ------------------------------------------------------------------ Excel
@@ -595,7 +724,8 @@ COLS = [("Año", "anio", 6), ("Certificación", "certificacion", 13), ("Obra / p
         ("Planillado (devengado)", "devengado", 14), ("Planillas", "planillas", 8), ("Pagado", "pagado", 14),
         ("Último pago", "ultimo_pago", 11), ("Planillado sin pagar (en trámite)", "sin_pagar", 14),
         ("Por pagar (pasa al año siguiente)", "por_pagar", 14), ("Estado real de pago", "estado", 36),
-        ("Obra en su matriz (cruce)", "matriz", 40)]
+        ("Obra en su matriz (cruce)", "matriz", 40), ("Qué tan segura es la unión", "union", 26),
+        ("Por qué se unió", "union_motivo", 40)]
 DINEROS = {"certificado", "comprometido", "devengado", "pagado", "sin_pagar", "por_pagar"}
 
 
@@ -607,7 +737,13 @@ def _fila(c: Compromiso, matriz: dict) -> dict:
             "comprometido": round(c.comprometido, 2), "devengado": round(c.devengado, 2),
             "planillas": c.planillas or None, "pagado": round(c.pagado, 2), "ultimo_pago": c.ultimo_pago,
             "sin_pagar": c.sin_pagar, "por_pagar": c.por_pagar, "estado": texto, "grupo": grupo,
-            "matriz": "; ".join(matriz.get(id(c), []))}
+            "matriz": "; ".join(matriz.get(id(c), [])), "union": _texto_union(c.union),
+            "union_motivo": c.union_motivo}
+
+
+def _texto_union(u: str) -> str:
+    from . import uniones as U
+    return U.TEXTO.get(u, "")
 
 
 def _color(grupo: str):

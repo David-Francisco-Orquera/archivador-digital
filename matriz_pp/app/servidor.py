@@ -93,6 +93,16 @@ class Estado:
             self._pagos = (firma_, d)
         return d
 
+    def confirmar_union(self, clave: str, respuesta: str, texto: str = "") -> dict:
+        from . import uniones
+        if not clave or respuesta not in ("si", "no", ""):
+            raise ValueError("Falta la unión o la respuesta.")
+        uniones.guardar(clave, respuesta, texto)
+        with self.lock:
+            self._pagos = None                       # se vuelven a cruzar con lo que usted dijo
+            self.version += 1
+        return {"ok": True, "version": self.version}
+
     def hoja(self, nombre: str) -> dict:
         with self.lock:
             if nombre in self.hojas:
@@ -183,6 +193,16 @@ def _manejador(estado: Estado, clave: str):
                     cuerpo = json.loads(self.rfile.read(largo).decode("utf-8") or "{}") if largo else {}
                     return self._json(estado.corregir_area(str(cuerpo.get("obra") or ""),
                                                            str(cuerpo.get("categoria") or "")))
+                except Exception as e:  # noqa: BLE001
+                    return self._json({"error": str(e)}, 500)
+            if ruta_api == "/api/union":
+                # David confirma (sí / no) una unión dudosa entre un pago de SmartGob y una obra; se recuerda
+                try:
+                    largo = int(self.headers.get("Content-Length") or 0)
+                    cuerpo = json.loads(self.rfile.read(largo).decode("utf-8") or "{}") if largo else {}
+                    return self._json(estado.confirmar_union(str(cuerpo.get("clave") or ""),
+                                                             str(cuerpo.get("respuesta") or ""),
+                                                             str(cuerpo.get("texto") or "")))
                 except Exception as e:  # noqa: BLE001
                     return self._json({"error": str(e)}, 500)
             if ruta_api in ("/api/exportar", "/api/reparar") and estado.proyecto is None:

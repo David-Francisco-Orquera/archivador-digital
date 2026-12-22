@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 import threading
 import tempfile
 from pathlib import Path
@@ -124,6 +125,10 @@ class Ventana(vq.VentanaBase):
         self._tablero_abierto = False
         self._abrir_al_cargar = False
         self.alto_sercop = threading.Event()
+        try:
+            credenciales.olvidar(smartgob.SITIO)          # David 22/12: nunca guardar su clave (se borra la de antes)
+        except Exception:  # noqa: BLE001
+            pass
         # las rutas elegidas (no se muestran: las tarjetas dicen el estado en palabras)
         self.campos = {k: QLineEdit(self._texto_ruta(k)) for k in ("parroquias", "contratos", "fi", "sercop", "smartgob")}
 
@@ -144,13 +149,18 @@ class Ventana(vq.VentanaBase):
         cabeza.addWidget(self.b_tema, 0, Qt.AlignTop)
         lp.addLayout(cabeza)
         lp.addWidget(pantalla.etiqueta(
-            "Vea cómo avanzan las obras priorizadas de cada parroquia, compárelas con el portal de Compras "
-            "Públicas (SERCOP) y saque sus Excel actualizados. Siga los dos pasos.", "subtitulo"))
+            "Compare su matriz de obras con SERCOP, SmartGob, los convenios y Quipux: si cada obra existe, cuánto se "
+            "comprometió, cuánto se pagó y qué falta. Siga los 4 pasos.", "subtitulo"))
+        # siempre a la vista: qué paso sigue (David 22/12)
+        self.lb_siguiente = pantalla.etiqueta("", "siguiente")
+        self.lb_siguiente.setWordWrap(True)
+        lp.addWidget(self.lb_siguiente)
 
         # ---- Paso 1
-        lp.addWidget(pantalla.etiqueta("Paso 1 · Elija sus archivos", "paso"))
-        lp.addWidget(pantalla.etiqueta("Solo el primero es obligatorio. También puede arrastrar el Excel encima de "
-                                       "cada recuadro. El programa recuerda lo que elija.", "paso_ayuda"))
+        lp.addWidget(pantalla.etiqueta("Paso 1 · Su matriz", "paso"))
+        lp.addWidget(pantalla.etiqueta("Solo la matriz de parroquias es obligatoria. Puede arrastrar el Excel encima "
+                                       "del recuadro. El programa trabaja con copias: su Excel no se cambia.",
+                                       "paso_ayuda"))
         grilla = QGridLayout()
         grilla.setSpacing(12)
         self.tarjetas = {
@@ -168,9 +178,10 @@ class Ventana(vq.VentanaBase):
                 "El programa la baja sola de internet (la primera vez tarda).", "Bajar del portal...",
                 extensiones=(".csv",), opcional=True),
             "smartgob": pantalla.TarjetaArchivo(
-                5, "Pagos en SmartGob", "El reporte de auxiliares de egresos de todas las partidas (servicios "
-                "comunales, obras públicas). El programa entra a SmartGob y lo baja solo, de 5 en 5 partidas.", "Traer de SmartGob...",
-                extensiones=(".xlsx", ".xls"), opcional=True),
+                5, "Pagos en SmartGob", "Lo certificado, comprometido y pagado de cada partida. 2025 y 2026 se traen "
+                "de SmartGob (usted entra con su usuario; su clave no se guarda). 2023 y 2024 salen de los PDF "
+                "auxiliares («Usar archivos...»).", "Actualizar SmartGob",
+                extensiones=(".xlsx", ".xls", ".pdf"), opcional=True),
             "convenios": pantalla.TarjetaArchivo(
                 6, "Convenios del Municipio", "Los convenios 2023 a 2026 de la página del Municipio (Documentos "
                 "legales › Convenios). El programa los busca solo y se queda con los de sus parroquias.",
@@ -180,8 +191,13 @@ class Ventana(vq.VentanaBase):
                 "priorizaciones y sus cambios: el historial de cada obra. Usted entra con su usuario; el programa "
                 "solo lee.", "Traer de Quipux...", extensiones=(".json",), opcional=True),
         }
-        for i, (k, t) in enumerate(self.tarjetas.items()):
-            grilla.addWidget(t, i // 2, i % 2)
+        grilla2 = QGridLayout()
+        grilla2.setSpacing(12)
+        for i, k in enumerate(("parroquias", "contratos", "fi")):
+            grilla.addWidget(self.tarjetas[k], i // 2, i % 2)
+        for i, k in enumerate(("sercop", "smartgob", "convenios", "quipux")):
+            grilla2.addWidget(self.tarjetas[k], i // 2, i % 2)
+        for k, t in self.tarjetas.items():
             if k in self.campos:
                 t.soltados.connect(lambda archivos, k=k: self._soltados(k, archivos))
         for k in ("parroquias", "contratos", "fi"):
@@ -199,26 +215,20 @@ class Ventana(vq.VentanaBase):
         b_sg.setToolTip("Agrega reportes que ya tiene: Excel de SmartGob o el PDF «Auxiliar presupuestario de gastos "
                         "por compromiso» de años cerrados (2023, 2024). Se suman a los que ya bajó")
         b_sg.clicked.connect(lambda: self.elegir("smartgob"))
-        b_us = self.tarjetas["smartgob"].agregar_boton("Mi usuario...")
-        b_us.setToolTip("Guarda su usuario y clave de SmartGob solo en esta computadora (cifrados con Windows)")
-        b_us.clicked.connect(self.usuario_smartgob)
-        self.b_pagos = self.tarjetas["smartgob"].agregar_boton("Excel 3 (por pagar)")
-        self.b_pagos.setToolTip("Copia fiel de su matriz: busca cada obra en SmartGob y quita solo las filas que ya "
-                                "están TODO pagadas. También arma el detalle de pagos y arrastres 2020 a 2026")
-        self.b_pagos.clicked.connect(self.excel_pagos)
+        self.tarjetas["smartgob"].boton.setToolTip("Baja solo lo que falta o lo nuevo de 2025 y 2026, y sigue donde se "
+                                                   "quedó si se cortó. Al terminar le dice qué cambió.")
         self.tarjetas["convenios"].boton.clicked.connect(lambda: self.traer_convenios())
-        self.b_conv = self.tarjetas["convenios"].agregar_boton("Excel de convenios")
-        self.b_conv.setToolTip("Los convenios de sus parroquias y qué es cada uno: obra de su matriz, de un FI o no es del PP")
-        self.b_conv.clicked.connect(lambda: self.excel_convenios())
         self.tarjetas["quipux"].boton.clicked.connect(lambda: self.traer_quipux())
-        self.b_qx = self.tarjetas["quipux"].agregar_boton("Excel de Quipux")
-        self.b_qx.setToolTip("Los Quipux del Presupuesto Participativo con su parroquia y obra; en rojo los cambios "
-                             "de priorización")
-        self.b_qx.clicked.connect(lambda: self.excel_quipux())
         lp.addLayout(grilla)
 
         # ---- Paso 2
-        lp.addWidget(pantalla.etiqueta("Paso 2 · Vea los resultados", "paso"))
+        lp.addWidget(pantalla.etiqueta("Paso 2 · Traer información", "paso"))
+        lp.addWidget(pantalla.etiqueta("Cada recuadro trae una fuente. Solo se lee: el programa nunca guarda, envía, "
+                                       "aprueba ni borra nada en SmartGob, Quipux ni el SERCOP.", "paso_ayuda"))
+        lp.addLayout(grilla2)
+
+        # ---- Paso 3
+        lp.addWidget(pantalla.etiqueta("Paso 3 · Revisar", "paso"))
         fila_grande = QHBoxLayout()
         self.b_grande = QPushButton("▶  Ver mi tablero")
         self.b_grande.setObjectName("grande")
@@ -254,14 +264,14 @@ class Ventana(vq.VentanaBase):
         self.accesos = {
             "tablero": pantalla.acceso("▦", "Tablero", "El avance de cada parroquia, en tarjetas"),
             "comparar": pantalla.acceso("⇆", "Obras junto al Excel", "Cada obra al lado de su fila en la hoja"),
-            "reparar": pantalla.acceso("✚", "Reparar Excel", "Arregla fórmulas y totales en una copia"),
+            "pagos": pantalla.acceso("$", "Pagos por obra", "Filtre por parroquia, año y estado; confirme las dudosas"),
+            "reparar": pantalla.acceso("✚", "Revisar mi matriz", "Fórmulas y totales; arregla en una copia"),
             "novedades": pantalla.acceso("✦", "Novedades", "Lo nuevo de las fuentes: usted elige qué se agrega"),
-            "exportar": pantalla.acceso("⭳", "Exportar Excel", "Guarda copias actualizadas de sus matrices"),
         }
         self.accesos["tablero"].clicked.connect(lambda: self.abrir_tablero())
         self.accesos["comparar"].clicked.connect(lambda: self.abrir_tablero("/comparar"))
         self.accesos["reparar"].clicked.connect(lambda: self.abrir_tablero("/reparar"))
-        self.accesos["exportar"].clicked.connect(self.exportar)
+        self.accesos["pagos"].clicked.connect(lambda: self.abrir_tablero("/obras"))
         self.accesos["novedades"].clicked.connect(self.ver_novedades)
         self.caja_accesos = QWidget()
         self.caja_accesos.setLayout(accesos)
@@ -270,6 +280,28 @@ class Ventana(vq.VentanaBase):
             accesos.addWidget(b, 0, i)
         self.caja_accesos.setVisible(False)              # aparecen cuando ya se leyeron los Excel
         lp.addWidget(self.caja_accesos)
+
+        # ---- Paso 4
+        lp.addWidget(pantalla.etiqueta("Paso 4 · Sacar los Excel", "paso"))
+        lp.addWidget(pantalla.etiqueta("Quedan en Documentos\\MatrizPP\\Exportados. Son copias: su Excel 1 no se toca.",
+                                       "paso_ayuda"))
+        salidas = QGridLayout()
+        salidas.setSpacing(12)
+        self.b_exportar = pantalla.acceso("⭳", "Mis matrices actualizadas", "Copias de sus matrices con lo encontrado")
+        self.b_exportar.clicked.connect(self.exportar)
+        self.b_pagos = pantalla.acceso("$", "Excel 3 · obras por pagar", "Copia fiel de su matriz; quita solo lo "
+                                       "TODO pagado con unión segura")
+        self.b_pagos.setToolTip("Copia fiel de su matriz con totales en fórmula: busca cada obra en SmartGob y quita solo "
+                                "las filas TODO pagadas y unidas por el mismo contrato o convenio (o que usted "
+                                "confirmó). También arma el detalle de pagos y arrastres")
+        self.b_pagos.clicked.connect(self.excel_pagos)
+        self.b_conv = pantalla.acceso("▤", "Excel de convenios", "Qué es cada convenio: obra de su matriz o no")
+        self.b_conv.clicked.connect(lambda: self.excel_convenios())
+        self.b_qx = pantalla.acceso("✉", "Excel de Quipux", "Los Quipux del PP; en rojo los cambios de priorización")
+        self.b_qx.clicked.connect(lambda: self.excel_quipux())
+        for i, b in enumerate((self.b_exportar, self.b_pagos, self.b_conv, self.b_qx)):
+            salidas.addWidget(b, 0, i)
+        lp.addLayout(salidas)
 
         enlaces = QHBoxLayout()
         b = QPushButton("Abrir la carpeta donde quedan los archivos")
@@ -498,9 +530,7 @@ class Ventana(vq.VentanaBase):
             self.tarjetas["sercop"].poner(False, "Todavía no se bajó: pulse «Bajar del portal...»")
         self.tarjetas["sercop"].boton.setText("Bajar otra vez..." if csv_ else "Bajar del portal...")
         sg = self._ruta("smartgob")
-        self.tarjetas["smartgob"].poner(bool(sg), (", ".join(Path(x).stem.replace("Auxiliares egresos PP ", "")
-                                                              for x in sg)[:90]) if sg else "")
-        self.b_pagos.setEnabled(bool(sg))
+        self.tarjetas["smartgob"].poner(bool(sg), self._texto_smartgob(sg))
         dc = convenios_web.leer()
         if dc.get("convenios"):
             self.tarjetas["convenios"].poner(True, f"{len(dc['convenios'])} convenios de "
@@ -519,6 +549,41 @@ class Ventana(vq.VentanaBase):
         self.b_grande.setEnabled(bool(par))
         self.lb_grande.setText("Se abre en su navegador (Edge, Chrome o el que tenga). No necesita internet."
                                if par else "Primero elija la matriz de parroquias (recuadro 1).")
+        for b in (self.b_exportar, self.b_pagos, self.b_conv, self.b_qx):
+            b.setEnabled(bool(par))                     # si falta algo, al pulsar se dice qué hacer
+        self.lb_siguiente.setText("➜  Siguiente paso: " + self._siguiente_paso(par, csv_, sg))
+
+    def _siguiente_paso(self, par, csv_, sg) -> str:
+        """Lo que conviene hacer ahora, en una línea (David 22/12: que siempre se vea qué paso sigue)."""
+        if not par:
+            return "Paso 1 · elija su matriz de parroquias (recuadro 1)."
+        if self.proy is None:
+            return "Paso 3 · pulse «Ver mi tablero» para leer su matriz."
+        if not sg:
+            return "Paso 2 · pulse «Actualizar SmartGob» (recuadro 5) para traer los pagos."
+        vivos = smartgob.ultima_actualizacion()
+        hoy = dt.date.today().isoformat()
+        if not any(v[:10] == hoy for v in vivos.values()):
+            return "Paso 2 · pulse «Actualizar SmartGob»: hoy todavía no se actualizó."
+        if not csv_:
+            return "Paso 2 · baje los procesos del SERCOP (recuadro 4)."
+        return "Paso 3 · revise «Pagos por obra» y confirme las uniones dudosas; después, Paso 4 · «Excel 3»."
+
+    def _texto_smartgob(self, sg: list) -> str:
+        """Qué hay de SmartGob, por año, con la fecha de la última actualización."""
+        if not sg:
+            return "Todavía no se trajo: pulse «Actualizar SmartGob»."
+        ult = smartgob.ultima_actualizacion()
+        anios = sorted({m.group(1) for x in sg for m in [re.search(r"(20\d\d)", Path(x).stem)] if m})
+        partes = []
+        for a in anios:
+            if a in ult:
+                partes.append(f"{a} al {dt.datetime.strptime(ult[a], '%Y-%m-%d %H:%M'):%d/%m %H:%M}")
+            elif any(str(x).lower().endswith(".pdf") and a in Path(x).stem for x in sg):
+                partes.append(f"{a} (PDF)")
+            else:
+                partes.append(a)
+        return "Actualizado: " + " · ".join(partes) if partes else f"{len(sg)} archivos"
 
     def alternar_detalle(self):
         ver = not self.panel_detalle.isVisible()
@@ -890,61 +955,45 @@ class Ventana(vq.VentanaBase):
             self.cargar()
 
     # ------------------------------------------------------------------ SmartGob (pagos)
-    def usuario_smartgob(self):
-        from PySide6.QtWidgets import QLineEdit as _QL
-        u0, _c = credenciales.leer(smartgob.SITIO)
-        u, ok = QInputDialog.getText(self, "Su usuario de SmartGob", "Usuario:", _QL.Normal, u0)
-        if not ok or not u.strip():
-            return
-        c, ok = QInputDialog.getText(self, "Su usuario de SmartGob", "Clave (se guarda cifrada, solo en esta "
-                                     "computadora):", _QL.Password)
-        if not ok:
-            return
-        if credenciales.guardar(smartgob.SITIO, u.strip(), c):
-            self.aviso("Listo. El programa entrará a SmartGob con su usuario. La clave quedó cifrada con su cuenta "
-                       "de Windows: no sirve en otra computadora.")
-        else:
-            self.aviso("Se guardó solo el usuario. La clave la escribe usted en la ventana de SmartGob.")
-
-    def traer_smartgob(self):
+    def traer_smartgob(self, forzar: bool = False):
         if self.ocupado():
             return
+        ult = smartgob.ultima_actualizacion()
+        hoy = dt.date.today().isoformat()
+        vivos = smartgob.anios_vivos()
+        if not forzar and vivos and all(ult.get(a, "")[:10] == hoy for a in vivos):
+            if not self.pregunta(f"{', '.join(vivos)} ya se actualizaron hoy ({', '.join(ult[a][11:] for a in vivos)})."
+                                 "\n\n¿Bajar todo otra vez desde SmartGob?"):
+                return
+            forzar = True
         if not self.pregunta("Se abrirá SmartGob en su navegador (una ventana aparte de MatrizPP).\n\n"
-                             "El programa entra, abre Reportes Presupuesto y baja el reporte de auxiliares de egresos de todas "
-                             "las partidas, de 5 en 5, en Excel por año. Solo lee: no cambia nada en "
-                             "SmartGob.\n\nSi le pide usuario y clave, escríbalos usted en esa ventana (o guárdelos "
-                             "antes con «Mi usuario...»).\n\n¿Empezar?"):
+                             f"El programa trae {' y '.join(vivos)}: baja lo que falta o lo nuevo, de 5 en 5 partidas, "
+                             "y sigue donde se quedó si se cortó. Solo lee: no cambia nada en SmartGob.\n\n"
+                             "Entre usted con su usuario y clave en esa ventana (la clave no se guarda). Si la sesión "
+                             "se cierra a la mitad, el programa se detiene, le pide entrar y sigue.\n\n¿Empezar?"):
             return
         self.tarjetas["smartgob"].boton.setEnabled(False)
-        self.tarjetas["smartgob"].poner(False, "Trabajando en SmartGob... mire la ventana del navegador")
-        self.en_segundo_plano(smartgob.traer, al_terminar=self._smartgob_listo, al_fallar=self._smartgob_fallo)
+        self.tarjetas["smartgob"].poner(False, "Trabajando en SmartGob... mire la ventana del navegador (abajo dice "
+                                        "cuánto falta)")
+        self.en_segundo_plano(smartgob.traer, forzar=forzar, al_terminar=self._smartgob_listo,
+                              al_fallar=self._smartgob_fallo)
 
     def _smartgob_fallo(self, mensaje: str):
         self.tarjetas["smartgob"].boton.setEnabled(True)
         self.refrescar_tarjetas()
-        self.error("No se pudo terminar en SmartGob.\n\n" + mensaje.strip().splitlines()[-1])
+        ultima = mensaje.strip().splitlines()[-1] if mensaje.strip() else "error desconocido"
+        self.error("No se pudo terminar en SmartGob.\n\nQué pasó: " + ultima + "\n\nQué puede hacer: vuelva a pulsar "
+                   "«Actualizar SmartGob»; sigue donde se quedó y no se pierde nada de lo ya bajado. Si se repite, "
+                   "mande el archivo SmartGob\\pantalla.json (Ayuda › Abrir mi carpeta de trabajo).")
 
     def _smartgob_listo(self, res: dict):
         self.tarjetas["smartgob"].boton.setEnabled(True)
-        if res["archivos"]:
-            self.aj["smartgob"] = sorted(x for x in {str(x) for x in res["archivos"]} | set(self._ruta("smartgob"))
-                                         if Path(x).exists())
-            guardar_ajustes(self.aj)
-            self.campos["smartgob"].setText(self._texto_ruta("smartgob"))
+        otros = [x for x in self._ruta("smartgob") if Path(x).exists() and Path(x).parent != smartgob.carpeta()]
+        self.aj["smartgob"] = sorted({str(x) for x in res.get("archivos") or []} | set(otros))
+        guardar_ajustes(self.aj)
+        self.campos["smartgob"].setText(self._texto_ruta("smartgob"))
         self.refrescar_tarjetas()
-        txt = f"Hay {len(res['archivos'])} Excel de SmartGob listos." if res["archivos"] else "No se bajó ningún Excel."
-        vacios = Path(res.get("carpeta") or smartgob.carpeta()) / "sin datos"
-        n_vacios = len(list(vacios.glob("*.xls*"))) if vacios.is_dir() else 0
-        if n_vacios:
-            txt += (f"\n\n{n_vacios} Excel quedaron en la carpeta «sin datos»: SmartGob los entregó sin "
-                    "certificaciones ni compromisos.")
-        if res["faltan"]:
-            f = res["faltan"]
-            txt += "\n\nFaltó:\n- " + "\n- ".join(f[:10]) + (f"\n... y {len(f) - 10} más." if len(f) > 10 else "")
-            txt += "\n\nVuelva a pulsar «Traer de SmartGob...»: sigue solo con lo que falta."
-        if res["archivos"]:
-            txt += "\n\nAhora pulse «Excel 3 (por pagar)»: revisa obra por obra y quita las que ya están pagadas."
-        self.aviso(txt)
+        self.aviso(resumen_smartgob(res))
 
     # ------------------------------------------------------------------ convenios de la página del Municipio
     def _solo_pp(self):
@@ -1110,7 +1159,7 @@ class Ventana(vq.VentanaBase):
     def excel_pagos(self):
         sg = self._ruta("smartgob")
         if not sg:
-            return self.aviso("Primero traiga de SmartGob el reporte (recuadro 5) o elija los Excel que ya bajó.")
+            return self.aviso("Primero pulse «Actualizar SmartGob» (Paso 2, recuadro 5) o elija con «Usar archivos...» los Excel o PDF que ya tiene.")
         destino = rutas.carpeta_trabajo() / "Exportados"
         par = self._ruta("parroquias")
         if self.proy is None and not par:
@@ -1219,6 +1268,40 @@ class Ventana(vq.VentanaBase):
         self.estado.setText(f"Novedades: {si} para agregar, {len(cambios) - si} no.")
         if self.pregunta(f"Listo: {si} novedades quedan para agregar.\n\n¿Exporto ahora su matriz con ellas?"):
             self.exportar()
+
+
+def resumen_smartgob(res: dict) -> str:
+    """Lo que pasó al actualizar SmartGob, en palabras simples: qué partidas bajó, cuáles fallaron, si los totales
+    cuadran y qué cambió desde la última vez."""
+    lineas = []
+    for anio, r in sorted((res.get("resumen") or {}).items()):
+        if r.get("al_dia"):
+            lineas.append(f"{anio}: ya estaba al día (actualizado {r.get('ultima', '')}).")
+            continue
+        if r.get("terminado"):
+            t = f"{anio}: listo, {r.get('partidas', 0)} partidas en {r.get('archivos', 0)} Excel."
+            t += " Los totales cuadran al centavo con SmartGob." if r.get("cuadra") else \
+                " OJO: algo no cuadra con los totales de SmartGob (vea la hoja REVISAR del Excel 3)."
+            cambios = r.get("cambios") or []
+            if r.get("antes"):
+                t += (f"\n   Desde la vez anterior ({r['antes']}): {len(cambios)} cambios." if cambios else
+                      f"\n   Desde la vez anterior ({r['antes']}): sin cambios.")
+                t += "".join(f"\n   · {c}" for c in cambios[:6])
+                if len(cambios) > 6:
+                    t += f"\n   ... y {len(cambios) - 6} más (en «Cambios {anio} ....txt», carpeta SmartGob)."
+            lineas.append(t)
+        else:
+            lineas.append(f"{anio}: quedó a medias ({r.get('partidas', 0)} partidas bajadas). Se siguen usando los "
+                          "datos de la vez anterior. Vuelva a pulsar «Actualizar SmartGob»: sigue donde se quedó.")
+        for f in (r.get("fallaron") or [])[:5]:
+            lineas.append(f"   ✗ {f}")
+    for f in res.get("faltan") or []:
+        if not any(f in x for x in lineas):
+            lineas.append(f"✗ {f}")
+    if not lineas:
+        lineas.append("No se bajó nada.")
+    lineas.append("\nSiguiente: Paso 3 · «Pagos por obra» para revisar, o Paso 4 · «Excel 3».")
+    return "\n".join(lineas)
 
 
 def diagnostico(silencioso: bool) -> int:

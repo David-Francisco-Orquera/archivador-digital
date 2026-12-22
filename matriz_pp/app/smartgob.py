@@ -2,15 +2,20 @@
 POR COMPROMISOS» en Excel, un archivo por año (período), con las partidas de Presupuesto Participativo.
 
 Cómo trabaja (todo a la vista de David, en Brave/Chrome/Edge con un perfil propio de MatrizPP):
-  1. Abre SmartGob. Si pide usuario y clave, pone los que David guardó en el programa (cifrados con Windows,
-     solo en su PC). Si no hay guardados o no puede, David entra a mano en esa ventana y el programa sigue solo.
+  1. Abre SmartGob. David entra a mano con su usuario y clave en esa ventana (nunca se guarda la clave) y el
+     programa sigue solo. Si la sesión se cierra a la mitad, se detiene, le pide entrar otra vez y sigue.
   2. Va a Reportes financieros (por el menú; la dirección que encuentra la recuerda para la próxima vez). Solo la
      da por buena si su lista «Tipo de Reporte» trae el reporte de auxiliares de egresos (la página de solo
      «Reportes» no sirve). Si no la encuentra, le pide a David que la abra a mano y sigue.
   3. Llena en este orden (como lo hace David): tipo de reporte (el de auxiliares de egresos por certificaciones y
      compromisos), período, presupuesto de egresos, función «servicios comunales», programa «obras públicas» y las
      TODAS las partidas de la lista (David 17/12: no se sabe si todas dicen «presupuesto participativo»), de 5 en 5. Pulsa «Generar Informe» y «Generar Reporte(EXCEL)».
-  4. Guarda el Excel en Documentos\\MatrizPP\\SmartGob como «Auxiliares egresos PP <año>.xlsx».
+  4. Guarda el Excel en Documentos\\MatrizPP\\SmartGob como «Auxiliares egresos PP <año> parte NN.xlsx».
+     Revisa cada Excel: que sea del año pedido, de las partidas pedidas y que esté entero (con sus totales). Si no,
+     lo aparta y lo vuelve a pedir.
+  5. «Actualizar SmartGob» (David 22/12): los años vivos (2025 en adelante) se bajan otra vez en una carpeta
+     «actualizando <año>»; cuando el año está completo, los Excel de antes pasan a «anteriores» (no se borran) y se
+     anota qué cambió. Si se corta, la próxima vez sigue donde se quedó. 2023 y 2024 salen de los PDF auxiliares.
 
 SOLO LEE: nunca pulsa Guardar, Enviar, Aprobar, Firmar, Eliminar ni nada que cambie algo en SmartGob.
 Las peticiones que hace el sitio se anotan (sin claves ni sesiones) en SmartGob\\bitacora.json para mejorar el
@@ -24,7 +29,7 @@ import shutil
 import time
 from pathlib import Path
 
-from piezas import cdp, credenciales, rutas
+from piezas import cdp, credenciales, rutas  # credenciales: solo para BORRAR la clave guardada antes
 
 SITIO = "smartgob.ibarra.gob.ec"
 INICIO = "https://smartgob.ibarra.gob.ec/planificacion/procesos/bienvenida"
@@ -137,16 +142,6 @@ JS = r"""
    return b.length ? M.clic(b[0]) : false; };
  M.hay = function(texto){ var t = M.n(texto); return M.n(document.body ? document.body.innerText : '').indexOf(t) >= 0; };
  M.clave = function(){ return [].slice.call(document.querySelectorAll('input[type=password]')).filter(M.vis).length > 0; };
- M.entrar = function(u, c){
-   var pw = [].slice.call(document.querySelectorAll('input[type=password]')).filter(M.vis)[0]; if (!pw) return false;
-   var us = [].slice.call(document.querySelectorAll('input[type=text],input[type=email],input:not([type])')).filter(function(e){
-     return M.vis(e) && (e.compareDocumentPosition(pw) & Node.DOCUMENT_POSITION_FOLLOWING); });
-   var set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-   function poner(e, v){ e.focus(); set.call(e, v); ['input','change','blur'].forEach(function(t){ e.dispatchEvent(new Event(t, {bubbles:true})); }); }
-   if (us.length) poner(us[us.length-1], u); poner(pw, c);
-   var f = pw.closest('form'), b = [].slice.call((f || document).querySelectorAll('button,input[type=submit],.p-button')).filter(function(e){
-     return M.vis(e) && /INGRES|INICIAR|ENTRAR|ACCEDER|LOGIN/.test(M.texto(e)); })[0];
-   if (b) M.clic(b); else if (f) f.requestSubmit ? f.requestSubmit() : f.submit(); return true; };
  // ---- PrimeFaces: se lee el <select>/casillas escondidos y se elige con el propio widget (sin abrir listas)
  M.pfEl = function(titulo){ var c = M.campo(titulo); return c ? (c.closest(PF) || null) : null; };
  M.pfw = function(el){ if (!el || !el.id || !window.PrimeFaces) return null; var w = null;
@@ -335,23 +330,15 @@ class Recorrido:
                             "window.__mpp.campo('#0') !== null)"))
 
     def entrar(self) -> None:
-        """Deja la sesión abierta: con la clave guardada o esperando a que David entre a mano."""
+        """Deja la sesión abierta: David entra a mano en la ventana (David 22/12: su clave nunca se guarda)."""
         self.ir(INICIO)                              # siempre por la portada (así entraba bien en la 3.7)
         self.ya_entre = False
         fin = time.monotonic() + ESPERA_ENTRADA
-        intento = False
         while time.monotonic() < fin and not self.parado():
             if self.js("window.__mpp.clave()"):
-                if not intento and credenciales.tiene(SITIO):
-                    intento = True
-                    u, c = credenciales.leer(SITIO)
-                    if c:
-                        self.decir("Entrando a SmartGob con su usuario guardado...")
-                        self.js(f"window.__mpp.entrar({json.dumps(u)}, {json.dumps(c)})")
-                        self.dormir(6)
-                        continue
                 self.nav.al_frente()
-                self.decir("Entre con su usuario y clave en esta ventana. Después el programa sigue solo.")
+                self.decir("Entre con su usuario y clave en esta ventana. Después el programa sigue solo "
+                           "(su clave no se guarda).")
             elif self.js("window.__mpp.hay('Reportes') || window.__mpp.hay('Bandeja de tareas') || "
                          "window.__mpp.hay('Buenas')") and "/planificacion" in (self.js("location.href") or ""):
                 self.ya_entre = True
@@ -697,23 +684,33 @@ class Recorrido:
         self.titulo("partidas", 20)
         self.dormir(2)
 
-    def bajar(self, anio: str, i: int, n: int) -> tuple[list[Path], list[str]]:
-        """Baja el reporte del año en partes de 5 partidas. Devuelve (archivos que sirven, problemas).
-        Los Excel ya bajados NO se vuelven a bajar (David 17/12: por ahora se toman como fijos): si se cortó, sigue
-        con las partidas que faltan."""
-        ya = ya_bajado(self.dir, anio)
+    def sesion_cerrada(self) -> bool:
+        """SmartGob volvió a la pantalla de usuario y clave (se cerró la sesión a la mitad)."""
+        return bool(self.js("window.__mpp.clave()"))
+
+    def volver_a_entrar(self, anio: str, i: int, n: int) -> None:
+        self.decir("Se cerró la sesión de SmartGob. Entre otra vez con su usuario y clave en esta ventana: el "
+                   "programa sigue donde se quedó.", i, n)
+        self.entrar()
+        self.abrir_reportes()
+        self.llenar(anio)
+
+    def bajar(self, anio: str, i: int, n: int) -> tuple[list[Path], list[str], bool]:
+        """Baja el reporte del año en partes de 5 partidas, en la carpeta «actualizando <año>». Devuelve (archivos
+        que sirven, problemas, ¿año completo?). Si se cortó, sigue con las partidas que faltan. Cada Excel se revisa
+        (año, partidas, que esté entero); el que no sirve se aparta (no se borra) y se pide otra vez."""
+        dest = carpeta_actualizando(self.dir, anio)
+        ya = ya_bajado(dest, anio)
         if ya["completo"]:
-            self.decir(f"Año {anio}: ya estaba bajado completo ({len(ya['archivos'])} Excel). No se baja otra vez.", i, n)
-            return ya["archivos"], []
+            return ya["archivos"], [], True
         self.decir(f"Año {anio}: llenando el reporte...", i, n)
         self.llenar(anio)
         self.decir(f"Año {anio}: leyendo todas las partidas de la lista...", i, n)
         partidas = self.lista_partidas()
-        _lista_ruta(self.dir, anio).write_text(json.dumps(partidas, ensure_ascii=False, indent=0), encoding="utf-8")
+        _lista_ruta(dest, anio).write_text(json.dumps(partidas, ensure_ascii=False, indent=0), encoding="utf-8")
         faltan = [p for p in partidas if p not in ya["cubiertas"]]
         if not faltan:
-            self.decir(f"Año {anio}: ya estaba bajado completo. No se baja otra vez.", i, n)
-            return ya["archivos"], []
+            return ya["archivos"], [], True
         if ya["cubiertas"]:
             self.decir(f"Año {anio}: {len(partidas) - len(faltan)} partidas ya estaban bajadas; sigo con las "
                        f"{len(faltan)} que faltan, de {POR_VEZ} en {POR_VEZ}.", i, n)
@@ -721,61 +718,79 @@ class Recorrido:
             self.decir(f"Año {anio}: {len(partidas)} partidas, se bajan de {POR_VEZ} en {POR_VEZ}.", i, n)
         grupos = [faltan[k:k + POR_VEZ] for k in range(0, len(faltan), POR_VEZ)]
         hechos, problemas = list(ya["archivos"]), []
-        numero, sin_datos = ya["ultima"], 0
+        numero, sin_datos, previas = ya["ultima"], 0, set()
         for k, grupo in enumerate(grupos, 1):
             if self.parado():
                 break
             etiqueta = f"Año {anio}, parte {k} de {len(grupos)}"
-            try:
-                if k > 1 and not self.js("window.__mpp.campo('Partidas') !== null"):
-                    self.llenar(anio)                 # el formulario se borró al generar: se vuelve a llenar
-                elegidas = self.marcar_partidas(grupo)
-                if not elegidas:
-                    problemas.append(f"{etiqueta}: no se pudieron marcar las partidas")
-                    continue
-                self.decir(f"{etiqueta}: {len(elegidas)} partidas. Generando...", i, n)
-                antes = {p.name for p in self.bajadas.glob("*")}
-                desde = time.time() - 2
-                if not self.js("window.__mpp.boton('Generar Informe')"):
-                    raise RuntimeError("No encontré el botón «Generar Informe».")
-                # Antes se esperaba hasta 2 minutos un aviso «DATOS A GENERAR» que en SmartGob no sale (bitácora de
-                # David 17/12): ahora se espera a que SmartGob termine de cargar y, como mucho, 8 s el aviso.
-                self.esperar_ajax(120)
-                self.esperar("window.__mpp.hay('DATOS A GENERAR') || window.__mpp.hay('formatos disponibles')", 8, 1)
-                pest_antes = {p.get("id") for p in self._pestanas()}
-                resp_antes = set(self.respuestas)
-                if not self.js("window.__mpp.boton('Generar Reporte(EXCEL)') || window.__mpp.boton('EXCEL')"):
-                    raise RuntimeError("No encontré el botón «Generar Reporte(EXCEL)».")
-                self.decir(f"{etiqueta}: esperando el Excel de SmartGob...", i, n)
-                archivo = self._esperar_archivo(antes, resp_antes, desde, pest_antes)
-                if archivo is None:
-                    problemas.append(f"{etiqueta}: SmartGob no entregó el Excel a tiempo")
-                    continue
-                numero += 1
-                destino = self.dir / f"Auxiliares egresos PP {anio} parte {numero:02d}{archivo.suffix.lower()}"
-                destino.unlink(missing_ok=True)
-                if archivo.parent == self.bajadas:
-                    shutil.move(str(archivo), destino)
-                else:                                   # de la carpeta Descargas de la persona: se copia, no se mueve
-                    shutil.copy2(str(archivo), destino)
-                if sirve(destino):
-                    hechos.append(destino)
-                else:
-                    # Sin movimientos (o no se pudo leer): NO se borra. Va a «sin datos» y cuenta como bajado, así no
-                    # se vuelve a pedir (antes se borraba y por eso siempre empezaba desde 0).
-                    otra = carpeta_sin_datos(self.dir) / destino.name
-                    otra.unlink(missing_ok=True)
-                    shutil.move(str(destino), otra)
-                    destino = otra
-                    sin_datos += 1
-                # la lista de partidas del Excel: así la próxima vez se sabe que ya está bajado
-                destino.with_suffix(".txt").write_text("\n".join(elegidas), encoding="utf-8")
-            except RuntimeError as e:
-                problemas.append(f"{etiqueta}: {e}")
+            for intento in (1, 2, 3):
+                try:
+                    if self.sesion_cerrada():
+                        self.volver_a_entrar(anio, i, n)
+                    elif (k > 1 or intento > 1) and not self.js("window.__mpp.campo('Partidas') !== null"):
+                        self.llenar(anio)             # el formulario se borró al generar: se vuelve a llenar
+                    elegidas = self.marcar_partidas(grupo)
+                    if not elegidas:
+                        raise RuntimeError("no se pudieron marcar las partidas")
+                    self.decir(f"{etiqueta}: {len(elegidas)} partidas. Generando... (faltan {len(grupos) - k} "
+                               "partes después de esta)", i, n)
+                    antes = {p.name for p in self.bajadas.glob("*")}
+                    desde = time.time() - 2
+                    if not self.js("window.__mpp.boton('Generar Informe')"):
+                        raise RuntimeError("No encontré el botón «Generar Informe».")
+                    self.esperar_ajax(120)
+                    self.esperar("window.__mpp.hay('DATOS A GENERAR') || window.__mpp.hay('formatos disponibles')", 8, 1)
+                    pest_antes = {p.get("id") for p in self._pestanas()}
+                    resp_antes = set(self.respuestas)
+                    if not self.js("window.__mpp.boton('Generar Reporte(EXCEL)') || window.__mpp.boton('EXCEL')"):
+                        raise RuntimeError("No encontré el botón «Generar Reporte(EXCEL)».")
+                    self.decir(f"{etiqueta}: esperando el Excel de SmartGob...", i, n)
+                    archivo = self._esperar_archivo(antes, resp_antes, desde, pest_antes)
+                    if archivo is None:
+                        raise RuntimeError("SmartGob no entregó el Excel a tiempo")
+                    numero += 1
+                    destino = dest / f"Auxiliares egresos PP {anio} parte {numero:02d}{archivo.suffix.lower()}"
+                    destino.unlink(missing_ok=True)
+                    if archivo.parent == self.bajadas:
+                        shutil.move(str(archivo), destino)
+                    else:                               # de la carpeta Descargas de la persona: se copia, no se mueve
+                        shutil.copy2(str(archivo), destino)
+                    estado, motivo, trae = revisar_excel(destino, anio, elegidas, previas)
+                    if estado in ("bueno", "sin_movimientos"):
+                        if estado == "sin_movimientos":
+                            otra = carpeta_sin_datos(dest) / destino.name
+                            otra.unlink(missing_ok=True)
+                            shutil.move(str(destino), otra)
+                            destino = otra
+                            sin_datos += 1
+                        else:
+                            hechos.append(destino)
+                        destino.with_suffix(".txt").write_text("\n".join(elegidas), encoding="utf-8")
+                        previas = trae
+                        break
+                    # no sirve: se aparta (no se borra) y se pide otra vez
+                    aparte = carpeta_apartados(dest) / destino.name
+                    aparte.unlink(missing_ok=True)
+                    shutil.move(str(destino), aparte)
+                    if intento < 3:
+                        self.decir(f"{etiqueta}: {motivo}. Lo pido otra vez.", i, n)
+                        self.dormir(2)
+                        continue
+                    problemas.append(f"{etiqueta}: {motivo} (el Excel quedó en «apartados»)")
+                except RuntimeError as e:
+                    if self.sesion_cerrada() and intento < 3:
+                        continue                        # arriba se vuelve a entrar y se repite esta parte
+                    if intento < 2 and not self.parado():
+                        self.decir(f"{etiqueta}: {e}. Pruebo otra vez.", i, n)
+                        self.dormir(3)
+                        continue
+                    problemas.append(f"{etiqueta}: {e}")
+                break
             self.dormir(1)
         if sin_datos:
             self.decir(f"Año {anio}: {sin_datos} Excel sin movimientos (quedan en «sin datos»).", i, n)
-        return hechos, problemas
+        r = ya_bajado(dest, anio)
+        return r["archivos"], problemas, r["completo"]
 
     def _pestanas(self) -> list[dict]:
         f = getattr(self.nav, "pestanas", None)
@@ -890,15 +905,34 @@ class Recorrido:
         return None
 
     # ------------------------------------------------------------ todo junto
-    def correr(self, anios: list[str] | None = None) -> dict:
-        hechos, faltan = [], []
+    def correr(self, anios: list[str] | None = None, forzar: bool = False) -> dict:
+        """Actualiza los años vivos (2025 en adelante). Un año ya actualizado HOY no se vuelve a bajar (salvo forzar)."""
+        faltan, resumen = [], {}
+        lista = [str(a) for a in (anios or anios_vivos())]
+        est = leer_estado(self.dir)
+        hoy = time.strftime("%Y-%m-%d")
+        if not forzar:
+            al_dia = [a for a in lista if est.get(a, {}).get("terminado") and est[a].get("ultima", "")[:10] == hoy
+                      and not (carpeta_actualizando(self.dir, a, crear=False)).exists()]
+            for a in al_dia:
+                resumen[a] = {"al_dia": True, "ultima": est[a]["ultima"]}
+            lista = [a for a in lista if a not in al_dia]
+        if not lista:
+            return {"archivos": archivos_vigentes(self.dir), "faltan": [], "carpeta": self.dir, "resumen": resumen}
+        try:
+            credenciales.olvidar(SITIO)               # David 22/12: nunca guardar su clave (se borra la de antes)
+        except Exception:  # noqa: BLE001
+            pass
         try:
             self.tab = self.nav.abrir()
             self.tab.llamar("Page.addScriptToEvaluateOnNewDocument", {"source": "window.confirm=function(){return false};"})
             self.entrar()
             self.abrir_reportes()
             disponibles = self.periodos()
-            lista = [a for a in (anios or disponibles) if not disponibles or a in disponibles] or disponibles
+            no_hay = [a for a in lista if disponibles and a not in disponibles]
+            for a in no_hay:
+                faltan.append(f"{a}: SmartGob no tiene ese año en «Período».")
+            lista = [a for a in lista if a not in no_hay]
             for i, anio in enumerate(lista, 1):
                 if self.parado():
                     break
@@ -906,15 +940,31 @@ class Recorrido:
                     self.abrir_reportes() if not self.es_la_pantalla() else self.js("window.__mpp.boton('Limpiar')")
                     self.dormir(2)
                 try:
-                    archivos, problemas = self.bajar(anio, i, len(lista))
+                    _archivos, problemas, completo = self.bajar(anio, i, len(lista))
                 except RuntimeError as e:
-                    faltan.append(f"{anio}: {e}")
-                    self._guardar_pantalla()
-                    self.decir(f"Año {anio}: {e} Sigo con el siguiente año.")
-                    self.dormir(8)
-                    continue
-                hechos += archivos
+                    if self.sesion_cerrada():
+                        try:
+                            self.volver_a_entrar(anio, i, len(lista))
+                            _archivos, problemas, completo = self.bajar(anio, i, len(lista))
+                        except RuntimeError as e2:
+                            e = e2
+                            problemas, completo = None, False
+                    else:
+                        problemas, completo = None, False
+                    if problemas is None:
+                        faltan.append(f"{anio}: {e}")
+                        self._guardar_pantalla()
+                        self.decir(f"Año {anio}: {e} Sigo con el siguiente año.")
+                        self.dormir(8)
+                        resumen[anio] = {"terminado": False, "fallaron": [str(e)]}
+                        continue
                 faltan += problemas
+                if completo:
+                    resumen[anio] = cerrar_ronda(self.dir, anio)
+                    resumen[anio]["fallaron"] = problemas
+                else:
+                    resumen[anio] = {"terminado": False, "fallaron": problemas,
+                                     "partidas": len(ya_bajado(carpeta_actualizando(self.dir, anio), anio)["cubiertas"])}
             self.decir("Listo. Ya puede cerrar esta ventana o dejarla: el programa la cierra solo.")
             self.dormir(2)
         except Exception as e:
@@ -926,7 +976,7 @@ class Recorrido:
             self._guardar_bitacora()
             self.nav.cerrar()
             shutil.rmtree(self.bajadas, ignore_errors=True)
-        return {"archivos": hechos, "faltan": faltan, "carpeta": self.dir}
+        return {"archivos": archivos_vigentes(self.dir), "faltan": faltan, "carpeta": self.dir, "resumen": resumen}
 
     def _guardar_pantalla(self) -> None:
         """Anota qué títulos y listas se ven en la pantalla (para corregir el recorrido). Sin claves."""
@@ -978,28 +1028,121 @@ def _lista_ruta(carpeta_: Path, anio: str) -> Path:
     return carpeta_ / f"Partidas {anio}.json"
 
 
+PATRON = "Auxiliares egresos PP {anio} parte *.xls*"
+
+
+def anios_vivos() -> list[str]:
+    """2025 hasta el año actual (David 22/12: 2023 y 2024 están cerrados y salen de los PDF auxiliares)."""
+    return [str(a) for a in range(2025, max(2025, int(time.strftime("%Y"))) + 1)]
+
+
+def carpeta_actualizando(base: Path, anio: str, crear: bool = True) -> Path:
+    d = Path(base) / f"actualizando {anio}"
+    if crear:
+        d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def carpeta_apartados(base: Path) -> Path:
+    d = Path(base) / "apartados (no sirvieron)"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _estado_ruta(base: Path) -> Path:
+    return Path(base) / "estado actualizacion.json"
+
+
+def leer_estado(base: Path) -> dict:
+    try:
+        d = json.loads(_estado_ruta(base).read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def ultima_actualizacion(base: Path | None = None) -> dict:
+    """{año: «AAAA-MM-DD HH:MM»} de la última vez que cada año quedó completo."""
+    est = leer_estado(base or carpeta())
+    return {a: v.get("ultima", "") for a, v in sorted(est.items()) if isinstance(v, dict) and v.get("terminado")}
+
+
+def _partidas_del(rep) -> set:
+    return {f"{k} - {v}" for k, v in rep.parroquia_de.items()}
+
+
+def _coincide_pedida(codigo: str, parroquia: str, pedidas: list[str]) -> bool:
+    from . import lectura as L
+    nc, np_ = L.norm(codigo), L.norm(parroquia)
+    for e in pedidas:
+        ne = L.norm(e)
+        if (nc and nc in ne) or (ne and ne.split(" ")[0] in nc and len(ne.split(" ")[0]) > 6) or \
+                (np_ and len(np_) > 3 and re.search(rf"\b{re.escape(np_)}\b", ne)):
+            return True
+    return False
+
+
+def revisar_excel(ruta: Path, anio: str | None = None, pedidas: list[str] | None = None,
+                  anterior: set | None = None) -> tuple[str, str, set]:
+    """(estado, motivo, partidas que trae). Estados: «bueno», «sin_movimientos», «ilegible», «otro_anio»,
+    «incompleto», «otras_partidas». Solo los dos primeros cuentan como bajados."""
+    from . import pagos_smartgob as PS
+    try:
+        rep = PS.leer_reporte(ruta)
+    except Exception as e:  # noqa: BLE001
+        return "ilegible", f"el Excel no se pudo leer ({e})", set()
+    trae = _partidas_del(rep)
+    if any("no encontré la fila de títulos" in a for a in rep.avisos):
+        return "ilegible", "no es el reporte de auxiliares de egresos", trae
+    if anio and rep.anio and rep.anio != int(anio):
+        return "otro_anio", f"SmartGob entregó el año {rep.anio} y se pidió {anio}", trae
+    if not rep.parroquia_de:
+        if rep.total_general and not rep.compromisos:
+            return "sin_movimientos", "", trae
+        return "incompleto", "el Excel llegó sin partidas ni «Total GENERAL» (puede estar cortado)", trae
+    if not rep.completo:
+        return "incompleto", "el Excel llegó cortado o no cuadra con sus propios totales", trae
+    if pedidas:
+        bien = [k for k, v in rep.parroquia_de.items() if _coincide_pedida(k, v, pedidas)]
+        ajenas = [v for k, v in rep.parroquia_de.items() if k not in bien]
+        if (bien and ajenas) or (not bien and anterior and trae == anterior):
+            return "otras_partidas", ("SmartGob entregó partidas que no se pidieron (" + ", ".join(ajenas[:3]) + ")"
+                                      if ajenas and bien else "SmartGob entregó otra vez el grupo anterior"), trae
+    if not rep.compromisos:
+        return "sin_movimientos", "", trae
+    return "bueno", "", trae
+
+
 def ya_bajado(carpeta_: Path, anio: str) -> dict:
-    """Lo que ya está bajado de un año: {'archivos', 'cubiertas' (partidas), 'ultima' (n.º de parte), 'completo'}.
-    Un Excel cuenta solo si sirve y tiene al lado su .txt con las partidas que trae."""
+    """Lo que ya está bajado de un año en esa carpeta: {'archivos', 'cubiertas' (partidas), 'ultima' (n.º de parte),
+    'completo'}. Un Excel cuenta solo si está entero y tiene al lado su .txt con las partidas que trae; uno en
+    «sin datos» cuenta solo si de verdad es el reporte sin movimientos (antes contaba aunque no se pudiera leer, y
+    esas partidas no se volvían a pedir nunca). Lo que no sirve se aparta (no se borra) para pedirlo otra vez."""
     archivos, cubiertas, ultima = [], set(), 0
-    patron = f"Auxiliares egresos PP {anio} parte *.xls*"
+    patron = PATRON.format(anio=anio)
     vacios = carpeta_ / "sin datos"
     for x in sorted(carpeta_.glob(patron)) + (sorted(vacios.glob(patron)) if vacios.is_dir() else []):
+        if x.suffix.lower() == ".txt":
+            continue
         m = re.search(r"parte (\d+)", x.stem)
         if m:
             ultima = max(ultima, int(m.group(1)))
         lista = x.with_suffix(".txt")
         if not lista.is_file() or x.stat().st_size == 0:
             continue
-        if x.parent != carpeta_ and sirve(x) and not (carpeta_ / x.name).exists():
-            # Se había pasado a «sin datos» porque no se pudo leer (David 17/12: estaban todos y decía «no se bajó
-            # ningún Excel»). Ahora sí se lee: vuelve a la carpeta.
+        estado = revisar_excel(x, anio)[0]
+        if estado not in ("bueno", "sin_movimientos"):
+            aparte = carpeta_apartados(carpeta_) / x.name
+            aparte.unlink(missing_ok=True)
+            shutil.move(str(x), aparte)
+            shutil.move(str(lista), aparte.with_suffix(".txt"))
+            continue
+        if estado == "bueno" and x.parent != carpeta_ and not (carpeta_ / x.name).exists():
+            # Se había pasado a «sin datos» porque no se pudo leer (David 17/12): ahora sí se lee, vuelve a la carpeta.
             shutil.move(str(x), carpeta_ / x.name)
             shutil.move(str(lista), carpeta_ / lista.name)
             x, lista = carpeta_ / x.name, carpeta_ / lista.name
-        if x.parent == carpeta_:
-            if not sirve(x):
-                continue
+        if estado == "bueno" and x.parent == carpeta_:
             archivos.append(x)
         cubiertas |= {p.strip() for p in lista.read_text(encoding="utf-8").splitlines() if p.strip()}
     completo = False
@@ -1011,14 +1154,119 @@ def ya_bajado(carpeta_: Path, anio: str) -> dict:
     return {"archivos": archivos, "cubiertas": cubiertas, "ultima": ultima, "completo": completo}
 
 
+def archivos_vigentes(base: Path) -> list[Path]:
+    """Los Excel que valen ahora (de la carpeta SmartGob, no los de «actualizando» ni «anteriores»)."""
+    base = Path(base)
+    return sorted(x for x in base.glob("Auxiliares egresos PP * parte *.xls*") if x.with_suffix(".txt").is_file())
+
+
+def _mover_anio(origen: Path, destino: Path, anio: str) -> list[Path]:
+    movidos = []
+    destino.mkdir(parents=True, exist_ok=True)
+    for sub in ("", "sin datos"):
+        o = origen / sub if sub else origen
+        if not o.is_dir():
+            continue
+        d = destino / sub if sub else destino
+        d.mkdir(parents=True, exist_ok=True)
+        for x in list(o.glob(f"Auxiliares egresos PP {anio} parte *")):
+            shutil.move(str(x), d / x.name)
+            if x.suffix.lower().startswith(".xls"):
+                movidos.append(d / x.name)
+    lista = _lista_ruta(origen, anio)
+    if lista.exists():
+        shutil.move(str(lista), destino / lista.name)
+    return movidos
+
+
+def cerrar_ronda(base: Path, anio: str) -> dict:
+    """El año quedó completo en «actualizando <año>»: los Excel de antes pasan a «anteriores» (no se borran), los
+    nuevos quedan en la carpeta SmartGob y se anota qué cambió."""
+    base = Path(base)
+    act = carpeta_actualizando(base, anio)
+    est = leer_estado(base)
+    previo = est.get(anio, {}).get("ultima", "") or ""
+    hora = time.strftime("%Y-%m-%d %H%M")
+    viejos = [x for x in base.glob(PATRON.format(anio=anio)) if x.suffix.lower() != ".txt"]
+    guardados: list[Path] = []
+    sin_datos_viejos = list((base / "sin datos").glob(PATRON.format(anio=anio))) if (base / "sin datos").is_dir() else []
+    if viejos or sin_datos_viejos:
+        carpeta_vieja = base / "anteriores" / f"{anio} hasta {(previo or hora).replace(':', '')}"
+        guardados = _mover_anio(base, carpeta_vieja, anio)
+    nuevos = _mover_anio(act, base, anio)
+    apart = act / "apartados (no sirvieron)"
+    if apart.is_dir():
+        _mover_carpeta(apart, carpeta_apartados(base))
+    if not any(act.rglob("*.xls*")):
+        shutil.rmtree(act, ignore_errors=True)
+    cambios = comparar([x for x in guardados if x.parent.name != "sin datos"],
+                       [x for x in nuevos if x.parent.name != "sin datos"])
+    from . import pagos_smartgob as PS
+    reps = [PS.leer_reporte(x) for x in nuevos if x.parent.name != "sin datos"]
+    avisos = [a for r in reps for a in r.avisos]
+    partidas = len(json.loads((base / f"Partidas {anio}.json").read_text(encoding="utf-8"))) \
+        if (base / f"Partidas {anio}.json").exists() else 0
+    est[anio] = {"ultima": time.strftime("%Y-%m-%d %H:%M"), "terminado": True, "partidas": partidas,
+                 "archivos": len(nuevos), "cuadra": not avisos}
+    _estado_ruta(base).write_text(json.dumps(est, ensure_ascii=False, indent=1), encoding="utf-8")
+    if cambios:
+        (base / f"Cambios {anio} {hora}.txt").write_text("\n".join(cambios), encoding="utf-8")
+    return {"terminado": True, "partidas": partidas, "archivos": len(nuevos), "cuadra": not avisos,
+            "avisos": avisos[:10], "cambios": cambios, "antes": previo, "ultima": est[anio]["ultima"]}
+
+
+def _mover_carpeta(origen: Path, destino: Path) -> None:
+    destino.mkdir(parents=True, exist_ok=True)
+    for x in origen.iterdir():
+        d = destino / x.name
+        if d.exists():
+            d = destino / f"{x.stem} {int(time.time())}{x.suffix}"
+        shutil.move(str(x), d)
+
+
+def comparar(antes: list, ahora: list) -> list[str]:
+    """Qué cambió en SmartGob entre dos bajadas del mismo año: compromisos nuevos, pagos nuevos y montos distintos.
+    Solo dice lo que leyó: no inventa nada."""
+    from . import pagos_smartgob as PS
+    if not antes:
+        return []
+
+    def mapa(archivos):
+        out = {}
+        for x in archivos:
+            try:
+                rep = PS.leer_reporte(x)
+            except Exception:  # noqa: BLE001
+                continue
+            for c in rep.compromisos:
+                k = (PS._codigo(c.partida), c.compromiso or f"CERT {c.certificacion}")
+                out[k] = c
+        return out
+    a, b = mapa(antes), mapa(ahora)
+    lineas = []
+    for k, c in sorted(b.items(), key=lambda kv: (kv[1].parroquia, kv[0][1])):
+        quien = " · ".join(x for x in (c.beneficiario, c.contrato) if x) or (c.obra or "")[:60]
+        nombre = f"{c.parroquia}: {('compromiso ' + c.compromiso) if c.compromiso else ('certificación ' + c.certificacion)}"
+        v = a.get(k)
+        if v is None:
+            if c.compromiso:
+                lineas.append(f"Nuevo · {nombre} ({quien}): comprometido $ {c.comprometido:,.2f}, pagado $ {c.pagado:,.2f}")
+            continue
+        if abs(c.pagado - v.pagado) > PS.CENTAVO:
+            lineas.append(f"Pago nuevo · {nombre} ({quien}): pagado $ {v.pagado:,.2f} → $ {c.pagado:,.2f} "
+                          f"({'+' if c.pagado >= v.pagado else ''}$ {c.pagado - v.pagado:,.2f})")
+        if abs(c.comprometido - v.comprometido) > PS.CENTAVO:
+            lineas.append(f"Monto distinto · {nombre} ({quien}): comprometido $ {v.comprometido:,.2f} → "
+                          f"$ {c.comprometido:,.2f}")
+    for k, v in sorted(a.items()):
+        if k not in b and v.compromiso:
+            lineas.append(f"Ya no aparece · {v.parroquia}: compromiso {v.compromiso} (pagado $ {v.pagado:,.2f})")
+    return lineas
+
+
 def sirve(ruta: Path) -> bool:
-    """True si el Excel es el reporte de auxiliares y trae al menos una certificación o un movimiento."""
-    try:
-        from . import pagos_smartgob as PS
-        rep = PS.leer_reporte(ruta)
-    except Exception:  # noqa: BLE001
-        return False
-    return bool(rep.compromisos or rep.totales)
+    """True si el Excel es el reporte de auxiliares, entero, y trae al menos una certificación o un movimiento."""
+    return revisar_excel(ruta)[0] == "bueno"
 
 
 def _de_relleno(texto: str) -> bool:
@@ -1032,6 +1280,6 @@ def _n(s) -> str:
     return re.sub(r"\s+", " ", "".join(c for c in t if unicodedata.category(c) != "Mn")).strip().upper()
 
 
-def traer(t, anios: list[str] | None = None, aviso=None, nav_preferido: str = "") -> dict:
-    """Para la ventana: abre el navegador, baja un Excel por año y devuelve {'archivos', 'faltan', 'carpeta'}."""
-    return Recorrido(t, aviso, nav_preferido).correr(anios)
+def traer(t, anios: list[str] | None = None, aviso=None, nav_preferido: str = "", forzar: bool = False) -> dict:
+    """Para la ventana: «Actualizar SmartGob». Devuelve {'archivos', 'faltan', 'carpeta', 'resumen'}."""
+    return Recorrido(t, aviso, nav_preferido).correr(anios, forzar)
