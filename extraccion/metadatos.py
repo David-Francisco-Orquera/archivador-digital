@@ -43,11 +43,9 @@ def _cargarTiposAprendidos() -> dict:
     ruta = rutaTiposAprendidos()
     if not ruta.exists():
         return {}
-    try:
-        with open(ruta, "r", encoding="utf-8-sig") as fh:
-            return json.load(fh).get("tipos", {})
-    except (OSError, ValueError):
-        return {}  # un archivo dañado no debe impedir procesar
+    # un archivo dañado no impide procesar y no se pisa: se aparta y se usa el respaldo
+    from utilidades.json_seguro import leer
+    return dict(leer(ruta).get("tipos", {}) or {})
 
 
 def _patronDesdeNombre(nombre: str) -> str | None:
@@ -91,12 +89,8 @@ def aprenderTipo(nombre: str, texto: str, lineas_titulo: int = 25) -> bool:
     actual["patrones"].append(patron)
     actual["ultimo_ejemplo"] = next(l.strip() for l in lineas if re.search(patron, l, re.IGNORECASE))
     actual["aprendido_el"] = _dt.date.today().isoformat()
-    ruta.parent.mkdir(parents=True, exist_ok=True)
-    temporal = ruta.with_suffix(".tmp")
-    with open(temporal, "w", encoding="utf-8") as fh:
-        json.dump(datos, fh, ensure_ascii=False, indent=2)
-    temporal.replace(ruta)
-    return True
+    from utilidades.json_seguro import guardar
+    return guardar(ruta, datos, indent=2)
 
 
 _UNIDADES = {"un": 1, "uno": 1, "una": 1, "primero": 1, "primer": 1, "dos": 2, "tres": 3,

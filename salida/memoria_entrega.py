@@ -16,7 +16,6 @@ se reconocen por su contenido (huella), así que aunque cambien de nombre o de c
 cuál es."""
 from __future__ import annotations
 
-import json
 import re
 from datetime import date
 from pathlib import Path
@@ -57,22 +56,15 @@ class MemoriaEntrega:
             ruta = carpetaDatos() / ARCHIVO
         self.ruta = Path(ruta)
         self.datos: dict = {"version": 1, "filas": {}, "alias": {}}
-        try:
-            d = json.loads(self.ruta.read_text(encoding="utf-8"))
-            self.datos["filas"] = dict(d.get("filas", {}))
-            self.datos["alias"] = dict(d.get("alias", {}))
-        except Exception:
-            pass
+        # si el archivo está dañado no se pisa: se aparta y se usa el respaldo (utilidades/json_seguro)
+        from utilidades.json_seguro import leer
+        d = leer(self.ruta)
+        self.datos["filas"] = dict(d.get("filas", {}) or {})
+        self.datos["alias"] = dict(d.get("alias", {}) or {})
 
     def guardar(self) -> bool:
-        try:
-            self.ruta.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.ruta.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self.datos, ensure_ascii=False, indent=1), encoding="utf-8")
-            tmp.replace(self.ruta)
-            return True
-        except OSError:
-            return False
+        from utilidades.json_seguro import guardar
+        return guardar(self.ruta, self.datos)
 
     # ------------------------------------------------------------------ leer
     def fila(self, convenio: str, documento: str) -> dict | None:

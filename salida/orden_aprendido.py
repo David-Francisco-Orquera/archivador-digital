@@ -12,7 +12,6 @@ Dos cosas, guardadas en datos\\orden_aprendido.json (no se pierde al actualizar)
 """
 from __future__ import annotations
 
-import json
 import re
 import unicodedata
 from pathlib import Path
@@ -53,21 +52,15 @@ class Aprendido:
             ruta = carpetaDatos() / ARCHIVO
         self.ruta = Path(ruta)
         self.datos = {"ubicacion": {}, "decisiones": {}}
-        try:
-            d = json.loads(self.ruta.read_text(encoding="utf-8"))
-            self.datos["ubicacion"] = dict(d.get("ubicacion", {}))
-            self.datos["decisiones"] = dict(d.get("decisiones", {}))
-        except Exception:
-            pass
+        # si el archivo está dañado no se pisa: se aparta y se usa el respaldo (utilidades/json_seguro)
+        from utilidades.json_seguro import leer
+        d = leer(self.ruta)
+        self.datos["ubicacion"] = dict(d.get("ubicacion", {}) or {})
+        self.datos["decisiones"] = dict(d.get("decisiones", {}) or {})
 
     def guardar(self) -> None:
-        try:
-            self.ruta.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.ruta.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self.datos, ensure_ascii=False, indent=1), encoding="utf-8")
-            tmp.replace(self.ruta)
-        except OSError:
-            pass
+        from utilidades.json_seguro import guardar
+        guardar(self.ruta, self.datos)
 
     # ------------------------------------------------------------ 1. dónde va cada cosa
     def aprenderUbicaciones(self, relativos: list[str], convenio: str = "") -> int:

@@ -205,10 +205,9 @@ class CacheOcr:
         self.ruta = ruta
         self.datos: dict = {}
         if ruta and ruta.exists():
-            try:
-                self.datos = json.loads(ruta.read_text(encoding="utf-8"))
-            except Exception:
-                self.datos = {}
+            # dañada: se aparta (no se pisa) y se vuelve a leer lo necesario (utilidades/json_seguro)
+            from utilidades.json_seguro import leer
+            self.datos = leer(ruta)
 
     def get(self, clave):
         return self.datos.get(clave)
