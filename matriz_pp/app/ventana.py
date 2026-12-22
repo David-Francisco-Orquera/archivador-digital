@@ -215,6 +215,10 @@ class Ventana(vq.VentanaBase):
         b_sg.setToolTip("Agrega reportes que ya tiene: Excel de SmartGob o el PDF «Auxiliar presupuestario de gastos "
                         "por compromiso» de años cerrados (2023, 2024). Se suman a los que ya bajó")
         b_sg.clicked.connect(lambda: self.elegir("smartgob"))
+        b_fin = self.tarjetas["smartgob"].agregar_boton("Excel de finanzas")
+        b_fin.setToolTip("Cédula presupuestaria, compromisos, certificaciones, reformas, disponibilidad, ejecución y "
+                         "avance del POA de SmartGob: lo del Presupuesto Participativo y dónde aparece cada obra")
+        b_fin.clicked.connect(self.excel_finanzas)
         self.tarjetas["smartgob"].boton.setToolTip("Baja solo lo que falta o lo nuevo de 2025 y 2026, y sigue donde se "
                                                    "quedó si se cortó. Al terminar le dice qué cambió.")
         self.tarjetas["convenios"].boton.clicked.connect(lambda: self.traer_convenios())
@@ -976,7 +980,10 @@ class Ventana(vq.VentanaBase):
             forzar = True
         if not self.pregunta("Se abrirá SmartGob en su navegador (una ventana aparte de MatrizPP).\n\n"
                              f"El programa trae {' y '.join(vivos)}: baja lo que falta o lo nuevo, de 5 en 5 partidas, "
-                             "y sigue donde se quedó si se cortó. Solo lee: no cambia nada en SmartGob.\n\n"
+                             "y sigue donde se quedó si se cortó. Después baja la información financiera (cédula "
+                             "presupuestaria, compromisos, certificaciones, reformas, disponibilidad, ejecución y "
+                             "avance del POA): la primera vez tarda más; luego solo renueva el año abierto cada "
+                             "semana. Solo lee: no cambia nada en SmartGob.\n\n"
                              "Entre usted con su usuario y clave en esa ventana (la clave no se guarda). Si la sesión "
                              "se cierra a la mitad, el programa se detiene, le pide entrar y sigue.\n\n¿Empezar?"):
             return
@@ -1236,6 +1243,30 @@ class Ventana(vq.VentanaBase):
             self._abrir_archivo(ruta)
         self.en_segundo_plano(trabajo, al_terminar=listo)
 
+    def excel_finanzas(self):
+        from . import finanzas
+        carpeta = smartgob.carpeta_finanzas()
+        if not any(carpeta.glob("*.xls*")) and not (carpeta / "Avance POA.json").exists():
+            return self.aviso("Todavía no hay información financiera bajada. Pulse «Actualizar SmartGob» (Paso 2): "
+                              "ahora también baja la cédula presupuestaria, compromisos, certificaciones, reformas, "
+                              "disponibilidad, ejecución y el avance del POA.")
+        proy, sg = self.proy, [x for x in self._ruta("smartgob") if Path(x).exists()]
+        destino = rutas.carpeta_trabajo() / "Exportados"
+
+        def trabajo(t):
+            comp = []
+            if sg:
+                try:
+                    comp = [c for r in pagos_smartgob.leer_varios(sg) for c in r.compromisos]
+                except Exception:  # noqa: BLE001
+                    comp = []
+            return finanzas.armar_excel(carpeta, destino, proy, comp)
+
+        def listo(ruta):
+            self.estado.setText(f"Excel de finanzas: {Path(ruta).name}")
+            self._abrir_archivo(ruta)
+        self.en_segundo_plano(trabajo, al_terminar=listo)
+
     def exportar(self):
         if not self.proy:
             return self.aviso("Primero elija la matriz de parroquias (recuadro 1) y pulse «Ver mi tablero».")
@@ -1357,6 +1388,13 @@ def resumen_smartgob(res: dict) -> str:
             lineas.append(f"✗ {f}")
     if not lineas:
         lineas.append("No se bajó nada.")
+    try:
+        hay = sorted(x.stem for x in smartgob.carpeta_finanzas().glob("*.xls*"))
+    except Exception:  # noqa: BLE001
+        hay = []
+    if hay:
+        lineas.append(f"\nInformación financiera guardada: {len(hay)} reportes ({', '.join(hay[:8])}"
+                      f"{'...' if len(hay) > 8 else ''}). Ábrala con «Excel de finanzas».")
     lineas.append("\nSiguiente: Paso 3 · «Pagos por obra» para revisar, o Paso 4 · «Excel 3».")
     return "\n".join(lineas)
 

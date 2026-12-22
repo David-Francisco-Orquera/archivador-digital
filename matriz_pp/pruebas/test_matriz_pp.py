@@ -2199,3 +2199,101 @@ def test_revisar_mi_matriz_dice_no_se_reviso_si_la_parroquia_no_se_bajo(tmp_path
     res = sin_rastro.revisar(p, [rep])
     f = next(x for x in res["filas"] if x["obra"].numero == "1")
     assert f["veredicto"] != sin_rastro.NADA and f["smartgob"].startswith("No se revisó")
+
+
+def test_finanzas_smartgob_excel_con_lo_del_pp_y_donde_esta_cada_obra(tmp_path, datos, monkeypatch):
+    """David 22/12: «que explore bien SmartGob y me dé más información financiera»."""
+    import json as _json
+    from app import finanzas, nucleo, pagos_smartgob, smartgob
+    monkeypatch.setattr(smartgob, "carpeta", lambda: tmp_path / "SmartGob")
+    fin = smartgob.carpeta_finanzas()
+    # cédula: título del reporte, títulos repetidos en cada página, una partida del PP y otra que no
+    wb = openpyxl.Workbook()
+    cab = ["Partida", "Descripción", "Codificado", "Comprometido", "Devengado", "Pagado", "Saldo"]
+    for r in ([None, "CÉDULA PRESUPUESTARIA DE GASTOS 2025"], [], cab,
+              ["F211.312.000.730605.901", "PRESUPUESTO PARTICIPATIVO PARROQUIA PRUEBA NORTE", 5000, 3500, 3000, 3000, 1500],
+              cab, ["F111.110.000.510105.001", "REMUNERACIONES", 90000, 80000, 80000, 80000, 10000]):
+        wb.active.append(r)
+    wb.save(fin / "Cedula presupuestaria 2025.xlsx")
+    wb = openpyxl.Workbook()
+    for r in (["Nro. Compromiso", "Fecha", "Beneficiario", "Descripción", "Monto"],
+              ["0000001-2025", "2025-03-01", "CONTRATISTA", "CONTRATO DA-UEC-2099-001 CASA COMUNAL", 3000],
+              ["0009999-2025", "2025-03-02", "OTRO", "PAPELERÍA", 50]):
+        wb.active.append(r)
+    wb.save(fin / "Compromisos 2025.xlsx")
+    (fin / "Avance POA.json").write_text(_json.dumps([
+        {"periodo": 2026, "codigo_actividad": "A1", "actividad": "PRESUPUESTO PARTICIPATIVO PRUEBA NORTE",
+         "enero_planificado": 10, "enero_ejecutado": 5, "total_acumulado_planificado": 100,
+         "total_acumulado_ejecutado": 40},
+        {"periodo": 2026, "codigo_actividad": "A2", "actividad": "LIMPIEZA DE CALLES"}]), encoding="utf-8")
+    p = nucleo.cargar(None, datos["parroquias"], datos["contratos"], datos["sercop"])
+    rep = _reporte_obras(tmp_path / "aux 2025.xlsx", 2025, [
+        ("0000001", "AH/ 001 CASA COMUNAL", "PAGO.- CONTRATO NO. DA-UEC-2099-001", 3000.0, 3000.0)])
+    comp = [c for r in pagos_smartgob.leer_varios([rep]) for c in r.compromisos]
+    ruta = finanzas.armar_excel(fin, tmp_path / "Exportados", p, comp)
+    wb = openpyxl.load_workbook(ruta)
+    assert ruta.name.startswith("FINANZAS SMARTGOB")
+    assert {"RESUMEN", "DONDE ESTA CADA OBRA", "Cedula presupuestaria 2025", "Compromisos 2025",
+            "AVANCE POA"} <= set(wb.sheetnames)
+    textos = lambda h: [c.value for f in wb[h].iter_rows() for c in f if c.value is not None]  # noqa: E731
+    ced = textos("Cedula presupuestaria 2025")
+    assert "PRESUPUESTO PARTICIPATIVO PARROQUIA PRUEBA NORTE" in ced and "REMUNERACIONES" not in ced
+    assert ced.count("Codificado") == 1                                  # títulos repetidos se quitan
+    assert "PAPELERÍA" not in textos("Compromisos 2025")                  # solo lo del PP (por la partida o el número)
+    donde = textos("DONDE ESTA CADA OBRA")
+    assert any("DA-UEC-2099-001" in str(t) for t in donde) and "Compromisos 2025" in donde
+    poa = textos("AVANCE POA")
+    assert "PRESUPUESTO PARTICIPATIVO PRUEBA NORTE" in poa and "LIMPIEZA DE CALLES" not in poa
+
+
+def test_finanzas_se_bajan_una_vez_y_el_anio_abierto_cada_semana(tmp_path, monkeypatch):
+    import os
+    import time as _t
+    from app import smartgob
+    monkeypatch.setattr(smartgob, "carpeta", lambda: tmp_path)
+    anio_abierto = _t.strftime("%Y")
+    todos = smartgob.finanzas_pendientes(["2025", anio_abierto])
+    assert len(todos) == 2 * len(smartgob.OTROS_REPORTES)
+    for anio in ("2025", anio_abierto):
+        for _p, nombre in smartgob.OTROS_REPORTES:
+            smartgob.ruta_finanzas(nombre, anio).write_bytes(b"PK")
+    assert smartgob.finanzas_pendientes(["2025", anio_abierto]) == []          # la segunda vez no se repite
+    viejo = _t.time() - 8 * 86400
+    for x in smartgob.carpeta_finanzas().glob("*"):
+        os.utime(x, (viejo, viejo))
+    pend = smartgob.finanzas_pendientes(["2025", anio_abierto])
+    if anio_abierto != "2025":
+        assert {a for a, _p, _n in pend} == {anio_abierto}                    # el año cerrado no se vuelve a bajar
+    assert len(smartgob.finanzas_pendientes(["2025"], forzar=True)) == len(smartgob.OTROS_REPORTES)
+
+
+def test_smartgob_baja_los_otros_reportes_con_tipo_y_periodo(tmp_path, monkeypatch):
+    from app import smartgob
+    monkeypatch.setattr(smartgob, "carpeta", lambda: tmp_path)
+    r = smartgob.Recorrido.__new__(smartgob.Recorrido)
+    r.bajadas = tmp_path / "bajando"
+    r.bajadas.mkdir()
+    r.bitacora, r.respuestas, r.t_tipo, r.dir = [], {}, "Tipo de Reporte:", tmp_path
+    elegidos, n = [], [0]
+    tipos = ["REPORTE DE CEDULA PRESUPUESTARIA", "REPORTE DE REGISTROS DE COMPROMISOS",
+             "REPORTE DE REFORMAS AL PRESUPUESTO"]
+
+    def archivo(*a):
+        n[0] += 1
+        x = r.bajadas / f"reporte{n[0]}.xlsx"
+        x.write_bytes(b"PK")
+        return x
+    for nombre, f in {"parado": lambda: False, "decir": lambda *a, **k: None, "sesion_cerrada": lambda: False,
+                      "es_la_pantalla": lambda: True, "opciones_de": lambda t, filtro="": tipos,
+                      "elegir": lambda t, v, **k: elegidos.append(v), "esperar_ajax": lambda *a: None,
+                      "titulo": lambda c, e=15: "Período:", "js": lambda c, e=15: "EXCEL" in c,
+                      "_pestanas": lambda: [], "_esperar_archivo": archivo, "poa_metabase": lambda: None,
+                      "_guardar_pantalla": lambda *a: None}.items():
+        setattr(r, nombre, f)
+    problemas = r.bajar_finanzas(["2025"])
+    assert elegidos[:2] == ["REPORTE DE CEDULA PRESUPUESTARIA", "2025"]
+    hechos = sorted(x.name for x in smartgob.carpeta_finanzas().glob("*.xlsx"))
+    assert hechos == ["Cedula presupuestaria 2025.xlsx", "Compromisos 2025.xlsx", "Reformas 2025.xlsx"]
+    assert len(problemas) == len(smartgob.OTROS_REPORTES) - 3 and all("no tiene ese reporte" in p for p in problemas)
+    elegidos.clear()
+    assert r.bajar_finanzas(["2025"]) == [p for p in problemas] and "REPORTE DE CEDULA PRESUPUESTARIA" not in elegidos

@@ -53,6 +53,18 @@ ESPERA_ENTRADA = 600          # segundos que se espera a que David entre a mano
 ESPERA_DESCARGA = 240
 POR_VEZ = 5                    # SmartGob deja elegir hasta 5 partidas por reporte
 URL_GUARDADA = "url_reportes_financieros"
+# 3.47 (David 22/12: «que explore bien SmartGob y me dé más información financiera»). Visto en su SmartGob ese día:
+# Reportes Presupuesto tiene 10 reportes y los de abajo piden solo tipo y período. Se bajan una vez por año; el año
+# abierto se vuelve a bajar si el Excel tiene más de DIAS_FINANZAS días. (palabras del tipo, nombre del archivo)
+OTROS_REPORTES = [("CEDULA PRESUPUESTARIA", "Cedula presupuestaria"),
+                  ("REGISTROS DE COMPROMISOS", "Compromisos"),
+                  ("CERTIFICACIONES PRESUPUESTARIA", "Certificaciones"),
+                  ("REFORMAS AL PRESUPUESTO", "Reformas"),
+                  ("DISPONIBILIDAD PRESUPUESTARIA", "Disponibilidad"),
+                  ("ESTADO DE EJECUCION", "Estado de ejecucion")]
+DIAS_FINANZAS = 7
+# Consulta pública (Metabase) «Consulta Avances POA» que SmartGob enlaza: se baja directo, sin clics.
+POA_METABASE = "/metabase/api/public/card/cc1fa126-29c4-458d-9c21-32f3ef5cfb5b/query/json"
 # La página buena (captura de David 16/12): menú ⋮ > Reportes > Reportes Presupuesto.
 URL_REPORTES = "https://smartgob.ibarra.gob.ec/planificacion/procesos/presupuesto/reportePresupuesto"
 TITULOS_TIPO = ["Tipo de Reporte:", "Tipo Reporte", "Reporte:", "#0", "#1", "#2"]   # la «url_reportes» de antes apuntaba a la página equivocada
@@ -792,6 +804,70 @@ class Recorrido:
         r = ya_bajado(dest, anio)
         return r["archivos"], problemas, r["completo"]
 
+    # ------------------------------------------------------------ más información financiera (3.47)
+    def bajar_finanzas(self, anios: list[str], forzar: bool = False) -> list[str]:
+        """Los otros reportes de Reportes Presupuesto (cédula, compromisos, certificaciones, reformas,
+        disponibilidad, ejecución), un Excel por reporte y año en SmartGob\\Finanzas, y el avance del POA.
+        Lo ya bajado no se repite (el año abierto se renueva cada DIAS_FINANZAS días). Devuelve los problemas."""
+        problemas = []
+        self.poa_metabase()
+        pend = finanzas_pendientes(anios, forzar)
+        for k, (anio, palabras, nombre) in enumerate(pend, 1):
+            if self.parado():
+                break
+            etiqueta = f"{nombre} {anio}"
+            self.decir(f"Más información financiera: {etiqueta} ({k} de {len(pend)})...")
+            try:
+                if self.sesion_cerrada():
+                    self.entrar()
+                if not self.es_la_pantalla():
+                    self.abrir_reportes()
+                tipo = next((o for o in self.opciones_de(self.t_tipo or "Tipo de Reporte:") if _n(palabras) in o), None)
+                if not tipo:
+                    problemas.append(f"{etiqueta}: SmartGob no tiene ese reporte en «Tipo de Reporte».")
+                    continue
+                self.elegir(self.t_tipo or "Tipo de Reporte:", tipo, forzar=True)
+                self.esperar_ajax()
+                self.elegir(self.titulo("periodo", 20), anio, forzar=True)
+                self.esperar_ajax()
+                if self.js("window.__mpp.boton('Generar Informe')"):    # algunos reportes lo piden antes
+                    self.esperar_ajax(120)
+                antes = {p.name for p in self.bajadas.glob("*")}
+                desde = time.time() - 2
+                pest_antes = {p.get("id") for p in self._pestanas()}
+                resp_antes = set(self.respuestas)
+                if not self.js("window.__mpp.boton('Generar Reporte(EXCEL)') || window.__mpp.boton('EXCEL')"):
+                    problemas.append(f"{etiqueta}: no encontré el botón «Generar Reporte(EXCEL)».")
+                    self._guardar_pantalla(f"pantalla {nombre}.json")
+                    continue
+                archivo = self._esperar_archivo(antes, resp_antes, desde, pest_antes)
+                if archivo is None:
+                    problemas.append(f"{etiqueta}: SmartGob no entregó el Excel a tiempo.")
+                    self._guardar_pantalla(f"pantalla {nombre}.json")
+                    continue
+                destino = ruta_finanzas(nombre, anio, archivo.suffix.lower() or ".xlsx")
+                for viejo in destino.parent.glob(f"{nombre} {anio}.*"):
+                    viejo.unlink(missing_ok=True)
+                if archivo.parent == self.bajadas:
+                    shutil.move(str(archivo), destino)
+                else:
+                    shutil.copy2(str(archivo), destino)
+                self.bitacora.append({"metodo": "FINANZAS", "url": etiqueta, "datos": destino.name})
+            except RuntimeError as e:
+                problemas.append(f"{etiqueta}: {e}")
+                self._guardar_pantalla(f"pantalla {nombre}.json")
+        return problemas
+
+    def poa_metabase(self) -> None:
+        """Avance del POA (consulta pública de SmartGob): un pedido, sin clics. Si falla, no pasa nada."""
+        try:
+            datos = self.tab.evaluar(f"fetch({json.dumps(POA_METABASE)}, {{credentials: 'include'}})"
+                                     ".then(r => r.ok ? r.text() : '')", 120, promesa=True)
+            if datos and datos.lstrip().startswith("["):
+                (carpeta_finanzas() / "Avance POA.json").write_text(datos, encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
+
     def _pestanas(self) -> list[dict]:
         f = getattr(self.nav, "pestanas", None)
         return f() if f else []
@@ -917,7 +993,8 @@ class Recorrido:
             for a in al_dia:
                 resumen[a] = {"al_dia": True, "ultima": est[a]["ultima"]}
             lista = [a for a in lista if a not in al_dia]
-        if not lista:
+        vivos = [str(a) for a in (anios or anios_vivos())]
+        if not lista and not finanzas_pendientes(vivos, forzar):
             return {"archivos": archivos_vigentes(self.dir), "faltan": [], "carpeta": self.dir, "resumen": resumen}
         try:
             credenciales.olvidar(SITIO)               # David 22/12: nunca guardar su clave (se borra la de antes)
@@ -965,6 +1042,8 @@ class Recorrido:
                 else:
                     resumen[anio] = {"terminado": False, "fallaron": problemas,
                                      "partidas": len(ya_bajado(carpeta_actualizando(self.dir, anio), anio)["cubiertas"])}
+            if not self.parado():
+                faltan += self.bajar_finanzas(vivos, forzar)
             self.decir("Listo. Ya puede cerrar esta ventana o dejarla: el programa la cierra solo.")
             self.dormir(2)
         except Exception as e:
@@ -978,7 +1057,7 @@ class Recorrido:
             shutil.rmtree(self.bajadas, ignore_errors=True)
         return {"archivos": archivos_vigentes(self.dir), "faltan": faltan, "carpeta": self.dir, "resumen": resumen}
 
-    def _guardar_pantalla(self) -> None:
+    def _guardar_pantalla(self, nombre: str = "pantalla.json") -> None:
         """Anota qué títulos y listas se ven en la pantalla (para corregir el recorrido). Sin claves."""
         datos = self.js("""(function(){var M=window.__mpp, r={url:location.href, titulos:[], listas:[]};
           [].slice.call(document.querySelectorAll('label,span,b,strong,h5,h6,td,p')).filter(M.vis).forEach(function(e){
@@ -992,7 +1071,7 @@ class Recorrido:
           r.titulos=r.titulos.slice(0,150); return r;})()""")
         if datos:
             try:
-                (self.dir / "pantalla.json").write_text(json.dumps(datos, ensure_ascii=False, indent=1), encoding="utf-8")
+                (self.dir / nombre).write_text(json.dumps(datos, ensure_ascii=False, indent=1), encoding="utf-8")
             except OSError:
                 pass
 
@@ -1003,6 +1082,33 @@ class Recorrido:
                 ensure_ascii=False, indent=1), encoding="utf-8")
         except OSError:
             pass
+
+
+def carpeta_finanzas() -> Path:
+    d = carpeta() / "Finanzas"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def ruta_finanzas(nombre: str, anio: str, ext: str = ".xlsx") -> Path:
+    return carpeta_finanzas() / f"{nombre} {anio}{ext}"
+
+
+def finanzas_pendientes(anios: list[str], forzar: bool = False) -> list[tuple[str, str, str]]:
+    """(año, palabras del tipo, nombre) de los reportes que faltan. Un año cerrado bajado no se repite nunca; el año
+    abierto se renueva si el Excel tiene más de DIAS_FINANZAS días (o si se pide «forzar»)."""
+    hoy = int(time.strftime("%Y"))
+    out = []
+    for anio in anios:
+        for palabras, nombre in OTROS_REPORTES:
+            hay = [x for x in carpeta_finanzas().glob(f"{nombre} {anio}.*") if x.suffix.lower() in (".xls", ".xlsx")]
+            if hay and not forzar:
+                if int(anio) < hoy:
+                    continue
+                if time.time() - hay[0].stat().st_mtime < DIAS_FINANZAS * 86400:
+                    continue
+            out.append((anio, palabras, nombre))
+    return out
 
 
 def carpeta_sin_datos(carpeta_: Path) -> Path:
