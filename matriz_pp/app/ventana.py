@@ -21,7 +21,7 @@ from piezas import ventana_qt as vq
 from piezas.caducidad import Caducidad
 from piezas.diagnostico import Diagnostico
 
-from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, convenios_web, excel3, ficticio, fuentes, novedades, nucleo, pagos_smartgob, pantalla, quipux_web, sercop, servidor, smartgob, vista_excel  # noqa: F401
+from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, convenios_web, excel3, ficticio, fuentes, novedades, nucleo, pagos_smartgob, pantalla, quipux_web, sercop, sin_rastro, servidor, smartgob, vista_excel  # noqa: F401
 
 rutas.NOMBRE = NOMBRE
 FILTRO_XLSX = "Excel (*.xlsx *.xlsm)"
@@ -219,6 +219,10 @@ class Ventana(vq.VentanaBase):
                                                    "quedó si se cortó. Al terminar le dice qué cambió.")
         self.tarjetas["convenios"].boton.clicked.connect(lambda: self.traer_convenios())
         self.tarjetas["quipux"].boton.clicked.connect(lambda: self.traer_quipux())
+        self.b_faltan = self.tarjetas["quipux"].agregar_boton("Buscar las que faltan")
+        self.b_faltan.setToolTip("Busca en Quipux SOLO las obras que no aparecen en ningún lado, por el nombre de su "
+                                 "barrio y en sus años. Lo ya buscado no se repite")
+        self.b_faltan.clicked.connect(lambda: self.buscar_faltantes())
         lp.addLayout(grilla)
 
         # ---- Paso 2
@@ -265,7 +269,7 @@ class Ventana(vq.VentanaBase):
             "tablero": pantalla.acceso("▦", "Tablero", "El avance de cada parroquia, en tarjetas"),
             "comparar": pantalla.acceso("⇆", "Obras junto al Excel", "Cada obra al lado de su fila en la hoja"),
             "pagos": pantalla.acceso("$", "Pagos por obra", "Filtre por parroquia, año y estado; confirme las dudosas"),
-            "reparar": pantalla.acceso("✚", "Revisar mi matriz", "Fórmulas y totales; arregla en una copia"),
+            "reparar": pantalla.acceso("✚", "Reparar fórmulas", "Fórmulas y totales de su matriz; arregla en una copia"),
             "novedades": pantalla.acceso("✦", "Novedades", "Lo nuevo de las fuentes: usted elige qué se agrega"),
         }
         self.accesos["tablero"].clicked.connect(lambda: self.abrir_tablero())
@@ -299,8 +303,12 @@ class Ventana(vq.VentanaBase):
         self.b_conv.clicked.connect(lambda: self.excel_convenios())
         self.b_qx = pantalla.acceso("✉", "Excel de Quipux", "Los Quipux del PP; en rojo los cambios de priorización")
         self.b_qx.clicked.connect(lambda: self.excel_quipux())
-        for i, b in enumerate((self.b_exportar, self.b_pagos, self.b_conv, self.b_qx)):
-            salidas.addWidget(b, 0, i)
+        self.b_nada = pantalla.acceso("✓", "Revisar mi matriz", "Cada obra: confirmada, para revisar o no aparece")
+        self.b_nada.setToolTip("¿Su matriz tiene sentido? Cada obra contra Quipux, convenios y SmartGob: confirmadas, "
+                               "para revisar, las que no aparecen y lo que falta en su matriz")
+        self.b_nada.clicked.connect(lambda: self.excel_sin_rastro())
+        for i, b in enumerate((self.b_exportar, self.b_pagos, self.b_nada, self.b_conv, self.b_qx)):
+            salidas.addWidget(b, i // 3, i % 3)
         lp.addLayout(salidas)
 
         enlaces = QHBoxLayout()
@@ -549,7 +557,7 @@ class Ventana(vq.VentanaBase):
         self.b_grande.setEnabled(bool(par))
         self.lb_grande.setText("Se abre en su navegador (Edge, Chrome o el que tenga). No necesita internet."
                                if par else "Primero elija la matriz de parroquias (recuadro 1).")
-        for b in (self.b_exportar, self.b_pagos, self.b_conv, self.b_qx):
+        for b in (self.b_exportar, self.b_pagos, self.b_nada, self.b_conv, self.b_qx):
             b.setEnabled(bool(par))                     # si falta algo, al pulsar se dice qué hacer
         self.lb_siguiente.setText("➜  Siguiente paso: " + self._siguiente_paso(par, csv_, sg))
 
@@ -1076,7 +1084,7 @@ class Ventana(vq.VentanaBase):
         if not self.pregunta(
                 "Se abrirá Firefox en Quipux. Entre con SU usuario y clave en esa ventana (el programa no los "
                 "ve ni los guarda).\n\nDespués el programa usa la «Búsqueda Avanzada» de Quipux (todas las áreas, año por "
-                "año de 2023 a hoy) para hallar los documentos sobre el Presupuesto Participativo, las "
+                "año de 2023 a hoy; tarda un buen rato) para hallar los documentos sobre el Presupuesto Participativo, las "
                 "priorizaciones y sus convenios. Solo lee las listas: no marca nada como leído y no cambia nada en "
                 "Quipux. Puede tardar unos minutos.\n\n¿Seguimos?"):
             return
@@ -1087,6 +1095,36 @@ class Ventana(vq.VentanaBase):
         self.tarjetas["quipux"].boton.setEnabled(False)
         self.tarjetas["quipux"].poner(False, "Entre a Quipux en la ventana del navegador... el programa espera")
         self.en_segundo_plano(quipux_web.traer, recorridos=rec, al_terminar=self._quipux_listo,
+                              al_fallar=self._quipux_fallo)
+
+    def buscar_faltantes(self):
+        if self.proy is None:
+            return self.aviso("Primero elija la matriz de parroquias (recuadro 1) y pulse «Ver mi tablero».")
+        proy, sg = self.proy, self._archivos_smartgob()
+        self.estado.setText("Viendo qué obras de su matriz no aparecen en ningún lado...")
+        self.en_segundo_plano(lambda t: sin_rastro.revisar(proy, sg, proy.avisos), al_terminar=self._buscar_faltantes)
+
+    def _buscar_faltantes(self, res: dict):
+        obras = [f["obra"] for f in res["filas"] if f["ninguno"]]
+        if not obras:
+            return self.aviso("Todas las obras de su matriz aparecen en alguna fuente: no falta buscar ninguna.")
+        hechos = quipux_web._hechos()
+        busq = [(k, a) for k, anios in quipux_web.busquedas_faltantes(obras) for a in anios
+                if f"{k}|{a}" not in hechos]
+        sin_barrio = sum(1 for o in obras if not quipux_web.clave_barrio(o.barrio))
+        if not busq:
+            return self.aviso(f"Las {len(obras)} obras que faltan ya se buscaron en Quipux por su barrio."
+                              + (f" {sin_barrio} no tienen un barrio que se pueda buscar." if sin_barrio else ""))
+        if not self.pregunta(
+                f"{len(obras)} obras de su matriz no aparecen en ningún lado. Se buscará en Quipux el nombre del "
+                f"barrio de cada una, solo en sus años: {len(busq)} búsquedas (cada una tarda cerca de 1 minuto, "
+                f"unos {max(1, round(len(busq) / 60))} h en total). Puede detenerlo: la próxima vez sigue con lo que "
+                "falte." + (f"\n\n{sin_barrio} no tienen un barrio que se pueda buscar." if sin_barrio else "")
+                + "\n\nSe abrirá Firefox: entre con su usuario. ¿Seguimos?"):
+            return
+        self.tarjetas["quipux"].boton.setEnabled(False)
+        self.tarjetas["quipux"].poner(False, "Entre a Quipux en la ventana del navegador... el programa espera")
+        self.en_segundo_plano(quipux_web.traer, faltantes=obras, al_terminar=self._quipux_listo,
                               al_fallar=self._quipux_fallo)
 
     def _quipux_fallo(self, mensaje: str):
@@ -1114,7 +1152,8 @@ class Ventana(vq.VentanaBase):
             con_obra = sum(1 for q in qx if q.get("ids"))
             txt += (f"\n\nDel Presupuesto Participativo: {len(qx)}; {cambios} son cambios de priorización y "
                     f"{con_obra} se unieron a una obra de su matriz (se ven en la ficha de la obra y en Novedades)."
-                    "\n\nPulse «Excel de Quipux» para ver el historial.")
+                    "\n\nPulse «Excel de Quipux» para ver el historial, y «Revisar mi matriz» para ver si su matriz "
+                    "cuadra con Quipux, los convenios y SmartGob.")
         if res.get("faltan"):
             txt += "\n\nNo se pudo leer todo:\n- " + "\n- ".join(res["faltan"][:8])
         self.aviso(txt)
@@ -1133,6 +1172,24 @@ class Ventana(vq.VentanaBase):
         self.en_segundo_plano(lambda t: quipux_web.excel(proy.quipux or quipux_web.vincular(datos, proy),
                                                          rutas.carpeta_trabajo() / "Exportados", datos),
                               al_terminar=listo)
+
+    def excel_sin_rastro(self):
+        if self.proy is None:
+            return self.aviso("Primero elija la matriz de parroquias (recuadro 1) y pulse «Ver mi tablero».")
+        proy, sg = self.proy, self._archivos_smartgob()
+
+        def trabajo(t):
+            res = sin_rastro.revisar(proy, sg, proy.avisos)
+            return res, sin_rastro.excel(res, rutas.carpeta_trabajo() / "Exportados")
+
+        def listo(r):
+            res, ruta = r
+            n = sum(1 for f in res["filas"] if f["ninguno"])
+            r = sum(1 for f in res["filas"] if f["motivos"] and not f["ninguno"])
+            self.estado.setText(f"Revisión de su matriz: {r} para revisar, {n} no aparecen, {len(res['fuera'])} "
+                                f"no están en su matriz: {Path(ruta).name}")
+            self._abrir_archivo(ruta)
+        self.en_segundo_plano(trabajo, al_terminar=listo)
 
     def excel_convenios(self, preguntar: bool = True):
         if self.proy is None:

@@ -1,6 +1,6 @@
 # Tercera matriz: pagos de planillas (SmartGob)
 
-**3.41 (David 22/12, revisión completa):**
+**3.46 (David 22/12, revisión completa; sobre la 3.45 de Quipux y «Revisar mi matriz»):**
 - Uniones con su matriz: «Segura» = el MISMO contrato/convenio en la MISMA parroquia (`app/uniones.py`). Solo por
   nombre (barrio + obra) o por código casi igual (DA-UEC-226-125 / DSA-UEC-2026-092) = «Dudosa»: se muestra, nunca
   quita una obra; David la confirma una vez en el tablero (Pagos / Obras) y queda en `datos\uniones_confirmadas.json`.
