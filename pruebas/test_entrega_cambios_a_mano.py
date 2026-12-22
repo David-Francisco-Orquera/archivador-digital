@@ -17,7 +17,10 @@ def _md5(p: Path) -> str:
     return hashlib.md5(p.read_bytes()).hexdigest()
 
 
-def test_pdf_cambiado_a_mano_no_se_pierde(tmp_path):
+def test_pdf_cambiado_a_mano_no_se_pierde(tmp_path, monkeypatch):
+    # en un disco fijo de Windows va a la Papelera; aquí se fuerza _REEMPLAZADOS_ para verlo
+    from herramientas import repetidos_motor
+    monkeypatch.setattr(repetidos_motor, "tiene_papelera", lambda ruta: False)
     origen = tmp_path / "convenio"
     _pdf(origen / "2019-10-26_Acta_de_asamblea.pdf", texto="acta")
     idx = tmp_path / "indice.docx"
