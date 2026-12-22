@@ -66,11 +66,10 @@ class PantallaEscaneado(QWidget):
         titulo = QLabel("Revisar escaneado")
         titulo.setObjectName("titulo")
         v.addWidget(titulo)
-        ayuda = QLabel("Elija el PDF que está escaneando (aunque sea solo imagen) y la carpeta de "
-                       "entrega con la que lo está armando. El programa lee el escaneado (OCR), lo "
-                       "compara con cada documento de la carpeta y le dice cuáles ya están, cuáles "
-                       "están incompletos y cuáles le faltan. Puede volver a revisarlo cada vez que "
-                       "agregue hojas: las páginas ya leídas no se vuelven a leer.")
+        ayuda = QLabel("Elija el PDF que escaneó y la carpeta de entrega: el programa le dice qué "
+                       "documentos ya están, cuáles están incompletos y cuáles faltan.")
+        ayuda.setToolTip("Puede volver a revisarlo cada vez que agregue hojas: las páginas ya leídas no "
+                         "se vuelven a leer.")
         ayuda.setWordWrap(True)
         v.addWidget(ayuda)
 
@@ -99,7 +98,7 @@ class PantallaEscaneado(QWidget):
 
         fila2 = QHBoxLayout()
         self.e_lista = QLineEdit()
-        self.e_lista.setPlaceholderText("carpeta de entrega creada en la pantalla 4")
+        self.e_lista.setPlaceholderText("la carpeta de entrega (de «Índice y carpeta de entrega»)")
         b2 = QPushButton("Elegir…")
         b2.clicked.connect(self._elegirLista)
         fila2.addWidget(self.e_lista, 1)
@@ -169,7 +168,7 @@ class PantallaEscaneado(QWidget):
     def _cambioTipo(self):
         carpeta = self.r_carpeta.isChecked()
         self.c_pendientes.setEnabled(carpeta)
-        self.e_lista.setPlaceholderText("carpeta de entrega creada en la pantalla 4" if carpeta
+        self.e_lista.setPlaceholderText("la carpeta de entrega (de «Índice y carpeta de entrega»)" if carpeta
                                         else "índice .docx o .xlsx con una columna ARCHIVO")
 
     def _elegirEscaneado(self):

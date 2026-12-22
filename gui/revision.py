@@ -59,7 +59,7 @@ class PantallaRevision(QWidget):
         self._refrescando = False
 
         v = QVBoxLayout(self)
-        titulo = QLabel("Revisión y corrección")
+        titulo = QLabel("Revisar nombres")
         titulo.setObjectName("titulo")
         v.addWidget(titulo)
         retomar = QHBoxLayout()
@@ -68,7 +68,7 @@ class PantallaRevision(QWidget):
         self.lbl_avance.setObjectName("resumen")
         _sinEnsanchar(self.lbl_avance)
         retomar.addWidget(self.lbl_avance, 1)
-        self.b_continuar = _boton("▶ Continuar donde me quedé", principal=True)
+        self.b_continuar = _boton("▶ Continuar donde me quedé")
         self.b_continuar.setToolTip("Abre el último lote que revisó y lo lleva al documento donde se quedó.")
         self.b_continuar.clicked.connect(self.continuarDondeMeQuede)
         self.b_sig = _boton("Siguiente sin revisar ▶")

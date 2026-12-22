@@ -85,14 +85,16 @@ class PantallaQuipux(QWidget):
         self.trabajo: _Trabajo | None = None
         self.ultimo: dict | None = None
         v = QVBoxLayout(self)
-        titulo = QLabel("Comprimir y dividir para Quipux")
+        titulo = QLabel("Partes para Quipux")
         titulo.setObjectName("titulo")
         v.addWidget(titulo)
         ayuda = QLabel(
-            "Quipux acepta archivos de máximo 10 MB. Elija el RAR (o ZIP, o la carpeta) con los PDF de "
-            "respaldo: el programa los ordena, los comprime (escala de grises, 150 ppp) y los une en "
-            "partes de máximo 9,5 MB, sin cortar ningún documento salvo que uno solo pase del límite. "
-            "Los archivos originales no se tocan: todo queda en una carpeta nueva.")
+            "Quipux acepta archivos de hasta 10 MB. Elija la carpeta de entrega (o un RAR o ZIP) y pulse "
+            "«Comprimir y dividir»: salen partes de menos de 10 MB en una carpeta nueva. Los originales "
+            "no se tocan.")
+        ayuda.setToolTip("Los PDF se ordenan, se pasan a blanco y negro para que pesen menos y se unen "
+                         "en partes de máximo 9,5 MB, sin cortar ningún documento salvo que uno solo pase "
+                         "del límite.")
         ayuda.setWordWrap(True)
         v.addWidget(ayuda)
 

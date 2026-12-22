@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 from config.cargador import cargarConfig
 from gui.barra_archivos import BarrasArchivos
 from ocr.memoria_ocr import rutaCache
-from gui.herramientas_comun import ponerTexto, rutaPaso
+from gui.herramientas_comun import ponerPrincipal, ponerTexto, rutaPaso
 from gui.herramientas_comun import guardar_json, leer_json
 from salida.informe_cierre import generarInforme
 from salida.maestro_cierre import MODALIDAD_A, MODALIDAD_B, crearMaestro, maestroEditado, rutaLibre
@@ -87,17 +87,18 @@ class PantallaPaquete(QWidget):
         self.ultimo: dict | None = None
         self.parte_a_copiar = 0
         v = QVBoxLayout(self)
-        titulo = QLabel("Paquete para informe de cierre")
+        titulo = QLabel("Informe de cierre")
         titulo.setObjectName("titulo")
         v.addWidget(titulo)
         ayuda = QLabel(
-            "Agregue los PDF escaneados de la carpeta del convenio (o la carpeta entera). El "
-            "programa los lee (OCR), quita páginas repetidas, separa los documentos y arma un "
-            "texto corto con el índice, el checklist A01-A13, los montos, la línea de tiempo y "
-            "el texto de los documentos clave. Mande ese texto a Claude en vez de los PDF: "
-            "gasta muchos menos tokens. Si el expediente llega por partes (primero Financiero, "
-            "luego Participación…), elija el convenio en curso y agregue solo el expediente nuevo: "
-            "el programa recuerda lo anterior y arma un texto de NOVEDADES con solo lo nuevo.")
+            "<b>Paso 1.</b> Agregue los PDF del convenio (o la carpeta entera) y pulse «Armar paquete»: "
+            "sale un texto corto para pedirle el análisis a Claude y el Excel REGISTRO MAESTRO.")
+        ayuda.setToolTip(
+            "El programa lee los escaneados, quita páginas repetidas, separa los documentos y arma un "
+            "texto corto con el índice, la lista de requisitos (A01 a A13), los montos, la línea de "
+            "tiempo y el texto de los documentos clave. Si el expediente llega por partes (primero "
+            "Financiero, luego Participación…), elija el convenio en curso y agregue solo lo nuevo: "
+            "el programa recuerda lo anterior y arma un texto de NOVEDADES.")
         ayuda.setWordWrap(True)
         v.addWidget(ayuda)
 
@@ -166,7 +167,7 @@ class PantallaPaquete(QWidget):
         v.addWidget(self.barras)
 
         self.tabla = QTableWidget(0, 4)
-        self.tabla.setHorizontalHeaderLabels(["ID", "Checklist", "Estado (automático)", "Dónde"])
+        self.tabla.setHorizontalHeaderLabels(["ID", "Requisito", "Estado (automático)", "Dónde"])
         h = self.tabla.horizontalHeader()
         h.setSectionResizeMode(1, QHeaderView.Stretch)
         h.setSectionResizeMode(3, QHeaderView.Stretch)
@@ -197,11 +198,10 @@ class PantallaPaquete(QWidget):
         linea = QFrame()
         linea.setFrameShape(QFrame.HLine)
         v.addWidget(linea)
-        paso2 = QLabel("<b>Paso 2 · Informe Word desde el Excel maestro.</b> Cuando el Excel maestro ya "
-                       "esté completo (revisado con Claude y con las visitas), elíjalo aquí: el programa "
-                       "arma el INFORME TÉCNICO ECONÓMICO con su formato, llena tablas y cifras, y deja "
-                       "resaltado en amarillo lo que hay que redactar. El texto «PARA CLAUDE» pide "
-                       "solo esa redacción (pocos tokens).")
+        paso2 = QLabel("<b>Paso 2.</b> Con el Excel maestro ya completo, elíjalo y pulse «Generar "
+                       "informe Word»: lo que hay que redactar queda en amarillo.")
+        paso2.setToolTip("El programa arma el INFORME TÉCNICO ECONÓMICO con su formato y llena tablas y "
+                         "cifras. El texto «PARA CLAUDE» pide solo la redacción de lo que está en amarillo.")
         paso2.setWordWrap(True)
         v.addWidget(paso2)
         fila4 = QHBoxLayout()
@@ -218,10 +218,12 @@ class PantallaPaquete(QWidget):
         self.e_elaborado = QLineEdit()
         self.e_elaborado.setPlaceholderText("Ing. Nombre Apellido; Título; Dirección  (separe las líneas con ;)")
         fila5.addWidget(self.e_elaborado, 1)
-        self.b_informe = _boton("Generar informe Word", principal=True)
+        self.b_informe = _boton("Generar informe Word")
         self.b_informe.clicked.connect(self._generarInforme)
         fila5.addWidget(self.b_informe)
         v.addLayout(fila5)
+        # un solo azul: «Armar paquete» hasta que haya Excel maestro; luego «Generar informe Word»
+        self.e_excel.textChanged.connect(self._azulSegunPaso)
         fila6 = QHBoxLayout()
         self.lbl_inf = QLabel("")
         self.lbl_inf.setWordWrap(True)
@@ -238,6 +240,7 @@ class PantallaPaquete(QWidget):
 
         prefs = leer_json(PREFS)
         self.e_excel.setText(prefs.get("excel", ""))
+        self._azulSegunPaso()
         self.e_elaborado.setText(prefs.get("elaborado_por", ""))
         self._llenarCursos(prefs)
         self.c_curso.currentIndexChanged.connect(self._alElegirCurso)
@@ -284,6 +287,11 @@ class PantallaPaquete(QWidget):
     @staticmethod
     def _abrir(ruta):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(ruta)))
+
+    def _azulSegunPaso(self, *_):
+        hay_excel = bool(self.e_excel.text().strip())
+        ponerPrincipal(self.b_informe, hay_excel)
+        ponerPrincipal(self.b_armar, not hay_excel)
 
     def _armar(self):
         entradas = [self.lista.item(i).text() for i in range(self.lista.count())]
