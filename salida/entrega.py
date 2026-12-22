@@ -2143,7 +2143,8 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
     actualizada = ""
     if destino != carpeta_final:
         avance(f"Actualizando la carpeta «{carpeta_final.name}»…")
-        sinc = sincronizar(destino, carpeta_final, esArchivoDeEntrega)
+        sinc = sincronizar(destino, carpeta_final, esArchivoDeEntrega,
+                           conocidos=(antes or {}).get("entregados"))
         actualizada = textoResumen(sinc)
         for r in resultados:
             if r.destino is not None:
@@ -2221,11 +2222,13 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
            if antes else {}),
         "Fecha": datetime.now().strftime("%Y-%m-%d %H:%M"),
     }
+    from salida.actualizar_carpeta import firmasDe
+    entregados = firmasDe(destino, esArchivoDeEntrega)
     try:
-        escribirInforme(informe, resultados, resumen, progreso["firmas"])
+        escribirInforme(informe, resultados, resumen, progreso["firmas"], entregados)
     except PermissionError:   # abierto en Excel: se guarda al lado
         informe = informe.with_name(f"{informe.stem} (nuevo){informe.suffix}")
-        escribirInforme(informe, resultados, resumen, progreso["firmas"])
+        escribirInforme(informe, resultados, resumen, progreso["firmas"], entregados)
     return {"carpeta": destino, "informe": informe, "resultados": resultados, "indice_pdf": indice_pdf, "progreso": progreso,
             "resumen": resumen, "convenio": convenio, "sin_leer": dict(lector.sin_leer)}
 
@@ -2372,11 +2375,15 @@ def revisionAnterior(carpeta: str | Path) -> dict | None:
         if "_archivos" in wb.sheetnames:
             for a, t, m in wb["_archivos"].iter_rows(values_only=True):
                 firmas.add((str(a), int(t or 0), int(m or 0)))
+        entregados = None   # lo que dejó el programa en la carpeta (None = versión vieja: no se sabe)
+        if "_entregados" in wb.sheetnames:
+            entregados = {str(a): [int(t or 0), int(m or 0)]
+                          for a, t, m in wb["_entregados"].iter_rows(values_only=True) if a}
         wb.close()
     except Exception:
         return None
     carpetas = [c for c in str(datos.get("Carpetas revisadas") or "").split("; ") if c]
-    return {"faltan": faltan, "carpetas": carpetas, "firmas": firmas,
+    return {"faltan": faltan, "carpetas": carpetas, "firmas": firmas, "entregados": entregados,
             "fecha": str(datos.get("Fecha") or ""), "informe": ruta}
 
 
@@ -2485,7 +2492,7 @@ def textoAvance(d: dict) -> str:
 
 
 def escribirInforme(ruta: Path, resultados: list[Resultado], resumen: dict,
-                    firmas: list | None = None) -> None:
+                    firmas: list | None = None, entregados: dict | None = None) -> None:
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
 
@@ -2527,4 +2534,9 @@ def escribirInforme(ruta: Path, resultados: list[Resultado], resumen: dict,
         for f in firmas:
             wa.append(list(f))
         wa.sheet_state = "hidden"
+    if entregados is not None:   # lo que dejó el programa: si cambia, lo cambió el usuario
+        we = wb.create_sheet("_entregados")
+        for nombre, (t, m) in sorted(entregados.items()):
+            we.append([nombre, t, m])
+        we.sheet_state = "hidden"
     wb.save(ruta)
