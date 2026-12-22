@@ -453,7 +453,10 @@ def esDebil(clave: str) -> bool:
 
 def _buscar(clave: str, texto: str) -> bool:
     if esDebil(clave):
-        return re.search(rf"_(?:nr0|n0|n|num|numer0)_*{re.escape(clave.strip('_'))}_", texto) is not None
+        # «Nro. 2021/0116», y en comprobantes «C EGRESO/2021/0116», «CE 2021/0116» (caso David
+        # 2026-12-22, 179-GPI-PS-2020: el comprobante salía «No encontrado»)
+        return re.search(rf"_(?:nr0|n0|n|num|numer0|egres0|ingres0|ce|ci|cd)_*"
+                         rf"{re.escape(clave.strip('_'))}_", texto) is not None
     return clave in texto
 
 
@@ -573,7 +576,10 @@ def ubicar(b: Busqueda, textos: list[str], documentos: list[tuple[list[int], dic
                 elegidos.append(mejor)
         if not elegidos:
             return None
-        faltan = [b.mostrar(k) for k in claves if not any(k in e.codigos_hallados for e in elegidos)]
+        halladas = {k for e in elegidos for k in e.codigos_hallados}
+        # «Nro. 116» sacado de «CE 2021/0116»: si se halló el código entero, no falta (#121)
+        faltan = [b.mostrar(k) for k in claves if k not in halladas
+                  and not (k in b.numeros and any(f"_{k}_" in c for c in halladas))]
     else:
         # sin numero: tipo + fecha, y que sea uno solo
         buenos = [c for c in candidatos if "misma fecha" in c.motivos and any(
