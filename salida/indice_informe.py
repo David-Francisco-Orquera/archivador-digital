@@ -1298,7 +1298,7 @@ class Ubicador:
         orden = sorted(range(len(d.ubicaciones)), key=lambda i: (
             not d.ubicaciones[i]["seguro"], d.ubicaciones[i]["paginas"] is not None, i))
         elegida = d.ubicaciones[orden[0]]
-        d.otras_copias = [d.ubicaciones[i] for i in orden[1:]]
+        d.otras_copias = [d.ubicaciones[i] for i in orden[1:]] + d.otras_copias
         d.ubicaciones = [elegida]
 
     def ubicar(self, d: DocCitado, maximo: int = 3) -> None:
@@ -1317,6 +1317,7 @@ class Ubicador:
         citas: list[str] = []       # documentos que solo lo MENCIONAN (para explicarlo)
         fuertes = [k for k in b.codigos if not ed.esDebil(k)]
         menciones: list[str] = []   # «archivo» (hoja n) donde aparece su número: cita indirecta
+        primero: dict[str, Path] = {}   # huella -> primer archivo con ese contenido
         for p in sorted(self.pdfs, key=self._orden):
             if len(d.ubicaciones) >= maximo:
                 break
@@ -1325,8 +1326,12 @@ class Ubicador:
             except OSError:
                 continue
             if h in vistos:
+                if any(x["ruta"] == primero.get(h) for x in d.ubicaciones):
+                    # el mismo archivo guardado dos veces (CE 2023/1504, caso David 2026-12-22)
+                    d.otras_copias.append({"archivo": p.name, "ruta": p, "paginas": None, "seguro": True})
                 continue
             vistos.add(h)
+            primero[h] = p
             # archivo suelto que ya se llama como el documento
             if b.codigos and all(ed.codigoEnNombre(k, p.stem) or k in ed.claveCodigo(p.stem)
                                  for k in b.codigos):
@@ -1355,6 +1360,8 @@ class Ubicador:
             if u is None:
                 continue
             if d.ubicaciones and not u.seguro:
+                if u.paginas and len(u.paginas) >= len(textos):
+                    d.otras_copias.append({"archivo": p.name, "ruta": p, "paginas": None, "seguro": False})
                 continue      # otra copia: solo si es segura
             total = len(textos)
             paginas = None if len(u.paginas) >= total else u.paginas

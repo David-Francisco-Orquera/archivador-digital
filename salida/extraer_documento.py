@@ -414,6 +414,16 @@ def preparar(documento: str, fecha: date | None, excluir: list[str] = ()) -> Bus
     pos = [(t.find("_" + x), x) for x in TIPOS if ("_" + x) in t]
     if pos:
         b.tipo = min(pos)[1]
+    if b.tipo == "comprobante":
+        # «CE 2023/1504»: el comprobante dice «COMPROBANTE DE EGRESO No. 1504» y el año aparte;
+        # se busca también por el número solo (caso David 2026-12-22, convenio 013-PSM-2023)
+        for k in list(b.codigos):
+            partes = k.strip("_").split("_")
+            if len(partes) == 2 and re.fullmatch(r"20\d\d", partes[0]) and partes[1].isdigit():
+                n = str(int(partes[1]))
+                if n not in b.numeros:
+                    b.numeros.append(n)
+                    b.textos[n] = f"Nro. {partes[1]}"
     b.datos = datosCitados(documento)
     return b
 
@@ -917,6 +927,9 @@ def verificar(b: Busqueda, textos: list[str]) -> tuple[bool | None, str]:
         if tipo_ok and any(codigoParecido(k, en_titulo) for k in b.codigos) and (
                 not b.fecha or any(x in textoNorm(" ".join(primeras)) for x in _fechasTexto(b.fecha))):
             return True, que      # mismo tipo, año y número con otras siglas: lo dice la explicación
+        if b.tipo == "comprobante" and tipo_ok and any(
+                re.search(patronNumero(n, b.tipo), en_titulo) for n in b.numeros):
+            return True, que      # «CE 2023/1504» y el título dice «COMPROBANTE DE EGRESO No. 1504»
         if _tieneNumeroPropio(tit[1]):
             return False, que
         if not b.tipo:

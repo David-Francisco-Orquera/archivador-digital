@@ -359,6 +359,34 @@ def _huella(p: Path, cache: dict) -> str:
     return cache[p]
 
 
+def _copiasIguales(origen: Path, buscador: "Buscador", lector=None) -> tuple[list[Path], list[Path]]:
+    """(iguales, parecidos): otros archivos con el MISMO contenido que `origen` (el mismo
+    documento guardado dos veces) y, en la misma carpeta, los que solo cambian un número pegado
+    al nombre, tienen las mismas hojas y casi el mismo texto («…_Comprobante_…» y
+    «…_Comprobante1_…»). Sin texto leído no se afirma nada."""
+    try:
+        tam = origen.stat().st_size
+    except OSError:
+        return [], []
+    sin_num = (lambda x: re.sub(r"(?<=[a-z])\d+(?=_|$)", "", x.lower()))
+    iguales, parecidos = [], []
+    for _s, q in buscador.por_ext.get(origen.suffix.lower().lstrip("."), []):
+        if q == origen or any(_CARPETAS_SALIDA.match(x) for x in q.parent.parts):
+            continue
+        try:
+            if q.stat().st_size == tam and _huella(q, buscador.huellas) == _huella(origen, buscador.huellas):
+                iguales.append(q)
+            elif lector is not None and q.parent == origen.parent and \
+                    sin_num(q.stem) == sin_num(origen.stem) and \
+                    _paginas(q, buscador.npags) == _paginas(origen, buscador.npags):
+                a, b = lector.claveTodo(origen)[:3000], lector.claveTodo(q)[:3000]
+                if a and b and difflib.SequenceMatcher(None, a, b).ratio() >= 0.9:
+                    parecidos.append(q)
+        except OSError:
+            continue
+    return iguales, parecidos
+
+
 def _paginas(p: Path, cache: dict) -> int | None:
     if p not in cache:
         cache[p] = None
@@ -2104,6 +2132,14 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
             else:
                 shutil.copy2(origen, final)  # COPIA: el original queda intacto
             usados_origen.add(origen)
+            if paginas is None:
+                dup, parecidos = _copiasIguales(origen, buscador, lector)
+                if dup:   # caso David 2026-12-22: el CE 2023/1504 guardado dos veces
+                    obs = " ".join(x for x in (obs, "Hay otra copia igual de este archivo: " + "; ".join(
+                        f"«{d.name}»" for d in dup[:3]) + " (duplicado: se entrega una sola vez).") if x)
+                if parecidos:
+                    obs = " ".join(x for x in (obs, "Posible copia del mismo documento: " + "; ".join(
+                        f"«{d.name}»" for d in parecidos[:3]) + " (no se entregó; revise que sea igual).") if x)
             res = Resultado(ent, ped, estado, origen, final, obs, hojas=paginas)
             entregados[(origen, tuple(paginas or ()))] = res
             if marcador:
