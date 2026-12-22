@@ -687,7 +687,9 @@ def deshacerUltimoOrden(carpeta: str | Path) -> tuple[int, list[str]]:
         return 0, []
     ultima = filas[-1][0]
     n, fallas = 0, []
-    for sesion, accion, origen, destino in reversed([x for x in filas if x[0] == ultima]):
+    pendientes: list = []   # lo que no se pudo deshacer queda en el registro (revisión 2026-12-22)
+    for fila in reversed([x for x in filas if x[0] == ultima]):
+        sesion, accion, origen, destino = fila
         try:
             if accion == QUITAR_VACIA:
                 Path(origen).mkdir(parents=True, exist_ok=True)
@@ -701,7 +703,8 @@ def deshacerUltimoOrden(carpeta: str | Path) -> tuple[int, list[str]]:
             n += 1
         except Exception as e:
             fallas.append(f"{Path(destino).name}: {e}")
-    resto = [x for x in filas if x[0] != ultima]
+            pendientes.append(fila)
+    resto = [x for x in filas if x[0] != ultima] + list(reversed(pendientes))
     with open(ruta, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f, delimiter=";")
         w.writerow(["sesion", "accion", "origen", "destino"])
