@@ -151,9 +151,9 @@ class PantallaBuscador(QWidget):
 
         fila = QHBoxLayout()
         fila.addWidget(QLabel("4. Seleccione los documentos y:"))
-        b_imp = boton("IMPRIMIR SELECCIONADOS", principal=True)
+        b_imp = boton("IMPRIMIR SELECCIONADOS")
         b_imp.clicked.connect(self.imprimirSel)
-        b_jun = boton("JUNTAR EN UN SOLO PDF E IMPRIMIR", principal=True)
+        b_jun = boton("JUNTAR EN UN SOLO PDF E IMPRIMIR")
         b_jun.clicked.connect(self.juntarPdf)
         fila.addWidget(b_imp)
         fila.addWidget(b_jun)

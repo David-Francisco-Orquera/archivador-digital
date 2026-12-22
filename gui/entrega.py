@@ -18,7 +18,7 @@ from ocr.memoria_ocr import rutaCache
 from gui.herramientas_comun import guardar_json, leer_json, ponerTexto, rutaPaso
 
 from salida.entrega import (CITA_INDIRECTA, ESTADOS_ORDEN, EXTRAIDO, EXTRAIDO_REVISAR, FISICO, NO_ADENTRO, NO_COINCIDE,
-                            crearEntrega, leerIndice, nombreSugerido, revisionAnterior,
+                            crearEntrega, leerIndice, nombreSugerido, resumenFinal, revisionAnterior,
                             textoAvance)
 
 COLOR = {"Copiado": "#2E7D32", "Copiado - revisar": "#EF6C00", "No encontrado": "#C62828",
@@ -127,7 +127,7 @@ class PantallaEntrega(QWidget):
         self.hilo: QThread | None = None
         self.ultimo: dict | None = None
         v = QVBoxLayout(self)
-        titulo = QLabel("Carpeta de entrega")
+        titulo = QLabel("Índice y carpeta de entrega")
         titulo.setObjectName("titulo")
         v.addWidget(titulo)
         ayuda = QLabel("Elija el índice de documentos del convenio y las carpetas donde están los "
@@ -257,7 +257,7 @@ class PantallaEntrega(QWidget):
         v.addWidget(self.tabla, 1)
 
         fila5 = QHBoxLayout()
-        self.b_vista = _boton("Revisar con vista previa", principal=True)
+        self.b_vista = _boton("Revisar con vista previa")
         self.b_vista.setToolTip("Ventana grande: lista del índice + las hojas de cada archivo "
                                 "entregado, con «Mostrar en carpeta» y «Copiar observación».")
         self.b_vista.setEnabled(False)
@@ -531,11 +531,44 @@ class PantallaEntrega(QWidget):
         pend = sum(any(k in x.estado for k in PENDIENTES) for x in filas)
         self.b_vista.setText(f"Revisar lo pendiente ({pend})" if pend else "Revisar con vista previa")
         volver, self._reabrir = getattr(self, "_reabrir", None), None
+        if volver is None:   # resumen al terminar (revisión 2026-12-22)
+            self._mostrarResumen(r, pend)
         if volver is not None:   # viene de «Aplicar mis decisiones»: vuelve a la revisión
             from PySide6.QtCore import QTimer
             igual = next((x for x in filas if x.entrada.numero == volver[0]
                           and x.entrada.documento == volver[1]), None)
             QTimer.singleShot(0, lambda: self._vistaPrevia(filas.index(igual) if igual else -1))
+
+    def _mostrarResumen(self, r: dict, pendientes: int = 0):
+        """Al terminar: qué salió bien, qué debe revisar y un botón para abrir la carpeta. No bloquea
+        la pantalla (se puede cerrar y seguir)."""
+        d = resumenFinal(r)
+        partes = []
+        if d["bien"]:
+            partes.append("Salió bien:\n" + "\n".join("✓ " + x for x in d["bien"]))
+        if d["revisar"]:
+            partes.append("Revise usted:\n" + "\n".join("• " + x for x in d["revisar"]))
+        else:
+            partes.append("No hay nada pendiente de revisar.")
+        caja = QMessageBox(self)
+        caja.setWindowTitle("Carpeta de entrega lista")
+        caja.setIcon(QMessageBox.Warning if d["revisar"] else QMessageBox.Information)
+        caja.setText(f"Listo: «{Path(r['carpeta']).name}»")
+        caja.setInformativeText("\n\n".join(partes))
+        b_abrir = caja.addButton("Abrir la carpeta de entrega", QMessageBox.AcceptRole)
+        b_rev = caja.addButton(f"Revisar lo pendiente ({pendientes})", QMessageBox.ActionRole) \
+            if pendientes else None
+        caja.addButton("Cerrar", QMessageBox.RejectRole)
+        caja.setDefaultButton(b_abrir)
+
+        def _elegido(b):
+            if b is b_abrir:
+                self._abrir(r["carpeta"])
+            elif b_rev is not None and b is b_rev:
+                self._vistaPrevia(0)
+        caja.buttonClicked.connect(_elegido)
+        self._caja_resumen = caja
+        caja.open()
 
     def _vistaPrevia(self, fila: int = 0):
         """Revisión rápida con vista previa (pedido de David, 2026-12-07)."""

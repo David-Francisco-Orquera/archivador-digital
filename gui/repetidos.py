@@ -46,7 +46,7 @@ class PantallaRepetidos(QWidget):
         self.puente.fin.connect(lambda fn: fn())
 
         v = QVBoxLayout(self)
-        titulo = QLabel("Quitar archivos repetidos")
+        titulo = QLabel("Quitar repetidos")
         titulo.setObjectName("titulo")
         v.addWidget(titulo)
 
@@ -151,8 +151,8 @@ class PantallaRepetidos(QWidget):
         self.lbl_resumen.setObjectName("resumen")
         self.lbl_resumen.setWordWrap(True)
         g.addWidget(self.lbl_resumen)
-        self.r_cuarentena = QRadioButton("Mover a una carpeta de cuarentena (recomendado: se pueden devolver)")
-        self.r_papelera = QRadioButton("Mandar a la Papelera de Windows (en flash o red se usa cuarentena)")
+        self.r_cuarentena = QRadioButton("Apartarlos en una carpeta (recomendado: se pueden devolver)")
+        self.r_papelera = QRadioButton("Mandarlos a la Papelera de Windows (en flash o red se apartan)")
         self.r_cuarentena.setChecked(True)
         grupo_modo = QButtonGroup(self)
         grupo_modo.addButton(self.r_cuarentena)
@@ -160,10 +160,10 @@ class PantallaRepetidos(QWidget):
         g.addWidget(self.r_cuarentena)
         g.addWidget(self.r_papelera)
         fila = QHBoxLayout()
-        self.b_quitar = boton("QUITAR TODOS LOS ROJOS", principal=True)
+        self.b_quitar = boton("QUITAR TODOS LOS ROJOS")
         self.b_quitar.clicked.connect(lambda: self.quitar())
         fila.addWidget(self.b_quitar)
-        b_cua = boton("Ver cuarentenas / devolver archivos…")
+        b_cua = boton("Ver lo apartado / devolver archivos…")
         b_cua.clicked.connect(lambda: DialogoCuarentenas(self).exec())
         fila.addWidget(b_cua)
         fila.addStretch()
@@ -622,7 +622,7 @@ class PantallaRepetidos(QWidget):
             if len(fallidos) > 8:
                 msg += "\n... (lista completa en logs\\herramientas_errores.log)"
         if sesiones:
-            msg += "\n\nSi se arrepiente: botón \"Ver cuarentenas / devolver archivos…\"."
+            msg += "\n\nSi se arrepiente: botón \"Ver lo apartado / devolver archivos…\"."
         QMessageBox.information(self, "Resultado", msg)
 
     # ------------------------------------------------------------ informe
@@ -659,7 +659,7 @@ class DialogoCuarentenas(QDialog):
     def __init__(self, pantalla: PantallaRepetidos):
         super().__init__(pantalla)
         self.p = pantalla
-        self.setWindowTitle("Cuarentenas (archivos repetidos que se quitaron)")
+        self.setWindowTitle("Archivos apartados (repetidos que se quitaron)")
         self.resize(900, 420)
         v = QVBoxLayout(self)
         t = QLabel("Cada renglón es una vez que se quitaron repetidos. Puede devolver los archivos a su "
@@ -667,13 +667,13 @@ class DialogoCuarentenas(QDialog):
         t.setWordWrap(True)
         v.addWidget(t)
         self.tabla = QTreeWidget()
-        self.tabla.setHeaderLabels(("Carpeta de cuarentena", "Archivos", "Tamaño"))
+        self.tabla.setHeaderLabels(("Carpeta de apartados", "Archivos", "Tamaño"))
         self.tabla.setRootIsDecorated(False)
         self.tabla.setColumnWidth(0, 620)
         v.addWidget(self.tabla, 1)
         fila = QHBoxLayout()
         for texto, fn, principal in (("DEVOLVER a su lugar", self.restaurar, True), ("Abrir la carpeta", self.abrir, False),
-                                     ("Buscar otra cuarentena…", self.buscarOtra, False)):
+                                     ("Buscar otra carpeta de apartados…", self.buscarOtra, False)):
             b = boton(texto, principal)
             b.clicked.connect(fn)
             fila.addWidget(b)
@@ -697,17 +697,17 @@ class DialogoCuarentenas(QDialog):
     def actual(self):
         it = self.tabla.currentItem()
         if not it:
-            QMessageBox.information(self, "Seleccione", "Seleccione una cuarentena de la lista.")
+            QMessageBox.information(self, "Seleccione", "Seleccione una carpeta de apartados de la lista.")
             return None
         return it.data(0, Qt.UserRole)
 
     def buscarOtra(self):
-        c = QFileDialog.getExistingDirectory(self, "Elija la carpeta de la cuarentena (la que tiene registro.csv)")
+        c = QFileDialog.getExistingDirectory(self, "Elija la carpeta de apartados (la que tiene registro.csv)")
         if not c:
             return
         c = os.path.normpath(c)
         if not os.path.exists(os.path.join(c, motor.REGISTRO)):
-            QMessageBox.warning(self, "No es una cuarentena", "Esa carpeta no tiene el archivo registro.csv.")
+            QMessageBox.warning(self, "No es una carpeta de apartados", "Esa carpeta no tiene el archivo registro.csv.")
             return
         lista = self.p.cfg.setdefault("cuarentenas", [])
         if c not in lista:
@@ -723,7 +723,7 @@ class DialogoCuarentenas(QDialog):
         s = self.actual()
         if not s:
             return
-        if QMessageBox.question(self, "Devolver", "¿Devolver todos los archivos de esta cuarentena a su lugar original?") \
+        if QMessageBox.question(self, "Devolver", "¿Devolver todos los archivos de esta carpeta de apartados a su lugar original?") \
                 != QMessageBox.Yes:
             return
         try:

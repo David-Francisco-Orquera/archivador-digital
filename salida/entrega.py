@@ -2141,11 +2141,13 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
     indice_pdf = escribirIndicePdf(destino, resultados, convenio, indice)
 
     actualizada = ""
+    a_mano = []   # archivos que usted cambió a mano y se guardaron aparte antes de reemplazarlos
     if destino != carpeta_final:
         avance(f"Actualizando la carpeta «{carpeta_final.name}»…")
         sinc = sincronizar(destino, carpeta_final, esArchivoDeEntrega,
                            conocidos=(antes or {}).get("entregados"))
         actualizada = textoResumen(sinc)
+        a_mano = list(sinc.get("a_mano") or [])
         for r in resultados:
             if r.destino is not None:
                 r.destino = carpeta_final / sinc["nombres"].get(r.destino.name, r.destino.name)
@@ -2234,7 +2236,7 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
         informe = informe.with_name(f"{informe.stem} (nuevo){informe.suffix}")
         escribirInforme(informe, resultados, resumen, progreso["firmas"], entregados)
     return {"carpeta": destino, "informe": informe, "resultados": resultados, "indice_pdf": indice_pdf, "progreso": progreso,
-            "resumen": resumen, "convenio": convenio, "sin_leer": dict(lector.sin_leer)}
+            "resumen": resumen, "convenio": convenio, "sin_leer": dict(lector.sin_leer), "a_mano": a_mano}
 
 
 class _Marcador:
@@ -2520,6 +2522,43 @@ def textoAvance(d: dict) -> str:
     t += f" ({fis} son FÍSICOS sin escanear)" if fis else ""
     return t + (". Agregue la carpeta donde puedan estar (o ponga ahí los archivos) y vuelva a "
                 "pulsar el botón: se busca de nuevo y se actualiza la misma carpeta.")
+
+
+def resumenFinal(r: dict) -> dict:
+    """Resumen corto al terminar la entrega (revisión 2026-12-22): qué salió bien y qué debe revisar
+    usted. Solo cuenta lo que ya trae el resumen; no inventa nada."""
+    s = r.get("resumen") or {}
+    prog = r.get("progreso") or {}
+    n = lambda k: int(s.get(k) or 0)   # noqa: E731
+    bien, revisar = [], []
+    if n("Copiados"):
+        bien.append(f"{n('Copiados')} documento(s) copiados con su nombre correcto.")
+    if n("Extraídos de un PDF grande"):
+        bien.append(f"{n('Extraídos de un PDF grande')} documento(s) sacados de un PDF grande (solo sus hojas).")
+    if prog.get("completo") and not prog.get("sin_fila"):
+        bien.append("Están todos los documentos del índice.")
+    if r.get("indice_pdf"):
+        bien.append("El índice en PDF tiene enlaces: clic en un documento y se abre.")
+    para_revisar = n("Copiados para revisar") + n("Extraídos para revisar")
+    if para_revisar:
+        revisar.append(f"{para_revisar} documento(s) copiados con duda: confirme que son los correctos.")
+    falta = n("No encontrados") + n("No hallados dentro del PDF")
+    if falta:
+        revisar.append(f"{falta} documento(s) del índice no se encontraron.")
+    if n("Físicos (falta escanear)"):
+        revisar.append(f"{n('Físicos (falta escanear)')} documento(s) están en papel: falta escanearlos.")
+    sin_fila = prog.get("sin_fila") or []
+    if sin_fila:
+        revisar.append(f"El informe cita {len(sin_fila)} documento(s) que no están en el índice.")
+    ilegibles = prog.get("ilegibles") or []
+    if ilegibles:
+        revisar.append(f"{len(ilegibles)} PDF no se pudieron leer: ábralos para ver qué son.")
+    if s.get("Puestos a mano que no son de ninguna fila del índice"):
+        revisar.append("Hay archivos puestos a mano que no corresponden a ninguna fila (no se tocaron).")
+    if r.get("a_mano"):
+        revisar.append(f"{len(r['a_mano'])} archivo(s) que usted cambió a mano se guardaron aparte antes de "
+                       "reemplazarlos.")
+    return {"bien": bien, "revisar": revisar, "carpeta": r.get("carpeta")}
 
 
 def escribirInforme(ruta: Path, resultados: list[Resultado], resumen: dict,
