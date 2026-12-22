@@ -59,6 +59,9 @@ def armar(base: Path, formato="No. {n}"):
 
 
 
+C1504 = ("2023-07-04_Comprobante_SIN_NUMERO.pdf", "2023-07-04_Comprobante1_SIN_NUMERO.pdf")
+
+
 def _estados(r):
     return {x.entrada.documento.split(" (")[0]: x for x in r["resultados"]}
 
@@ -68,14 +71,15 @@ def test_indice_y_entrega_encuentran_los_comprobantes(tmp_path, formato):
     conv, inf = armar(tmp_path, formato)
     ind = crearIndice(inf, [conv])
     filas = {f["documento"].split(" (")[0]: f for f in ind["filas"]}
-    for n, archivo in (("1504", "2023-07-04_Comprobante_SIN_NUMERO.pdf"),
-                       ("1610", "2023-07-21_Comprobante2_SIN_NUMERO.pdf")):
+    # el 1504 está dos veces: vale cualquiera de las dos (el orden de los archivos cambia en Windows)
+    for n, archivos in (("1504", C1504), ("1610", ("2023-07-21_Comprobante2_SIN_NUMERO.pdf",))):
         f = filas[f"Comprobante de egreso CE 2023/{n}"]
-        assert f["origen"] != "Cita indirecta" and f["archivo"].startswith(archivo)
+        assert f["origen"] != "Cita indirecta" and f["archivo"].startswith(archivos)
     assert "OTRAS COPIAS" in filas["Comprobante de egreso CE 2023/1504"]["ubicado"]
     r = crearEntrega(ind["docx"], [conv], tmp_path / "ENTREGA")
     e = _estados(r)
-    assert e["Comprobante de egreso CE 2023/1504"].origen.name == "2023-07-04_Comprobante_SIN_NUMERO.pdf"
+    usado = e["Comprobante de egreso CE 2023/1504"].origen.name
+    assert usado in C1504
     assert e["Comprobante de egreso CE 2023/1610"].origen.name == "2023-07-21_Comprobante2_SIN_NUMERO.pdf"
     for k in ("Comprobante de egreso CE 2023/1504", "Comprobante de egreso CE 2023/1610"):
         assert e[k].estado.startswith(("Copiado", "Extraído")), (k, e[k].estado)
@@ -84,7 +88,8 @@ def test_indice_y_entrega_encuentran_los_comprobantes(tmp_path, formato):
               "Memorando IMI-FIN-2023-01851-M"):
         assert e[k].estado.startswith(("Copiado", "Extraído")), (k, e[k].estado)
     # la otra copia del 1504 se avisa, no se entrega dos veces y no da error
-    assert "Comprobante1_SIN_NUMERO" in e["Comprobante de egreso CE 2023/1504"].observacion
+    otro = next(x for x in C1504 if x != usado)
+    assert otro in e["Comprobante de egreso CE 2023/1504"].observacion
     nombres = [p.name for p in r["carpeta"].iterdir()]
     assert sum("1504" in n or "04 jul 2023" in n for n in nombres) == 1
 
@@ -102,7 +107,7 @@ def test_indice_viejo_con_cita_indirecta_igual_los_entrega(tmp_path):
          "Cita indirecta: se cita en «2023-07-20_Memorando_IMI-FIN-2023-01851-M.pdf» (hoja 1)"]])
     r = crearEntrega(idx, [conv], tmp_path / "E")
     e = {x.entrada.numero: x for x in r["resultados"]}
-    assert e["12"].estado != CITA_INDIRECTA and e["12"].origen.name == "2023-07-04_Comprobante_SIN_NUMERO.pdf"
+    assert e["12"].estado != CITA_INDIRECTA and e["12"].origen.name in C1504
     assert e["14"].estado != CITA_INDIRECTA and e["14"].origen.name == "2023-07-21_Comprobante2_SIN_NUMERO.pdf"
 
 
@@ -111,5 +116,6 @@ def test_copia_identica_se_avisa(tmp_path):
     shutil.copy2(conv / "2023-07-04_Comprobante_SIN_NUMERO.pdf", conv / "2023-07-04_Comprobante1_SIN_NUMERO.pdf")
     ind = crearIndice(inf, [conv])
     r = crearEntrega(ind["docx"], [conv], tmp_path / "ENTREGA")
-    obs = _estados(r)["Comprobante de egreso CE 2023/1504"].observacion
-    assert "otra copia igual" in obs and "Comprobante1_SIN_NUMERO" in obs
+    x = _estados(r)["Comprobante de egreso CE 2023/1504"]
+    otro = next(n for n in C1504 if n != x.origen.name)
+    assert "otra copia igual" in x.observacion and otro in x.observacion
