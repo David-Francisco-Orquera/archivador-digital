@@ -2101,11 +2101,21 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
             else:
                 r.observacion += (" Ojo: no se encontró en las carpetas qué documento lo cita; "
                                   "revise que el índice diga cuál es.")
+            if esPrincipal(r.entrada.documento, convenio):
+                r.observacion += (" Ojo: es un documento principal (convenio, contrato o acta): "
+                                  "confirme que de verdad no existe su PDF.")
             continue
         if r.estado not in ("No encontrado", NO_COINCIDE, NO_ADENTRO) or _RE_PROCESO.match(r.entrada.documento or ""):
             continue      # (lo hallado era OTRO documento que lo cita: también cita indirecta)
         avance(f"Buscando quién cita «{r.entrada.documento[:50]}»…")
         c = _citadoEn(r.entrada, buscador, lector, convenio, resultados)
+        if c and esPrincipal(r.entrada.documento, convenio) and not _citadoPorElConvenio(c):
+            # convenio, contrato o acta: que otro lo nombre no lo reemplaza (revisión 2026-12-22)
+            r.observacion = " ".join(x for x in (
+                r.observacion, f"Es un documento principal y no está su propio PDF; solo se menciona: "
+                f"{_textoCita(c)} Consígalo; si de verdad no existe, ponga «Cita indirecta» en el "
+                "ORIGEN del índice.") if x)
+            continue
         if c:
             r_c = c[0][2]
             o = (f"No se tiene el documento como archivo propio. {_textoCita(c)} Cita indirecta: "
@@ -2394,6 +2404,23 @@ def compararConAnterior(antes: dict | None, resultados: list[Resultado], carpeta
     previas = {str(Path(c)).lower() for c in antes["carpetas"]}
     d["carpetas_nuevas"] = [str(c) for c in carpetas if str(Path(c)).lower() not in previas]
     return d
+
+
+def esPrincipal(nombre: str, convenio: str = "") -> bool:
+    """Convenio, contrato o acta de este expediente (salida/indice_informe.esPrincipal)."""
+    from salida.indice_informe import esPrincipal as _es
+    return _es(nombre, convenio)
+
+
+def _citadoPorElConvenio(citas: list[tuple]) -> bool:
+    """True si lo cita el propio convenio (no un modificatorio): entonces es anterior al convenio
+    y no es uno de sus documentos (caso 029: el contrato 041 de otro convenio, citado para explicar
+    un saldo, sí es cita indirecta)."""
+    for c in citas:
+        doc = (c[4][0] if len(c) > 4 and c[4] else "") or ""
+        if re.match(r"(?i)\s*convenio(?!\s+modificatorio)", doc):
+            return True
+    return False
 
 
 def sinFilaEnIndice(informe: str | Path, entradas: list[EntradaIndice]) -> list[str]:

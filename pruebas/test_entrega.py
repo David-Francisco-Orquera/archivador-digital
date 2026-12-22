@@ -24,8 +24,8 @@ def _tabla(filas):
     return xml + "</w:tbl>"
 
 
-def _docx(ruta, filas):
-    cuerpo = _p("ÍNDICE DE DOCUMENTOS - CONVENIO NRO. 999-GPI-PS-2020") + _p("A. ORIGEN") + _tabla(
+def _docx(ruta, filas, convenio="999-GPI-PS-2020"):
+    cuerpo = _p(f"ÍNDICE DE DOCUMENTOS - CONVENIO NRO. {convenio}") + _p("A. ORIGEN") + _tabla(
         [["N.º", "DOCUMENTO", "FECHA", "ARCHIVO", "ESTADO"]] + filas)
     with zipfile.ZipFile(ruta, "w") as z:
         z.writestr("[Content_Types].xml", "<Types/>")

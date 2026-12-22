@@ -9,7 +9,12 @@ import pymupdf as fitz
 
 from salida import extraer_documento as ed
 from salida.entrega import CITA_INDIRECTA, EXTRAIDO, crearEntrega
-from pruebas.test_entrega import _docx, _expediente
+from pruebas.test_entrega import _docx as _docx_base, _expediente
+
+
+def _docx(ruta, filas):
+    """Índice del convenio real de estas pruebas (029-GPI-PS-2023)."""
+    return _docx_base(ruta, filas, convenio="029-GPI-PS-2023")
 
 PIE = "Convenio N° 029-GPI-PS-2023 - (itb)"
 GRANDE = "1755 GOBIERNO PROVINCIAL DE IMBABURA 19-GPI-PS-2023 OCR_ocr.pdf"

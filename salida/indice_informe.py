@@ -1255,6 +1255,7 @@ class Ubicador:
     avance: object = None
     reglas: dict | None = None
     informe: Path | None = None
+    convenio: str = ""      # número del convenio del informe (para esPrincipal)
 
     def __post_init__(self):
         from salida.entrega import (Buscador, LectorGrandes, listarArchivos, quitarInformes,
@@ -1394,6 +1395,14 @@ class Ubicador:
                     d.fecha_del_documento = True
                     break
         self._elegirUna(d)
+        if not d.ubicaciones and menciones and not d.cita_en and esPrincipal(d.descripcion(),
+                                                                              self.convenio):
+            # un convenio, contrato o acta no se da por «cita indirecta» solo porque otro documento
+            # lo nombre: falta y se marca para revisar (revisión 2026-12-22, error 2)
+            d.revisar.append("documento principal sin PDF propio: solo se menciona en "
+                             + "; ".join(menciones[:3]) + ". Consígalo; si de verdad no existe, "
+                             "ponga «Cita indirecta» en el ORIGEN a mano")
+            return
         if not d.ubicaciones and menciones and not d.cita_en:
             # REGLA DE DAVID (2026-12-14): «yo trabajo con lo que me dan». Si no hay el documento
             # pero otro documento del expediente lo cita, es cita indirecta: no hay que buscarlo
@@ -1405,6 +1414,35 @@ class Ubicador:
             d.revisar.append("no se encontró en las carpetas revisadas")
         elif not any(x["seguro"] for x in d.ubicaciones):
             d.revisar.append("ubicación dudosa: confirme el archivo y las hojas")
+
+
+# documentos que son el centro del expediente: si faltan, faltan (no son «cita indirecta»)
+_RE_PRINCIPAL = re.compile(
+    r"^(?:convenio|(?:primera|segunda|tercera|cuarta|quinta)?\s*adenda|contrato|"
+    r"acta\s+de\s+(?:entrega\s+)?recepcion|acta\s+de\s+fiel\s+cumplimiento|acta\s+de\s+cierre|"
+    r"acta\s+de\s+inicio)", re.IGNORECASE)
+
+
+def esPrincipal(nombre: str, convenio: str = "") -> bool:
+    """True para el convenio, sus modificatorios y adendas, sus contratos y las actas de
+    recepción, inicio o fiel cumplimiento. Con `convenio`: otro convenio («Convenio 33-PSM-2020»
+    de una etapa anterior) o un contrato de un año anterior al convenio (caso 029: «Contrato
+    041-GPI-PS-2021» de otro convenio, citado para explicar un saldo) no son de este expediente."""
+    n = _sinTildes(nombre or "").strip()
+    if not _RE_PRINCIPAL.match(n):
+        return False
+    if not convenio:
+        return True
+    from salida.extraer_documento import claveCodigo
+    if re.match(r"(?i)convenio(?!\s+modificatorio)", n):
+        codigos = _RE_CODIGO.findall(n.upper())
+        return not codigos or any(claveCodigo(c) == claveCodigo(convenio) for c in codigos)
+    if re.match(r"(?i)contrato", n):
+        anio_conv = re.findall(r"(20\d\d)(?!\d)", convenio)
+        anio_doc = re.findall(r"(?<!\d)(20\d\d)(?!\d)", n)
+        if anio_conv and anio_doc and int(anio_doc[-1]) < int(anio_conv[-1]):
+            return False
+    return True
 
 
 def textoPaginas(paginas: list[int] | None, total: int | None = None) -> str:
@@ -1493,6 +1531,7 @@ def armarIndice(informe: str | Path, carpetas: list | None = None, config: dict 
     docs = [d for d in docs if not d.normativa]
     if carpetas:
         u = Ubicador(carpetas, config, cache_ruta, avance, reglas, Path(informe))
+        u.convenio = datos.get("convenio", "")
         for i, d in enumerate(docs, start=1):
             avance(f"Ubicando documento {i} de {len(docs)}: {d.descripcion()[:60]}")
             if d.origen_sugerido == "propio":
