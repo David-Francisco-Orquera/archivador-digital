@@ -10,7 +10,7 @@ Cómo trabaja (todo a la vista de David, en Brave/Chrome/Edge con un perfil prop
   3. Llena en este orden (como lo hace David): tipo de reporte (el de auxiliares de egresos por certificaciones y
      compromisos), período, presupuesto de egresos, función «servicios comunales», programa «obras públicas» y las
      TODAS las partidas de la lista (David 17/12: no se sabe si todas dicen «presupuesto participativo»), de 5 en 5. Pulsa «Generar Informe» y «Generar Reporte(EXCEL)».
-  4. Guarda el Excel en Documentos\\MatrizPP\\SmartGob como «Auxiliares egresos PP <año> parte NN.xlsx».
+  4. Guarda el Excel en Documentos\\Matriz PP\\SmartGob como «Auxiliares egresos PP <año> parte NN.xlsx».
      Revisa cada Excel: que sea del año pedido, de las partidas pedidas y que esté entero (con sus totales). Si no,
      lo aparta y lo vuelve a pedir.
   5. «Actualizar SmartGob» (David 22/12): los años vivos (2025 en adelante) se bajan otra vez en una carpeta
@@ -846,16 +846,23 @@ class Recorrido:
                     self._guardar_pantalla(f"pantalla {nombre}.json")
                     continue
                 destino = ruta_finanzas(nombre, anio, archivo.suffix.lower() or ".xlsx")
-                for viejo in destino.parent.glob(f"{nombre} {anio}.*"):
-                    viejo.unlink(missing_ok=True)
+                try:
+                    for viejo in destino.parent.glob(f"{nombre} {anio}.*"):
+                        viejo.unlink(missing_ok=True)
+                except PermissionError:                         # Windows no deja cambiar un Excel abierto
+                    problemas.append(f"{etiqueta}: tiene ese Excel abierto; ciérrelo y vuelva a actualizar.")
+                    continue
                 if archivo.parent == self.bajadas:
                     shutil.move(str(archivo), destino)
                 else:
                     shutil.copy2(str(archivo), destino)
                 self.bitacora.append({"metodo": "FINANZAS", "url": etiqueta, "datos": destino.name})
-            except RuntimeError as e:
+            except (RuntimeError, cdp.CDPError, OSError) as e:   # uno que falla no tumba lo ya bajado
                 problemas.append(f"{etiqueta}: {e}")
-                self._guardar_pantalla(f"pantalla {nombre}.json")
+                try:
+                    self._guardar_pantalla(f"pantalla {nombre}.json")
+                except Exception:  # noqa: BLE001
+                    pass
         return problemas
 
     def poa_metabase(self) -> None:
@@ -1095,17 +1102,19 @@ def ruta_finanzas(nombre: str, anio: str, ext: str = ".xlsx") -> Path:
 
 
 def finanzas_pendientes(anios: list[str], forzar: bool = False) -> list[tuple[str, str, str]]:
-    """(año, palabras del tipo, nombre) de los reportes que faltan. Un año cerrado bajado no se repite nunca; el año
-    abierto se renueva si el Excel tiene más de DIAS_FINANZAS días (o si se pide «forzar»)."""
+    """(año, palabras del tipo, nombre) de los reportes que faltan. Un año cerrado se baja una vez, ya
+    terminado el año (lo bajado antes del 31 de diciembre estaba incompleto: se renueva); el año abierto se renueva si el Excel tiene más de DIAS_FINANZAS días (o si se pide «forzar»)."""
     hoy = int(time.strftime("%Y"))
     out = []
     for anio in anios:
         for palabras, nombre in OTROS_REPORTES:
             hay = [x for x in carpeta_finanzas().glob(f"{nombre} {anio}.*") if x.suffix.lower() in (".xls", ".xlsx")]
             if hay and not forzar:
+                bajado = hay[0].stat().st_mtime
                 if int(anio) < hoy:
-                    continue
-                if time.time() - hay[0].stat().st_mtime < DIAS_FINANZAS * 86400:
+                    if bajado >= time.mktime((int(anio) + 1, 1, 1, 0, 0, 0, 0, 0, -1)):
+                        continue
+                elif time.time() - bajado < DIAS_FINANZAS * 86400:
                     continue
             out.append((anio, palabras, nombre))
     return out

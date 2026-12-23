@@ -3,7 +3,7 @@ información financiera: dónde está el dinero o con qué se pagó»).
 
 `smartgob.Recorrido.bajar_finanzas` baja, una vez por año, los otros reportes de Reportes Presupuesto (cédula
 presupuestaria, registros de compromisos, certificaciones, reformas, disponibilidad, estado de ejecución) a
-Documentos\\MatrizPP\\SmartGob\\Finanzas, y el avance del POA (consulta pública). Este módulo los LEE tal como
+Documentos\\Matriz PP\\SmartGob\\Finanzas, y el avance del POA (consulta pública). Este módulo los LEE tal como
 vengan (cada reporte tiene sus columnas: se busca la fila de títulos) y arma «FINANZAS SMARTGOB <fecha>.xlsx»:
   - RESUMEN: qué se bajó, de qué año, cuántas filas y cuántas son del Presupuesto Participativo.
   - una hoja por reporte con las filas del PP (partidas que dicen PARTICIPATIVO o que salen en los auxiliares
@@ -20,6 +20,7 @@ import re
 from pathlib import Path
 
 import openpyxl
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 
 from . import formato_tablero as F
 from . import lectura as L
@@ -84,10 +85,6 @@ def _texto_fila(f: list) -> str:
     return " ".join(str(v) for v in f if v not in (None, ""))
 
 
-def _digitos(t) -> str:
-    return re.sub(r"\D", "", str(t or "")).lstrip("0")
-
-
 def partidas_pp(compromisos) -> set[str]:
     """Códigos de partida (como «7.5.01.05.003») que usan los compromisos del PP."""
     out = set()
@@ -98,24 +95,71 @@ def partidas_pp(compromisos) -> set[str]:
     return out
 
 
-def numeros_pp(compromisos) -> set[str]:
-    """Números de certificación y compromiso del PP, normalizados («0000001-2025» -> «0000001 2025»)."""
-    return {L.norm(n) for c in compromisos for n in (getattr(c, "certificacion", ""), getattr(c, "compromiso", ""))
-            if n and len(_digitos(n)) >= 4}
+# Certificaciones y compromisos se numeran aparte y se escriben igual: la certificación 0000051-2025 y el compromiso
+# 0000051-2025 son cosas distintas. Por eso cada número va con su clase (3.51; antes se mezclaban obras).
+CERT, COMP = "certificación", "compromiso"
+_RX_NUMERO = re.compile(r"(?<![\w/.,-])(\d{1,8})\s*[-/]\s*(20\d\d)(?![\w/-])")
+_RX_SOLO = re.compile(r"0\d{4,8}")
 
 
-def es_pp(texto: str, partidas: set[str], numeros: set[str] = frozenset()) -> bool:
+def _clase(texto) -> str:
+    """Lo último que nombra el texto: certificación, compromiso o ''."""
     t = L.norm(texto)
-    return PALABRA_PP in t or any(p in texto for p in partidas) or any(n in t for n in numeros)
+    a, b = t.rfind("CERTIFICA"), t.rfind("COMPROM")
+    return "" if a == b else (CERT if a > b else COMP)
+
+
+def clave_numero(clase: str, numero) -> tuple | None:
+    """(clase, número sin ceros, año) de «0000041-2025»."""
+    m = _RX_NUMERO.fullmatch(str(numero or "").strip())
+    return (clase, m.group(1).lstrip("0"), m.group(2)) if m and m.group(1).strip("0") else None
+
+
+def numeros_pp(compromisos) -> set[tuple]:
+    """Números de certificación y compromiso del PP."""
+    out = set()
+    for c in compromisos:
+        out |= {clave_numero(CERT, getattr(c, "certificacion", "")), clave_numero(COMP, getattr(c, "compromiso", ""))}
+    return out - {None}
+
+
+def numeros_de_fila(f: list, titulos: list, nombre: str = "", anio: str = "") -> set[tuple]:
+    """Las certificaciones y compromisos que nombra una fila. La clase sale de lo que dice la celda antes del número
+    («COMPROMISO: 0000030-2025»), del título de la columna o del reporte. Si no se sabe, no cuenta: el número propio
+    de una reforma no es un compromiso."""
+    out = set()
+    for j, v in enumerate(f):
+        if not isinstance(v, str) or not any(ch.isdigit() for ch in v):
+            continue
+        titulo = _clase(titulos[j]) if j < len(titulos) else ""
+        solo = _RX_SOLO.fullmatch(v.strip())                  # «0000041» sin año: el del reporte
+        hallados = [(solo.group(0), anio, 0)] if solo and anio else [
+            (m.group(1), m.group(2), m.start()) for m in _RX_NUMERO.finditer(v)]
+        entera = solo or _RX_NUMERO.fullmatch(v.strip())
+        for n, a, ini in hallados:
+            clase = _clase(v[max(0, ini - 40):ini]) or ((titulo or _clase(nombre)) if entera else "")
+            if clase and n.strip("0"):
+                out.add((clase, n.lstrip("0"), a))
+    return out
+
+
+def es_pp(texto: str, partidas: set[str], numeros=frozenset(), de_fila=frozenset()) -> bool:
+    return PALABRA_PP in L.norm(texto) or any(p in texto for p in partidas) or bool(set(numeros) & set(de_fila))
 
 
 def codigos_por_obra(proyecto, compromisos) -> list[dict]:
     """Por cada obra de su matriz: parroquia, obra y los números conocidos (certificación, compromiso, contrato o
-    convenio), sacados del cruce que ya hace MatrizPP con el auxiliar de egresos y de lo que dice la matriz."""
+    convenio), sacados del cruce que ya hace MatrizPP con el auxiliar de egresos y de lo que dice la matriz.
+    «claves» = certificaciones y compromisos; «codigos» = contratos y convenios; «numeros» = todos, para mostrar."""
+    from . import uniones as U
     from .pagos_smartgob import cruzar, matrices_de
-    por_obra: dict = {}
+    por_id: dict = {}
+    por_nombre: dict = {}
     for o in getattr(proyecto, "obras", None) or []:
-        por_obra[(o.parroquia, o.obra)] = {"parroquia": o.parroquia, "obra": o.obra, "numeros": set()}
+        d = {"id": o.id, "parroquia": o.parroquia, "obra": o.obra, "barrio": o.barrio, "fila": o.fila,
+             "numeros": set(), "claves": {}, "codigos": {}}
+        por_id[o.id] = d
+        por_nombre.setdefault((o.parroquia, o.obra), []).append(d)
     try:
         dentro, _fuera = cruzar(list(compromisos), matrices_de(proyecto))
     except Exception:  # noqa: BLE001
@@ -123,42 +167,77 @@ def codigos_por_obra(proyecto, compromisos) -> list[dict]:
     for par, lista in dentro.items():
         for c, obras in lista:
             for ob in obras:
-                d = por_obra.get((par, ob))
-                if d is None:
-                    continue
-                for n in (c.certificacion, c.compromiso, c.contrato):
-                    if n and len(_digitos(n)) >= 3:
-                        d["numeros"].add(str(n).strip())
-    for f in getattr(proyecto, "filas", None) or []:
-        d = por_obra.get((f.get("parroquia"), f.get("obra")))
+                for d in por_nombre.get((par, ob), []):
+                    for clase, n in ((CERT, c.certificacion), (COMP, c.compromiso)):
+                        k = clave_numero(clase, n)
+                        if k:
+                            d["claves"][k] = f"{clase} {str(n).strip()}"
+                    if c.contrato:
+                        d["codigos"][U.normalizar(c.contrato)] = str(c.contrato).strip()
+    for f in getattr(proyecto, "filas", None) or []:        # lo escrito en la matriz: solo para ESA fila
+        d = por_id.get(f.get("id"))
         if d is None:
             continue
         for texto in (f.get("contrato"), f.get("convenio")):
             for c in L.contratos_en(texto) + L.convenios_en(texto):
                 if c:
-                    d["numeros"].add(c)
-    return list(por_obra.values())
+                    d["codigos"].setdefault(U.normalizar(c), c)
+    for d in por_id.values():
+        d["numeros"] = set(d["claves"].values()) | set(d["codigos"].values())
+    return list(por_id.values())
+
+
+def fila_legible(f: list, titulos: list) -> str:
+    """«Fecha: 29/01/2025 · Beneficiario: ... · Pagado: 75.58»: cada dato con su título, sin vacíos ni ceros."""
+    out = []
+    for j, v in enumerate(f):
+        if v in (None, "", 0):
+            continue
+        if isinstance(v, (dt.date, dt.datetime)):
+            v = f"{v:%d/%m/%Y}"
+        elif isinstance(v, float):
+            v = f"{v:,.2f}"
+        v = " ".join(str(v).split())
+        v = v[:157] + "..." if len(v) > 160 else v            # que un texto largo no tape los montos del final
+        titulo = " ".join(str(titulos[j]).split()) if j < len(titulos) else ""
+        out.append(v if not titulo or re.fullmatch(r"Columna \d+", titulo) else f"{titulo}: {v}")
+    return " · ".join(out)
 
 
 def donde_esta(obras: list[dict], reportes: list[dict]) -> list[dict]:
-    out = []
-    # cada fila se prepara UNA vez (3.49: antes se rehacía por cada número y tardaba muchos minutos)
-    listos = []
+    """En qué fila de qué reporte sale cada número. Cada fila se lee una sola vez y se busca por índice."""
+    from . import uniones as U
+    por_numero: dict = {}
+    por_codigo: dict = {}
+    raros = {c for d in obras for c in d["codigos"] if c not in U.codigos_en(c)}     # p. ej. SP-048-PSM-2024
+    raros_n = {c: f" {L.norm(c)} " for c in raros if L.norm(c)}
     for r in reportes:
-        filas = []
+        nombre = f"{r['nombre']} {r['anio']}".strip()
+        vistas = set()
         for f in r["filas"]:
             t = _texto_fila(f)
-            juntos = re.findall(r"\d+", re.sub(r"[-/ ]", "", t))
-            filas.append((t, L.norm(t), {x.lstrip("0") for x in juntos}))
-        listos.append((r, filas))
+            if t in vistas or sum(1 for v in f if v not in (None, "")) < 2:   # repetida, o solo un subtítulo
+                continue
+            vistas.add(t)
+            t = fila_legible(f, r.get("titulos") or [])
+            for k in numeros_de_fila(f, r.get("titulos") or [], r["nombre"], r["anio"]):
+                por_numero.setdefault(k, []).append((nombre, t))
+            codigos = {U.normalizar(c) for c in U.codigos_en(t)}
+            if raros_n:
+                tn = f" {L.norm(t)} "
+                codigos |= {c for c, n in raros_n.items() if n in tn}
+            for c in codigos:
+                por_codigo.setdefault(c, []).append((nombre, t))
+    out = []
     for d in obras:
-        for num in sorted(d["numeros"]):
-            n, dg = L.norm(num), _digitos(num)
-            for r, filas in listos:
-                for t, tn, numeros in filas:
-                    if (n and n in tn) or (len(dg) >= 4 and dg in numeros):
-                        out.append({"parroquia": d["parroquia"], "obra": d["obra"], "numero": num,
-                                    "reporte": f"{r['nombre']} {r['anio']}".strip(), "fila": t[:500]})
+        halladas: dict = {}
+        for claves, indice in ((d["claves"], por_numero), (d["codigos"], por_codigo)):
+            for k, visto in sorted(claves.items(), key=lambda x: x[1]):
+                for donde in indice.get(k, []):
+                    halladas.setdefault(donde, []).append(visto)   # una fila sale una vez, con todos sus números
+        for (nombre, t), nums in halladas.items():
+            out.append({"id": d["id"], "parroquia": d["parroquia"], "barrio": d["barrio"], "obra": d["obra"],
+                        "numero": "; ".join(nums), "reporte": nombre, "fila": t[:1200]})
     return out
 
 
@@ -182,14 +261,22 @@ MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto
          "noviembre", "diciembre"]
 
 
+_NO_ES_DINERO = re.compile(r"\b(ANO|PERIODO|MES|NRO|NO|NUM|NUMERO|N|ORDEN|CODIGO|RUC|CI|CEDULA|CANTIDAD|DIAS)\b")
+
+
 def _hoja_tabla(wb, nombre: str, titulo: str, sub: str, cab: list[str], filas: list[list]) -> None:
     ws = F._hoja(wb, nombre[:31])
     fila = F._titulo(ws, titulo, sub, max(1, len(cab)))
     cols = [(c, "", max(10, min(45, len(c) + 4))) for c in cab]
     F._cabecera(ws, fila, cols)
+    titulos = [L.norm(c) for c in cab] + [""] * max((len(f) for f in filas), default=0)
     for i, f in enumerate(filas, 1):
         for j, v in enumerate(f, 1):
-            F._celda(ws, fila + i, j, v, formato=F.DINERO if isinstance(v, (int, float)) and abs(v) >= 1 else None)
+            if isinstance(v, str):
+                v = ILLEGAL_CHARACTERS_RE.sub("", v)          # signos invisibles que Excel no acepta
+            formato = ("dd/mm/yyyy" if isinstance(v, (dt.date, dt.datetime)) else
+                       F.DINERO if isinstance(v, (int, float)) and not _NO_ES_DINERO.search(titulos[j - 1]) else None)
+            F._celda(ws, fila + i, j, v, formato=formato)
     F._fin_tabla(ws, fila, len(cab), len(filas), col_fija=1)
 
 
@@ -197,7 +284,7 @@ def armar_excel(carpeta: Path, destino: Path, proyecto=None, compromisos=()) -> 
     reportes = leer_todo(carpeta)
     poa = Path(carpeta) / "Avance POA.json"
     if not reportes and not poa.exists():
-        raise RuntimeError("Todavía no hay reportes financieros bajados: pulse «Traer de SmartGob».")
+        raise RuntimeError("Todavía no hay reportes financieros bajados: pulse «Actualizar SmartGob» (Paso 2).")
     partidas, numeros = partidas_pp(compromisos), numeros_pp(compromisos)
     wb = openpyxl.Workbook()
     wb.remove(wb.active)
@@ -206,7 +293,8 @@ def armar_excel(carpeta: Path, destino: Path, proyecto=None, compromisos=()) -> 
     hojas = []
     usados: set = set()
     for r in reportes:
-        pp = [f for f in r["filas"] if es_pp(_texto_fila(f), partidas, numeros)]
+        pp = [f for f in r["filas"] if es_pp(_texto_fila(f), partidas, numeros, numeros_de_fila(f, r["titulos"], r["nombre"],
+                                                                                               r["anio"]))]
         r["pp"] = pp
         nombre = f"{r['nombre']} {r['anio']}".strip()[:31]
         while nombre in usados:
@@ -235,14 +323,14 @@ def armar_excel(carpeta: Path, destino: Path, proyecto=None, compromisos=()) -> 
         ws = F._hoja(wb, "DONDE ESTA CADA OBRA")
         fila = F._titulo(ws, "Dónde aparece cada obra en los reportes financieros",
                          "Por los números de su certificación, compromiso, contrato o convenio. "
-                         f"{len(sin)} obras no tienen todavía ningún número conocido.", 5)
-        cols = [("Parroquia", "", 16), ("Obra", "", 40), ("Número", "", 22), ("Reporte", "", 26),
+                         f"{len(sin)} obras no tienen todavía ningún número conocido.", 6)
+        cols = [("Parroquia", "", 16), ("Barrio", "", 24), ("Obra", "", 40), ("Número", "", 30), ("Reporte", "", 26),
                 ("Lo que dice la fila", "", 90)]
         F._cabecera(ws, fila, cols)
         for i, d in enumerate(filas, 1):
-            for j, k in enumerate(("parroquia", "obra", "numero", "reporte", "fila"), 1):
-                F._celda(ws, fila + i, j, d[k], negrita=k == "numero")
-        F._fin_tabla(ws, fila, len(cols), len(filas), col_fija=3)
+            for j, k in enumerate(("parroquia", "barrio", "obra", "numero", "reporte", "fila"), 1):
+                F._celda(ws, fila + i, j, ILLEGAL_CHARACTERS_RE.sub("", str(d[k] or "")), negrita=k == "numero")
+        F._fin_tabla(ws, fila, len(cols), len(filas), col_fija=4)
     # una hoja por reporte
     for nombre, r in hojas:
         filas = r["pp"] or r["filas"]

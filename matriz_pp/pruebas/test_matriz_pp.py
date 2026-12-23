@@ -2511,3 +2511,95 @@ def test_tablero_sercop_da_candidatos_y_se_renueva_al_confirmar():
     e.proyecto = _proy([o], {})
     e.version += 1
     assert e.sercop() == {"hay": False, "motivo": "sin_sercop", "obras": []}
+
+
+# ------------------------------------------------------------------ 3.51: revisión de lo último añadido
+def _obra_num(claves=(), codigos=(), ident="A"):
+    from app import finanzas as FZ
+    from app import uniones as U
+    cl = {FZ.clave_numero(c, n): f"{c} {n}" for c, n in claves}
+    co = {U.normalizar(c): c for c in codigos}
+    return {"id": ident, "parroquia": "P", "barrio": "B", "obra": "O", "claves": cl, "codigos": co,
+            "numeros": set(cl.values()) | set(co.values())}
+
+
+def _reporte(nombre, titulos, *filas, anio="2025"):
+    return {"nombre": nombre, "anio": anio, "titulos": titulos, "filas": [list(f) for f in filas]}
+
+
+def test_finanzas_no_confunde_certificacion_compromiso_ni_convenio():
+    from app import finanzas as FZ
+    cert = _reporte("Certificaciones", ["Número", "Descripción", "Monto"],
+                    ["0000051-2025", "otra obra", 512025], ["0000088-2025", "la mía", 10])
+    comp = _reporte("Compromisos", ["Número", "Certificación", "Descripción"],
+                    ["0000051-2025", "0000088-2025", "la mía"], ["0000055-2025", "0000001-2025", "otra"])
+    ref = _reporte("Reformas", ["Número", "Detalle"], ["0000051-2025", "reforma"],
+                   ["0000009-2025", "SUBE EL COMPROMISO: 0000051-2025"])
+    d = _obra_num([(FZ.COMP, "0000051-2025"), (FZ.CERT, "0000088-2025")], ["055-PSM-2025"])
+    v = [(x["reporte"], x["fila"].split()[1]) for x in FZ.donde_esta([d], [cert, comp, ref])]
+    assert sorted(v) == [("Certificaciones 2025", "0000088-2025"), ("Compromisos 2025", "0000051-2025"),
+                         ("Reformas 2025", "0000009-2025")]
+
+
+def test_finanzas_codigos_enteros_y_numero_sin_anio():
+    from app import finanzas as FZ
+    r = _reporte("Compromisos", ["Número", "Descripción"], ["0000041", "SP-048-PSM-2024"],
+                 ["0000042", "DA-UEC-2025-115"], ["0000043", "PAGO DA-UEC-2025-112 PLANILLA 1"])
+    d = _obra_num([(FZ.COMP, "0000041-2025")], ["DA-UEC-2025-112"])
+    assert [x["fila"][8:15] for x in FZ.donde_esta([d], [r])] == ["0000041", "0000043"]
+    assert not FZ.donde_esta([_obra_num([(FZ.COMP, "0000041-2024")])], [r])      # otro año, otro compromiso
+    assert len(FZ.donde_esta([_obra_num([], ["SP-048-PSM-2024"])], [r])) == 1
+    assert not FZ.donde_esta([_obra_num([], ["048-PSM-2024"])], [r])             # servicio SP no es convenio
+
+
+def test_finanzas_formatos_del_excel():
+    import datetime as _dt
+    from app import finanzas as FZ
+    wb = openpyxl.Workbook()
+    FZ._hoja_tabla(wb, "X", "t", "s", ["Año", "Fecha", "Monto", "Detalle"],
+                   [[2025, _dt.datetime(2025, 3, 1), 0.5, "malo\x0bfin", "sobra"]])
+    f = next(f for f in wb["X"].iter_rows() if f[0].value == 2025)
+    assert f[0].number_format == "General" and f[1].number_format == "dd/mm/yyyy" and "$" in f[2].number_format
+    assert f[3].value == "malofin"
+
+
+def test_finanzas_anio_cerrado_bajado_antes_de_terminar_se_renueva(tmp_path, monkeypatch):
+    import os
+    import time as _t
+    from app import smartgob
+    monkeypatch.setattr(smartgob, "carpeta", lambda: tmp_path)
+    anio = str(int(_t.strftime("%Y")) - 1)
+    x = smartgob.ruta_finanzas(smartgob.OTROS_REPORTES[0][1], anio)
+    x.write_bytes(b"PK")
+    nombres = lambda: {n for _a, _p, n in smartgob.finanzas_pendientes([anio])}  # noqa: E731
+    assert smartgob.OTROS_REPORTES[0][1] not in nombres()
+    mitad = _t.mktime((int(anio), 6, 1, 0, 0, 0, 0, 0, -1))
+    os.utime(x, (mitad, mitad))
+    assert smartgob.OTROS_REPORTES[0][1] in nombres()
+
+
+def test_sercop_no_propone_solo_por_parroquia_y_sector_y_recuerda_puntajes(monkeypatch):
+    from app import buscar_sercop as BS
+    o = _obra("SAN FRANCISCO", 12, "YACUCALLE", "Adecuación de aceras de la calle Obispo Mosquera", {2026: 10000})
+    p = _proy([o], {
+        "MCO-GADMI-2026-001": {"descripcion": "ASFALTADO DE LA AVENIDA TEODORO GOMEZ PARROQUIA SAN FRANCISCO"},
+        "MCO-GADMI-2026-002": {"descripcion": "ACERAS CALLE OBISPO MOSQUERA PARROQUIA SAN FRANCISCO"}})
+    uno = BS.buscar(p, confirmadas={})
+    assert [c["proceso"] for c in uno[0]["candidatos"]] == ["MCO-GADMI-2026-002"]
+    monkeypatch.setattr(BS, "puntuar", lambda *a: 1 / 0)                 # la segunda vez no compara otra vez
+    k = uno[0]["candidatos"][0]["clave"]
+    assert BS.buscar(p, confirmadas={k: {"respuesta": "si"}})[0]["elegida"] == "MCO-GADMI-2026-002"
+    assert BS.buscar(p, confirmadas={k: {"respuesta": "no"}})[0]["candidatos"] == []
+
+
+def test_revisar_proceso_escrito_solo_cuenta_si_esta_en_la_lista_del_sercop():
+    from app import sin_rastro
+    a = _obra("SAN FRANCISCO", 12, "YACUCALLE", "Aceras", {2026: 10})
+    b = _obra("SAN FRANCISCO", 13, "ROMERILLO", "Casa", {2026: 10})
+    filas = [{"id": o.id, "parroquia": o.parroquia, "obra": o.obra, "anio": 2026, "valor": 10, "proceso": c}
+             for o, c in ((a, "MCO-GADMI-2026-001"), (b, "MCO-GADMI-2026-999"))]
+    p = _proy([a, b], {"MCO-GADMI-2026-001": {"descripcion": "ACERAS"}}, filas)
+    r = {f["obra"].fila: f for f in sin_rastro.revisar(p, [])["filas"]}
+    assert r[12]["veredicto"] == sin_rastro.BIEN and r[12]["celdas"][0]["fuentes"] == ["SERCOP: MCO-GADMI-2026-001"]
+    assert r[13]["veredicto"] == sin_rastro.REVISAR and "no está en la lista" in r[13]["motivos"][0]
+    assert r[13]["celdas"][0]["fuentes"] == []

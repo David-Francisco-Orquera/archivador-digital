@@ -7,7 +7,7 @@
   DA-UEC-226-125 en SmartGob y DA-UEC-2026-125 en su matriz). Se muestra, pero nunca quita una obra.
 - Si usted dijo que NO es esa obra, la unión no se vuelve a proponer.
 
-Lo que usted responde se guarda en Documentos\\MatrizPP\\datos\\uniones_confirmadas.json (en su PC).
+Lo que usted responde se guarda en Documentos\\Matriz PP\\datos\\uniones_confirmadas.json (en su PC).
 """
 from __future__ import annotations
 

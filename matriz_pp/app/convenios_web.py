@@ -687,7 +687,7 @@ def _ficha_y_pdf(b: "Busqueda", c: dict, inicio, *_viejos) -> dict:
 
 
 def _bitacora(texto: str) -> None:
-    """Lo que pasó con cada PDF, para saber dónde falla (Documentos\\MatrizPP\\Convenios\\bitacora PDF.txt)."""
+    """Lo que pasó con cada PDF, para saber dónde falla (Documentos\\Matriz PP\\Convenios\\bitacora PDF.txt)."""
     try:
         with open(carpeta() / "bitacora PDF.txt", "a", encoding="utf-8") as fh:
             fh.write(f"{dt.datetime.now():%Y-%m-%d %H:%M:%S}  {texto}\n")

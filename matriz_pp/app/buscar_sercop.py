@@ -77,6 +77,12 @@ def raices(texto: str) -> frozenset:
     return frozenset(raiz(w) for w in L.norm(texto).split() if len(w) >= 4 and not w.isdigit() and w not in VACIAS)
 
 
+@lru_cache(maxsize=20_000)
+def _sectores(texto: str) -> frozenset:
+    return frozenset(K.puntajes(texto))
+
+
+@lru_cache(maxsize=20_000)
 def sector(texto: str) -> str:
     s = K.puntajes(texto)
     return max(s, key=s.get) if s else ""
@@ -90,6 +96,7 @@ def _variantes(par: str) -> list[str]:
     return [x for x in v if len(x) >= 4]
 
 
+@lru_cache(maxsize=200_000)
 def _nombra(par: str, texto_norm: str) -> bool:
     return any(re.search(r"\b" + re.escape(x) + r"\b", texto_norm) for x in _variantes(par))
 
@@ -122,6 +129,12 @@ def obras_sin_proceso(p) -> list:
             if o.id not in con and any((L.num(v) or 0) > 0 for v in (o.valores or {}).values())]
 
 
+@lru_cache(maxsize=500)
+def _otras(par: str, todas: tuple) -> tuple:
+    mia = U.parroquia(par)
+    return tuple(x for x in todas if U.parroquia(x) not in mia and mia not in U.parroquia(x))
+
+
 def puntuar(o, codigo: str, s: dict, escritos: set, todas_parroquias: list[str]) -> tuple[int, list[str]]:
     """(puntaje, motivos) de un proceso del SERCOP para una obra. Puntaje 0 = no es candidato."""
     desc = str(s.get("descripcion") or s.get("titulo") or "")
@@ -131,18 +144,16 @@ def puntuar(o, codigo: str, s: dict, escritos: set, todas_parroquias: list[str])
     if anios and a and not (min(anios) - 1 <= a <= max(anios) + 2):
         return 0, []
     nombra = _nombra(o.parroquia, nd)
-    mia = U.parroquia(o.parroquia)
-    otras = [x for x in todas_parroquias if U.parroquia(x) not in mia and mia not in U.parroquia(x)]
-    if not nombra and any(_nombra(x, nd) for x in otras):
+    if not nombra and any(_nombra(x, nd) for x in _otras(o.parroquia, tuple(todas_parroquias))):
         return 0, []                               # nombra otras parroquias y no la suya
     ro, rt, rb = raices(o.obra), raices(desc), raices(o.barrio) - raices(o.parroquia)
     comunes = {w for w in ro if w in rt or (len(w) >= 6 and any(C._casi_igual(w, x) for x in rt))}
     pal = min(1.0, len(comunes) / min(len(ro), 4)) if ro else 0.0
     barrio = 1.0 if rb and rb <= rt else (0.5 if rb & rt else 0.0)
-    if not (nombra or barrio or pal >= 0.5):
+    if not (comunes or barrio):                    # solo misma parroquia y sector no dice qué obra es (3.51)
         return 0, []
     so = sector(o.obra)
-    mismo_sector = bool(so) and so in K.puntajes(desc)
+    mismo_sector = bool(so) and so in _sectores(desc)
     otra = codigo in escritos
     total = sum(L.num(v) or 0 for v in (o.valores or {}).values())
     monto = L.num(s.get("monto")) or 0
@@ -167,6 +178,18 @@ def puntuar(o, codigo: str, s: dict, escritos: set, todas_parroquias: list[str])
     return puntos, motivos
 
 
+def _memoria(p, sercop: dict) -> dict:
+    """Puntajes ya calculados de este proyecto (3.51: decir «Sí» o «No» no vuelve a comparar todo desde cero)."""
+    m = getattr(p, "_puntajes_sercop", None)
+    if m is None or m[0] is not sercop or m[1] != len(sercop):
+        m = (sercop, len(sercop), {})
+        try:
+            p._puntajes_sercop = m
+        except AttributeError:
+            pass
+    return m[2]
+
+
 def buscar(p, confirmadas: dict | None = None, avance=None) -> list[dict]:
     """Una fila por obra sin proceso: sus candidatos del SERCOP (los mejores primero) y lo que usted ya dijo."""
     avance = avance or (lambda i, n, texto: None)
@@ -178,19 +201,27 @@ def buscar(p, confirmadas: dict | None = None, avance=None) -> list[dict]:
     pars = sorted({o.parroquia for o in getattr(p, "obras", None) or []} | set(PARROQUIAS_IBARRA))
     obras = obras_sin_proceso(p)
     out = []
+    puntajes = _memoria(p, sercop)
     for i, o in enumerate(obras, 1):
         if i % 20 == 1 or i == len(obras):
             avance(i, len(obras), "obras buscadas en el SERCOP")
         mias = escritos.get(U.parroquia(o.parroquia), set())
         cands, elegida = [], None
-        for codigo, s in sercop.items():
-            k = clave(o.parroquia, o.obra, codigo)
+        if o.id not in puntajes:
+            puntajes[o.id] = {}
+            for codigo, s in sercop.items():
+                puntos, motivos = puntuar(o, codigo, s, mias, pars)
+                if puntos >= MINIMO:
+                    puntajes[o.id][codigo] = (puntos, motivos)
+        prefijo = clave(o.parroquia, o.obra, "")
+        dichas = {k[len(prefijo):] for k in conf if k.startswith(prefijo) and U.respuesta(conf, k) == "si"}
+        for codigo in list(puntajes[o.id]) + sorted((dichas - set(puntajes[o.id])) & set(sercop)):
+            s = sercop[codigo]
+            k = prefijo + codigo
             resp = U.respuesta(conf, k)
             if resp == "no":
                 continue
-            puntos, motivos = puntuar(o, codigo, s, mias, pars)
-            if resp != "si" and puntos < MINIMO:
-                continue
+            puntos, motivos = puntajes[o.id].get(codigo) or puntuar(o, codigo, s, mias, pars)
             c = {"proceso": codigo, "descripcion": str(s.get("descripcion") or s.get("titulo") or ""),
                  "fecha": str(s.get("fecha") or "")[:10], "monto": L.num(s.get("monto")),
                  "tipo": str(s.get("tipo") or ""), "puntaje": puntos, "por_que": "; ".join(motivos),

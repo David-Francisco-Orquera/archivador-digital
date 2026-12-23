@@ -291,7 +291,7 @@ class Ventana(vq.VentanaBase):
 
         # ---- Paso 4
         lp.addWidget(pantalla.etiqueta("Paso 4 · Sacar los Excel", "paso"))
-        lp.addWidget(pantalla.etiqueta("Quedan en Documentos\\MatrizPP\\Exportados. Son copias: su Excel 1 no se toca.",
+        lp.addWidget(pantalla.etiqueta("Quedan en Documentos\\Matriz PP\\Exportados. Son copias: su Excel 1 no se toca.",
                                        "paso_ayuda"))
         salidas = QGridLayout()
         salidas.setSpacing(12)
@@ -1067,10 +1067,10 @@ class Ventana(vq.VentanaBase):
                     f"{res.get('objetos', 0)} con el objeto (para qué es el dinero).")
             if res.get("sin_pdf"):
                 txt += (f"\n{res['sin_pdf']} PDF no se pudieron leer: se vuelven a intentar la próxima vez. Lo que pasó "
-                        "con cada uno queda en Documentos\\MatrizPP\\Convenios\\bitacora PDF.txt.")
+                        "con cada uno queda en Documentos\\Matriz PP\\Convenios\\bitacora PDF.txt.")
         if res.get("faltan"):
             txt += ("\n\nNo se pudo leer todo:\n- " + "\n- ".join(res["faltan"]) + "\n\nVuelva a pulsar «Traer de "
-                    "la página...». Lo que vio el programa quedó en Documentos\\MatrizPP\\Convenios.")
+                    "la página...». Lo que vio el programa quedó en Documentos\\Matriz PP\\Convenios.")
         despues, self._despues_convenios = getattr(self, "_despues_convenios", None), None
         if despues is not None and self.proy is not None:
             nucleo.aplicar_convenios(self.proy)
@@ -1222,7 +1222,7 @@ class Ventana(vq.VentanaBase):
             self._abrir_archivo(ruta)
             self.aviso(f"Listo. El Excel «{Path(ruta).name}» se está abriendo.\n\nObras para revisar: {r}\n"
                        f"Obras que no aparecen en ningún lado: {n}\nEstán en las fuentes y no en su matriz: "
-                       f"{len(res['fuera'])}\n\nSi no se abre, está en Documentos\\MatrizPP\\Exportados.")
+                       f"{len(res['fuera'])}\n\nSi no se abre, está en Documentos\\Matriz PP\\Exportados.")
         self.en_segundo_plano(trabajo, al_terminar=listo, al_fallar=fallo)
         self.estado.setText("Revisando su matriz... al terminar se abre el Excel.")
 

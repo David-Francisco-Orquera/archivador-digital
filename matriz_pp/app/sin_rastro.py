@@ -67,7 +67,7 @@ def _anio_de(x: dict) -> str:
 
 
 def _finanzas(p, compromisos, avisos=None) -> tuple[dict, bool]:
-    """(parroquia, obra) -> [«Compromisos 2025», ...] según los reportes financieros bajados; ¿hay reportes?"""
+    """id de la obra -> [«Compromisos 2025», ...] según los reportes financieros bajados; ¿hay reportes?"""
     try:
         from . import finanzas as FZ
         from . import smartgob as SG
@@ -77,7 +77,7 @@ def _finanzas(p, compromisos, avisos=None) -> tuple[dict, bool]:
         reportes = FZ.leer_todo(carpeta)
         out: dict = {}
         for d in FZ.donde_esta(FZ.codigos_por_obra(p, compromisos), reportes):
-            lista = out.setdefault((d["parroquia"], d["obra"]), [])
+            lista = out.setdefault(d["id"], [])
             if d["reporte"] not in lista:
                 lista.append(d["reporte"])
         return out, True
@@ -104,7 +104,7 @@ def _por_obra_y_anio(p, compromisos) -> dict:
     return out
 
 
-def celdas(o, q: list, c: list, sg_anio: dict, fin: list) -> list[dict]:
+def celdas(o, q: list, c: list, sg_anio: dict, fin: list, sercop: dict | None = None) -> list[dict]:
     """Cada celda con valor de la obra y qué fuente la respalda ese año."""
     out = []
     for a, v in sorted((o.valores or {}).items()):
@@ -124,6 +124,8 @@ def celdas(o, q: list, c: list, sg_anio: dict, fin: list) -> list[dict]:
         nf = [r for r in fin if r.endswith(a)]
         if nf:
             fuentes.append(f"Reportes financieros: {', '.join(nf)}")
+        if (sercop or {}).get(a):
+            fuentes.append(f"SERCOP: {', '.join(sercop[a][:3])}")
         col = (o.col_valor or {}).get(a) or (o.col_valor or {}).get(int(a)) if a.isdigit() else None
         out.append({"hoja": o.hoja, "celda": f"{get_column_letter(col)}{o.fila}" if col else f"fila {o.fila}",
                     "anio": a, "valor": round(valor, 2), "fuentes": fuentes})
@@ -156,17 +158,21 @@ def revisar(p, archivos_smartgob=None, avisos: list | None = None, avance=None) 
                 "smartgob": bool(compromisos), "finanzas": hay_fin, "sercop": bool(getattr(p, "sercop", None))}
     avance(0, 0, "Revisar mi matriz: buscando en el SERCOP las obras sin proceso...")
     try:
-        candidatos = BS.buscar(p, conf)
+        candidatos = BS.buscar(p, conf, avance)
     except Exception as e:  # noqa: BLE001
         candidatos = []
         if avisos is not None:
             avisos.append(f"No se pudo buscar en el SERCOP: {e}")
     por_id = {x["id"]: x for x in candidatos}
     escritos: dict[str, list] = {}
+    lista_sercop = getattr(p, "sercop", None) or {}
+    sercop_anio: dict[str, dict] = {}                # obra -> {año: procesos que SÍ están en la lista del SERCOP}
     for fl in getattr(p, "filas", None) or []:
         for x in str(fl.get("proceso") or "").split(","):
             if x.strip() and x.strip() not in escritos.setdefault(fl["id"], []):
                 escritos[fl["id"]].append(x.strip())
+            if x.strip() in lista_sercop and (L.num(fl.get("valor")) or 0):
+                sercop_anio.setdefault(fl["id"], {}).setdefault(str(fl.get("anio")), []).append(x.strip())
     filas = []
     for k, o in enumerate(obras, 1):
         if k % 10 == 1 or k == len(obras):
@@ -200,15 +206,26 @@ def revisar(p, archivos_smartgob=None, avisos: list | None = None, avance=None) 
             motivos.append(f"SmartGob: unida solo por {sg.como}; confírmela en el tablero (Obras)")
         if sg_no_revisado and not q and not c:
             motivos.append("No aparece en Quipux ni en convenios; en SmartGob no se revisó (su parroquia no se bajó)")
-        f_obra = fin.get((o.parroquia, o.obra), [])
+        f_obra = fin.get(o.id, [])
         bs = por_id.get(o.id)
-        en_sercop = bool(escritos.get(o.id)) or bool(bs and bs["elegida"])
-        txt_sercop = ", ".join(escritos.get(o.id, [])) or (BS.texto_para_revision(bs) if bs else "")
-        if bs and not bs["elegida"] and bs["candidatos"]:
+        # un código escrito en la matriz solo prueba algo si ese proceso está de verdad en la lista del SERCOP (3.51)
+        mios = escritos.get(o.id, [])
+        en_lista = [x for x in mios if x in lista_sercop]
+        en_sercop = bool(en_lista) or bool(bs and bs["elegida"])
+        txt_sercop = ", ".join(x if x in lista_sercop else f"{x} (escrito en su matriz; no está en la lista bajada)"
+                               for x in mios) or (BS.texto_para_revision(bs) if bs else "")
+        en_otra = bool(q or c or en_sg or sg_no_revisado or f_obra or en_sercop)
+        if mios and not en_otra:
+            motivos.append(f"El único dato es el proceso escrito en su matriz ({', '.join(mios[:3])}) y "
+                           + ("no está en la lista del SERCOP que se bajó" if lista_sercop
+                              else "todavía no se bajó la lista del SERCOP para comprobarlo"))
+        # un parecido fuerte se avisa, pero no vuelve dudosa a una obra que cuadra: es una pista, no un error
+        pistas = []
+        if bs and not bs["elegida"] and bs["candidatos"] and bs["candidatos"][0]["puntaje"] >= BS.FUERTE:
             c0 = bs["candidatos"][0]
-            motivos.append(f"Posible en el SERCOP: {c0['proceso']} ({c0['puntaje']} puntos: {c0['por_que']}); "
+            pistas.append(f"Posible en el SERCOP: {c0['proceso']} ({c0['puntaje']} puntos: {c0['por_que']}); "
                            "confírmelo en el tablero (SERCOP)")
-        ninguno = not q and not c and not en_sg and not sg_no_revisado and not f_obra and not en_sercop
+        ninguno = not en_otra and not mios
         filas.append({
             "obra": o, "quipux": [x.get("numero", "") for x in q], "convenios": [x.get("codigo") or
                                                                               (x.get("titulo") or "")[:40] for x in c],
@@ -216,8 +233,9 @@ def revisar(p, archivos_smartgob=None, avisos: list | None = None, avance=None) 
                         ("No se revisó (su parroquia no se bajó)" if sg_no_revisado else ""),
             "total": round(total, 2),
             "anios": ", ".join(str(a) for a, v in sorted(valores.items()) if v),
-            "finanzas": f_obra, "sercop": txt_sercop, "celdas": celdas(o, q, c, sg_anio.get((o.parroquia, o.obra), {}), f_obra),
-            "ninguno": ninguno, "motivos": motivos,
+            "finanzas": f_obra, "sercop": txt_sercop, "celdas": celdas(o, q, c, sg_anio.get((o.parroquia, o.obra), {}), f_obra,
+                                                                       sercop_anio.get(o.id)),
+            "ninguno": ninguno, "motivos": motivos, "pistas": pistas,
             "veredicto": NADA if ninguno else (REVISAR if motivos else BIEN),
         })
     return {"filas": filas, "revisado": revisado, "fuera": fuera_de_la_matriz(p, compromisos),
@@ -272,7 +290,7 @@ COLS = [("Veredicto", "veredicto", 14), ("Qué revisar", "motivos", 60), ("Parro
 
 def _fila_excel(r: dict, rev: dict) -> dict:
     o = r["obra"]
-    return {"veredicto": r["veredicto"], "motivos": "; ".join(r["motivos"]), "parroquia": o.parroquia, "hoja": o.hoja, "fila": o.fila, "barrio": o.barrio, "obra": o.obra,
+    return {"veredicto": r["veredicto"], "motivos": "; ".join(r["motivos"] + r.get("pistas", [])), "parroquia": o.parroquia, "hoja": o.hoja, "fila": o.fila, "barrio": o.barrio, "obra": o.obra,
             "anios": r["anios"], "total": r["total"], "quipux": _si_no(r["quipux"], rev["quipux"]),
             "convenios": _si_no(r["convenios"], rev["convenios"]), "smartgob": _si_no(r["smartgob"], rev["smartgob"]),
             "finanzas": _si_no(r.get("finanzas"), rev.get("finanzas", False)),

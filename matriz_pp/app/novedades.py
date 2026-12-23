@@ -2,7 +2,7 @@
 
 Usted marca cuáles se agregan; al «Exportar Excel» la copia de la matriz sale con esas líneas en la OBSERVACIÓN del
 año de la obra (celda en celeste = agregado por Matriz PP) y una hoja NOVEDADES con lo agregado. Sus Excel
-originales nunca se tocan. Las decisiones (agregar / no agregar) se guardan en Documentos\\MatrizPP\\novedades.json,
+originales nunca se tocan. Las decisiones (agregar / no agregar) se guardan en Documentos\\Matriz PP\\novedades.json,
 así la próxima vez el programa le muestra solo lo NUEVO.
 
 No se cambia ningún valor ni fórmula de la matriz: solo se agrega texto en observaciones.
