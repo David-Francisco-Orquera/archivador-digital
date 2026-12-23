@@ -27,14 +27,16 @@ from gui.herramientas_comun import abrir, mostrar_en_carpeta
 MAX_HOJAS_VISTA = 25          # hojas que se dibujan (el resto: botón Abrir)
 _IMAGENES = (".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".gif")
 
-PENDIENTES = ("revisar", "No es", "No encontrado", "No hallado")
+PENDIENTES = ("revisar", "No es", "No encontrado", "No hallado", "Solo citado")
+CON_AVISO = "aviso"       # no es un estado: filas del índice cuyo monto o tipo parece mal
 FILTROS = (
     ("Pendientes: para revisar y no encontrados", PENDIENTES),
     ("Todos", None),
     ("Para revisar (amarillo)", ("revisar",)),
-    ("No es el documento / no encontrados", ("No es", "No encontrado", "No hallado")),
+    ("No es el documento / no encontrados", ("No es", "No encontrado", "No hallado", "Solo citado", "Sin texto")),
     ("Físicos", ("Físico",)),
     ("Entregados sin observación", ("Copiado", "Extraído")),
+    ("Con aviso: la fila del índice parece mal", CON_AVISO),
 )
 
 
@@ -64,7 +66,11 @@ def hojasComoImagen(ruta: Path, ancho: int, maximo: int = MAX_HOJAS_VISTA) -> tu
 def textoParaClaude(x, comentario: str = "") -> str:
     """Lo que David copia y pega en el chat junto con el archivo."""
     partes = [f"Fila {x.entrada.numero} del índice: «{x.entrada.documento}»",
-              f"Estado: {x.estado}"]
+              f"Estado: {x.estadoTexto}"]
+    if x.motivo:
+        partes.append(x.motivo)
+    if x.aviso:
+        partes.append(f"Aviso sobre el índice: {x.aviso}")
     if x.destino:
         partes.append(f"Archivo entregado: {x.destino.name}")
     if x.origen:
@@ -90,6 +96,8 @@ class VistaEntrega(QDialog):
         self.visibles: list = []
         self.colores = colores
         self.carpeta = carpeta
+        if memoria is not None:
+            memoria.usarIndice(self.convenio, list(dict.fromkeys(x.entrada.documento for x in self.todos)))
         self._comentarios: dict[int, str] = {}
         self.aplicar = False            # True: cerrar y rehacer la entrega con lo decidido
         self.documento_actual = None    # el resultado que se veía al cerrar
@@ -189,17 +197,21 @@ class VistaEntrega(QDialog):
         self.b_no = QPushButton("✗ &No es este")
         self.b_no.setToolTip("Ese archivo no se volverá a usar para esta fila del índice.")
         self.b_otro = QPushButton("Usar &otro archivo…")
-        self.b_otro.setToolTip("Elija usted el archivo que es este documento.")
+        self.b_otro.setToolTip("Elija usted el archivo que es este documento. Si está partido, marque varios.")
         self.b_si.clicked.connect(lambda: self._decidir("si"))
         self.b_no.clicked.connect(lambda: self._decidir("no"))
         self.b_otro.clicked.connect(self._usarOtro)
+        self.b_parte = QPushButton("+ Otra &parte…")
+        self.b_parte.setToolTip("El documento está partido: suma otro archivo a esta fila "
+                                "(p. ej. la hoja de firmas).")
+        self.b_parte.clicked.connect(self._sumarParte)
         # «No aplica» (David 2026-12-22): el convenio no prevé ese documento; no pide archivo y
         # guarda «Su observación» junto con el estado. Pulsarlo otra vez lo quita.
         self.b_na = QPushButton("No &aplica")
         self.b_na.setToolTip("Este convenio no prevé ese documento: deja de contar como pendiente "
                              "y como faltante. Lo que escriba en «Su observación» se guarda con él.")
         self.b_na.clicked.connect(self._noAplica)
-        for b in (self.b_si, self.b_no, self.b_na, self.b_otro):
+        for b in (self.b_si, self.b_no, self.b_na, self.b_otro, self.b_parte):
             fila_dec.addWidget(b)
         fila_dec.addSpacing(16)
         self.lbl_cand = QLabel("Parecidos:")
@@ -256,15 +268,16 @@ class VistaEntrega(QDialog):
     # ------------------------------------------------------------------ lista
     def _llenar(self):
         claves = FILTROS[self.filtro.currentIndex()][1]
-        self.visibles = [x for x in self.todos
-                         if claves is None or any(k in x.estado for k in claves)]
+        self.visibles = [x for x in self.todos if (bool(x.aviso) if claves == CON_AVISO else
+                         claves is None or any(k in x.estado for k in claves))]
         if claves == ("Copiado", "Extraído"):
             self.visibles = [x for x in self.visibles if "revisar" not in x.estado]
         self.lista.setRowCount(0)
         for x in self.visibles:
             i = self.lista.rowCount()
             self.lista.insertRow(i)
-            estado = x.estado + (" · " + self._decididos[id(x)] if id(x) in self._decididos else "")
+            estado = (("⚠ " if x.aviso else "") + x.estadoTexto
+                      + (" · " + self._decididos[id(x)] if id(x) in self._decididos else ""))
             for c, val in enumerate([x.entrada.numero, x.entrada.documento, estado]):
                 it = QTableWidgetItem(str(val))
                 it.setToolTip(str(val))
@@ -316,9 +329,11 @@ class VistaEntrega(QDialog):
             return
         color = self.colores.get(x.estado, "#333")
         self.lbl_doc.setText(f"<b>{x.entrada.numero}.</b> {x.entrada.documento}"
-                             f"<br><span style='color:{color}'><b>{x.estado}</b></span>"
+                             f"<br><span style='color:{color}'><b>{x.estadoTexto}</b></span>"
                              + (f" · citado en el informe: {x.citado}" if x.citado else ""))
-        self.lbl_obs.setText(x.observacion or "Sin observaciones del programa.")
+        self.lbl_obs.setText("\n".join(t for t in (
+            f"⚠ La fila del índice parece mal: {x.aviso}" if x.aviso else "", x.motivo, x.observacion) if t)
+            or "Sin observaciones del programa.")
         self.e_comentario.setText(self._comentarios.get(id(x), ""))
         if not x.destino or not Path(x.destino).exists():
             self.lbl_archivo.setText("No hay archivo en la entrega para este documento."
@@ -392,10 +407,11 @@ class VistaEntrega(QDialog):
     # ------------------------------------------------ lo que el programa aprende
     def _mostrarDecision(self, x):
         hay = x is not None and self.memoria is not None
-        es_falta = hay and x.estado.startswith(("No encontrado", "No hallado", "No es"))
+        es_falta = hay and x.estado.startswith(("No encontrado", "No hallado", "No es", "Solo citado", "Sin texto"))
         self.b_si.setEnabled(bool(hay and x.origen and not es_falta))
         self.b_no.setEnabled(bool(hay and x.origen))
         self.b_otro.setEnabled(bool(hay))
+        self.b_parte.setEnabled(bool(hay))
         self.b_na.setEnabled(bool(hay))
         self.b_na.setText("Quitar «No &aplica»" if hay and self.memoria.noAplica(
             self.convenio, x.entrada.documento) else "No &aplica")
@@ -446,7 +462,7 @@ class VistaEntrega(QDialog):
         fila = self.lista.currentRow()
         it = self.lista.item(fila, 2)
         if it is not None:
-            it.setText(f"{x.estado} · {texto}")
+            it.setText(f"{x.estadoTexto} · {texto}")
         self._mostrarDecision(x)
         self.b_aplicar.setEnabled(True)
         # sigue solo con el próximo documento (deja ver el ✓ un momento)
@@ -495,7 +511,30 @@ class VistaEntrega(QDialog):
         if x is None:
             return
         inicio = str(self.carpeta.parent) if self.carpeta else ""
-        ruta, _ = QFileDialog.getOpenFileName(self, f"Archivo para: {x.entrada.documento[:80]}",
-                                              inicio, "Documentos (*.pdf *.docx *.xlsx *.jpg *.png);;Todos (*.*)")
-        if ruta:
-            self._guardar(x, "usar", Path(ruta), f"usar «{Path(ruta).name}»")
+        rutas, _ = QFileDialog.getOpenFileNames(self, f"Archivo para: {x.entrada.documento[:80]}", inicio,
+                                                "Documentos (*.pdf *.docx *.xlsx *.jpg *.png);;Todos (*.*)")
+        if rutas and self._guardar(x, "usar", Path(rutas[0]), f"usar «{Path(rutas[0]).name}»"):
+            for r in rutas[1:]:
+                self._guardar(x, "parte", Path(r), f"usar {len(rutas)} archivos")
+
+    def _sumarParte(self):
+        """Otro archivo del MISMO documento: se queda el que ya tiene la fila y se suma este."""
+        x = self._actual()
+        if x is None or self.memoria is None:
+            return
+        rutas, _ = QFileDialog.getOpenFileNames(
+            self, f"Otra parte de: {x.entrada.documento[:80]}", str(self.carpeta.parent) if self.carpeta else "",
+            "Documentos (*.pdf *.docx *.xlsx *.jpg *.png);;Todos (*.*)")
+        if rutas:
+            self._guardarPartes(x, [Path(r) for r in rutas])
+
+    def _guardarPartes(self, x, rutas: list[Path]) -> None:
+        nuevas = list(rutas)
+        if not self.memoria.elegido(self.convenio, x.entrada.documento):
+            # lo que el programa ya entregó en la fila es la primera parte
+            nuevas = [Path(y.origen) for y in self.todos if y.entrada is x.entrada and y.destino
+                      and y.origen and Path(y.origen).exists()
+                      and y.estado.startswith(("Copiado", "Extraído"))] + nuevas
+        for r in dict.fromkeys(nuevas):
+            if not self._guardar(x, "parte", r, f"+ {', '.join(p.name for p in rutas)}"):
+                return

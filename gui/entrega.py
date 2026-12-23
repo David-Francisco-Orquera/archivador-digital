@@ -18,14 +18,14 @@ from config.cargador import cargarConfig
 from ocr.memoria_ocr import rutaCache
 from gui.herramientas_comun import guardar_json, leer_json, ponerTexto, rutaPaso
 
-from salida.entrega import (CITA_INDIRECTA, ESTADOS_ORDEN, EXTRAIDO, EXTRAIDO_REVISAR, FISICO, NO_ADENTRO, NO_APLICA,
+from salida.entrega import (SIN_TEXTO, SOLO_CITADO, CITA_INDIRECTA, ESTADOS_ORDEN, EXTRAIDO, EXTRAIDO_REVISAR, FISICO, NO_ADENTRO, NO_APLICA,
                             NO_COINCIDE,
                             EntregaDetenida, crearEntrega, leerIndice, nombreSugerido, resumenFinal, revisionAnterior,
                             textoAvance)
 
 COLOR = {"Copiado": "#2E7D32", "Copiado - revisar": "#EF6C00", "No encontrado": "#C62828",
          FISICO: "#1565C0", EXTRAIDO: "#2E7D32", EXTRAIDO_REVISAR: "#EF6C00",
-         NO_ADENTRO: "#C62828", NO_COINCIDE: "#C62828", CITA_INDIRECTA: "#616161", NO_APLICA: "#616161"}
+         NO_ADENTRO: "#C62828", NO_COINCIDE: "#C62828", SOLO_CITADO: "#C62828", SIN_TEXTO: "#C62828", CITA_INDIRECTA: "#616161", NO_APLICA: "#616161"}
 
 
 def _boton(texto: str, principal: bool = False) -> QPushButton:
@@ -533,11 +533,11 @@ class PantallaEntrega(QWidget):
         for x in filas:
             i = self.tabla.rowCount()
             self.tabla.insertRow(i)
-            valores = [x.entrada.numero, x.entrada.documento, x.estado,
+            valores = [x.entrada.numero, x.entrada.documento, x.estadoTexto,
                        x.destino.name if x.destino else x.pedido.nombre,
                        " ".join(y for y in ("NUEVO: antes faltaba, se encontró ahora."
                                             if id(x) in nuevos else "", x.observacion, f"Citado en el informe: {x.citado}."
-                                            if x.citado else "") if y)]
+                                            if x.citado else "", f"AVISO sobre el índice: {x.aviso}" if x.aviso else "") if y)]
             for c, val in enumerate(valores):
                 it = QTableWidgetItem(val)
                 it.setToolTip(val if c != 3 or not x.origen else f"Copiado desde: {x.origen}")

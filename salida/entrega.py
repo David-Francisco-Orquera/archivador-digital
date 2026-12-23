@@ -36,8 +36,10 @@ EXTRAIDO_REVISAR = "Extraído - revisar"
 NO_ADENTRO = "No hallado dentro del PDF"
 CITA_INDIRECTA = "Cita indirecta"   # lo cita otro documento: no hay que conseguirlo (David 2026-12-14)
 NO_COINCIDE = "No es el documento"   # las hojas halladas son otra cosa (p. ej. comprobantes en vez del acta)
+SOLO_CITADO = "Solo citado en"   # principal que falta: otro lo nombra, pero sigue pendiente (2026-12-23)
+SIN_TEXTO = "Sin texto, revisar a mano"   # el PDF que podría ser no se pudo leer (ni con OCR)
 NO_APLICA = "No aplica"   # David lo marcó en la revisión: este convenio no lo prevé (2026-12-22)
-ESTADOS_ORDEN = {"No encontrado": 0, NO_COINCIDE: 1, NO_ADENTRO: 1, FISICO: 2, CITA_INDIRECTA: 2,
+ESTADOS_ORDEN = {"No encontrado": 0, SIN_TEXTO: 0, SOLO_CITADO: 1, NO_COINCIDE: 1, NO_ADENTRO: 1, FISICO: 2, CITA_INDIRECTA: 2,
                  NO_APLICA: 2,
                  "Copiado - revisar": 3,
                  EXTRAIDO_REVISAR: 4, "Copiado": 5, EXTRAIDO: 6}
@@ -87,6 +89,13 @@ class Resultado:
     citado: str = ""  # numerales del informe final que citan este documento
     candidatos: list = field(default_factory=list)  # salida/candidatos.Candidato (no encontrados)
     hojas: list | None = None  # hojas (0-based) del origen que se sacaron; None = archivo entero
+    detalle: str = ""   # SOLO_CITADO: «archivo.pdf, hoja 3»; SIN_TEXTO: el archivo
+    motivo: str = ""    # qué se buscó, qué se encontró y en qué hoja
+    aviso: str = ""     # la FILA del índice parece mal (monto o tipo): solo se avisa
+
+    @property
+    def estadoTexto(self) -> str:
+        return f"{self.estado}: {self.detalle}" if self.detalle else self.estado
 
 
 # ============================================================ utilidades nombre
@@ -423,6 +432,8 @@ class Buscador:
         self.convenio_pal: set[str] = set()   # palabras del código del convenio (029, gpi, ps…)
         # número del convenio y montos del índice: reconocen sus hojas en un reporte del banco
         self.datos_convenio: list[tuple[str, str]] = []
+        self.lector = None                 # para comparar por contenido los que se llaman igual
+        self.titulos: dict = {}            # fila -> lo hallado por título (_porTitulo)
 
     def candidatos(self, pedido: Pedido) -> tuple[list[Path], str]:
         """(rutas distintas en contenido, tipo de coincidencia: exacta|tolerante|parecida|'')"""
@@ -449,11 +460,14 @@ class Buscador:
         # quitar copias del mismo documento: contenido identico, o mismo nombre y
         # mismas paginas (el mismo escaneo procesado dos veces). Gana la primera
         # carpeta elegida.
+        # (mismo nombre y páginas pero texto claramente distinto NO es copia: son dos documentos)
         unicos, vistos = [], set()
         for p in sorted(exactos, key=lambda x: self.orden[x]):
             h = _huella(p, self.huellas)
             n = _paginas(p, self.npags)
-            if h in vistos or (n is not None and ("pag", p.name.lower(), n) in vistos):
+            if h in vistos or (n is not None and ("pag", p.name.lower(), n) in vistos and not all(
+                    _claramenteDistintos(p, u, self.lector) for u in unicos
+                    if u.name.lower() == p.name.lower() and _paginas(u, self.npags) == n)):
                 continue
             vistos.add(h)
             if n is not None:
@@ -677,6 +691,17 @@ def _palabrasHoja(texto: str) -> frozenset:
     return frozenset(w for w in normalizar(texto).split("_") if len(w) >= 3 and not w.isdigit())
 
 
+def _claramenteDistintos(a: Path, b: Path, lector) -> bool:
+    """Los dos PDF se leen y su primera hoja no se parece en nada."""
+    if lector is None or a.suffix.lower() != ".pdf":
+        return False
+    ta, tb = lector.hojas(a, [0]), lector.hojas(b, [0])
+    if not ta or not tb:
+        return False
+    x, y = _palabrasHoja(ta[0][0]), _palabrasHoja(tb[0][0])
+    return len(x) >= 12 and len(y) >= 12 and len(x & y) / len(x | y) < 0.25
+
+
 def _contenidoEn(chico: Path, grande: Path, buscador: "Buscador", lector: LectorGrandes) -> bool:
     """True si (casi) todas las hojas de `chico` estan tambien en `grande` (mismo documento,
     uno con mas hojas o escaneado otra vez). Compara el texto de cada hoja."""
@@ -814,6 +839,11 @@ def _noHallado(ent: EntradaIndice, convenio: str) -> str:
     from salida import extraer_documento as ed
     b = ed.preparar(ent.documento, ent.fecha, excluir=[convenio])
     que = [b.mostrar(k) for k in b.codigos + b.numeros]
+    from salida.titulo_documento import palabrasTitulo
+    if not que and palabrasTitulo(ent.documento):
+        return ("El índice no nombra un archivo ni da un número. Se buscó por su título dentro de TODOS los "
+                "PDF de las carpetas y ninguno lo lleva. Si lo tiene, use «Usar otro archivo…» en la revisión "
+                "o póngalo en la carpeta de entrega y pulse «Actualizar carpeta».")
     if not que:
         return ("El índice no nombra un archivo ni da un número para buscarlo (p. ej. una "
                 "consulta en un portal): no hay nada que copiar.")
@@ -1023,6 +1053,212 @@ def _obsPorDatos(halladas: list[tuple[int, str]], textos: list[str], p: Path):
                           f"«{p.name}». Revise que sea el documento.")
 
 
+def _pdfsDeRespaldo(buscador: "Buscador") -> list[Path]:
+    """PDF donde se busca: sin los vetados de la fila ni las carpetas de entregas anteriores."""
+    return [p for _, p in buscador.por_ext.get("pdf", []) if p not in buscador.vetados and (
+            p in buscador.manuales or not any(_CARPETAS_SALIDA.match(x) for x in p.parent.parts))]
+
+
+def _hallazgosPorTitulo(ent: EntradaIndice, buscador: "Buscador", lector: LectorGrandes,
+                        convenio: str) -> list:
+    """Todos los PDF que LLEVAN el título que pide la fila, el mejor respaldado primero y sin copias
+    del mismo documento (salida/titulo_documento)."""
+    from salida import extraer_documento as ed
+    from salida import titulo_documento as td
+    if not td.palabrasTitulo(ent.documento):
+        return []
+    clave = (ent.documento, ent.fecha, frozenset(buscador.vetados))
+    if clave in buscador.titulos:
+        return buscador.titulos[clave]
+    hallados, vistos = [], set()
+    for p in sorted(_pdfsDeRespaldo(buscador), key=lambda x: buscador.orden[x]):
+        try:
+            h = _huella(p, buscador.huellas)
+        except OSError:
+            continue
+        if h in vistos:
+            continue
+        vistos.add(h)
+        try:
+            textos = [t for t, _ in lector._leer(p)]
+        except EntregaDetenida:
+            raise
+        except Exception:
+            continue          # dañado o sin OCR: se informa aparte
+        if ed.esTrabajoPropio(p.name, textos[0] if textos else "") and \
+                not ed.pideTrabajoPropio(ent.documento):
+            continue
+        x = td.hallarEnPdf(ent.documento, ent.fecha, convenio, p, textos)
+        if x is not None:
+            hallados.append(x)
+    hallados.sort(key=lambda x: (not any(a.startswith("su fecha") for a in x.apoyos), -len(x.apoyos),
+                                 x.pdf not in buscador.manuales, x.hojas[0] > 0, -len(x.hojas),
+                                 buscador.orden[x.pdf]))
+    unicos: list = []
+    for x in hallados:       # otro escaneo del mismo documento no es una duda
+        if not any(len(x.hojas) == x.total and len(u.hojas) == u.total
+                   and _contenidoEn(x.pdf, u.pdf, buscador, lector) for u in unicos):
+            unicos.append(x)
+    buscador.titulos[clave] = unicos
+    return unicos
+
+
+def _porTitulo(ent: EntradaIndice, buscador: "Buscador", lector: LectorGrandes, convenio: str,
+               excluir: Path | None = None):
+    """Fila SIN número: el PDF que lleva su título, se llame como se llame (David 2026-12-23).
+    (pdf, hojas|None, seguro, obs) o None. Seguro solo si además trae la fecha del índice (o, si el
+    índice no da fecha, el número del convenio) y no hay otro igual de bueno; el monto no decide."""
+    hallados = [x for x in _hallazgosPorTitulo(ent, buscador, lector, convenio) if x.pdf != excluir]
+    if not hallados:
+        return None
+    x = hallados[0]
+    con_fecha = any(a.startswith("su fecha") for a in x.apoyos)
+    rivales = [y for y in hallados[1:] if len(y.apoyos) >= len(x.apoyos)
+               and any(a.startswith("su fecha") for a in y.apoyos) == con_fecha]
+    seguro = not rivales and (con_fecha if ent.fecha else bool(x.apoyos) and not x.hojas[0])
+    obs = f"Se halló por su contenido: {x.donde()}, lleva el título «{x.titulo[:90]}»"
+    if x.apoyos:
+        obs += " y trae " + " y ".join(x.apoyos)
+    obs += "."
+    if ent.fecha and not con_fecha:
+        obs += f" No se leyó en él la fecha del índice ({ent.fecha:%d/%m/%Y}): revíselo."
+    if len(hallados) > 1:
+        obs += (" Otros con ese título: " + "; ".join(y.donde() for y in hallados[1:4]) + "."
+                + (" Elija cuál es." if rivales else ""))
+    return x.pdf, (None if len(x.hojas) >= x.total else x.hojas), seguro, obs
+
+
+def _hojasDeFirmas(ent: EntradaIndice, principal: Path, hojas: list[int] | None, buscador: "Buscador",
+                   lector: LectorGrandes, convenio: str) -> list[tuple[Path, bool, str]]:
+    """El documento está partido: el final con las firmas quedó en OTRO archivo (David 2026-12-23,
+    acta de fiel cumplimiento del 179). [(pdf, seguro, obs)]; [] si no falta nada o no aparece."""
+    from salida import extraer_documento as ed
+    from salida import titulo_documento as td
+    textos = [t for t, _ in lector.leidas.get(principal, [])]
+    if hojas:
+        textos = [textos[i] for i in hojas if i < len(textos)]
+    if not textos or len(textos[-1].strip()) < ed.MIN_TEXTO_VERIFICAR or td.tieneCierre(textos[-1]):
+        return []
+    halladas, vistos = [], set()
+    for p in sorted(_pdfsDeRespaldo(buscador), key=lambda x: buscador.orden[x]):
+        if p == principal or (_paginas(p, buscador.npags) or 99) > ed.MAX_HOJAS_INCOMPLETO:
+            continue
+        h = _huella(p, buscador.huellas)
+        suyas = [t for t, _ in lector.leidas.get(p, [])]
+        if h in vistos or not td.esHojaDeFirmas(ent.documento, convenio, suyas):
+            continue
+        vistos.add(h)
+        n = ed.textoNorm(" ".join(suyas))
+        halladas.append((p, any(ed.tieneDato(k, n) for k in ed.datosCitados(ent.documento))))
+    return [(p, monto and len(halladas) == 1, (
+        f"Es el final con las firmas, que está en otro archivo («{p.name}»): no lleva título, nombra "
+        f"este documento y el convenio {convenio}" + (" y trae un monto de la fila." if monto else ".")
+        + ("" if len(halladas) == 1 else " Hay más de una hoja así: revise cuál es.")))
+        for p, monto in halladas]
+
+
+def _pdfsSinTexto(buscador: "Buscador", lector: LectorGrandes) -> list[Path]:
+    """PDF que se abren pero de los que no se leyó nada (escaneado sin OCR o que el OCR no entiende)."""
+    malos = {p for p, _ in pdfsIlegibles(_pdfsDeRespaldo(buscador))}
+    return [p for p in _pdfsDeRespaldo(buscador) if p not in malos and not any(
+            len((t or "").strip()) >= 30 for t, _ in lector.leidas.get(p, []))
+            and (p in lector.leidas or p in lector.claves)]
+
+
+def _podriaSer(ent: EntradaIndice, p: Path, convenio: str) -> bool:
+    """El nombre del archivo sin texto apunta a esta fila (su número, su título o su fecha)."""
+    from salida import extraer_documento as ed
+    from salida.titulo_documento import palabrasTitulo
+    if ed.nombreTieneNumero(ed.preparar(ent.documento, ent.fecha, excluir=[convenio]), p.stem):
+        return True
+    pal = palabrasTitulo(ent.documento)
+    if pal and all(f"_{w}" in ed.textoNorm(p.stem) for w in pal):
+        return True
+    return ent.fecha is not None and _fechaDelNombre(p.name) == ent.fecha
+
+
+def _motivo(r: "Resultado", lector: LectorGrandes, convenio: str, n_pdf: int) -> str:
+    """Qué se buscó, qué se encontró y en qué hoja (David 2026-12-23). Solo con lo ya leído."""
+    from salida import extraer_documento as ed
+    from salida import titulo_documento as td
+    if r.estado == NO_APLICA:
+        return ""
+    ent = r.entrada
+    b = ed.preparar(ent.documento, ent.fecha, excluir=[convenio])
+    if not b.codigos and convenio and ed.claveCodigo(convenio) in ed.claveCodigo(ent.documento):
+        b = ed.preparar(ent.documento, ent.fecha)     # la fila ES el convenio: su número sí cuenta
+    pal = td.palabrasTitulo(ent.documento)
+    busco = []
+    if _RE_EXT.search(r.pedido.nombre or ""):
+        busco.append(f"el archivo «{r.pedido.nombre}»")
+    if b.codigos or b.numeros:
+        busco.append("el número " + " / ".join(b.mostrar(k) for k in b.codigos + b.numeros))
+    elif pal:
+        busco.append("el título «" + re.sub(r"\s*\(.*", "", ent.documento).strip() + "»")
+    else:
+        busco.append(f"«{ent.documento}» (el índice no da número ni un título propio)")
+    if ent.fecha:
+        busco.append(f"la fecha {ent.fecha:%d/%m/%Y}")
+    t = "Se buscó: " + ", ".join(busco) + ". Se encontró: "
+    if r.estado == SOLO_CITADO:
+        return t + f"solo menciones; la primera en {r.detalle}. Ningún PDF es el documento."
+    if r.estado == SIN_TEXTO:
+        return t + f"«{r.detalle}», pero no tiene texto que se pueda leer."
+    if r.origen is None:
+        return t + f"nada que lo sea en los {n_pdf} PDF revisados."
+    textos = [x for x, _ in lector.leidas.get(r.origen, [])]
+    hojas = [i for i in (r.hojas or range(len(textos))) if i < len(textos)]
+    if r.estado in (NO_COINCIDE, NO_ADENTRO, CITA_INDIRECTA, FISICO):
+        i = next((i for i in range(len(textos)) if any(
+            ed._buscar(k, ed.claveCodigo(textos[i])) for k in b.codigos)), None)
+        return t + f"«{r.origen.name}»" + (f", lo nombra en la hoja {i + 1}" if i is not None else "") + (
+            ", pero no es el documento." if r.estado != FISICO else ".")
+    for i in hojas:
+        k = next((k for k in b.codigos if ed.mencionPropia(k, textos[i])), None)
+        n = next((n for n in b.numeros if re.search(ed.patronNumero(n, b.tipo), ed.claveCodigo(
+            ed.encabezado(textos[i])))), None)
+        titulo = "" if b.codigos or b.numeros else td.tieneTitulo(ent.documento, textos[i], i > 0)
+        que = (f"su número {b.mostrar(k)}" if k else b.mostrar(n) if n else
+               f"su título «{titulo[:70]}»" if titulo else "")
+        if que:
+            return t + f"{que} en la hoja {i + 1} de «{r.origen.name}»."
+    if textos and td.esHojaDeFirmas(ent.documento, convenio, textos):
+        return t + f"su hoja final con las firmas en «{r.origen.name}»."
+    if not any(len(textos[i].strip()) >= 30 for i in hojas):
+        return t + f"«{r.origen.name}», por su nombre; no se leyó texto en él para confirmarlo."
+    return t + f"«{r.origen.name}»; su número o título no se leyó con claridad en las hojas."
+
+
+def _avisosDelIndice(resultados: list, buscador: "Buscador", lector: LectorGrandes, convenio: str) -> None:
+    """Filas cuyo monto o tipo no cuadra con lo que dicen los documentos: SOLO se avisa, ni la fila ni
+    el estado cambian (David 2026-12-23)."""
+    from salida import extraer_documento as ed
+    from salida import titulo_documento as td
+    paginas = []
+    for p in _pdfsDeRespaldo(buscador):
+        textos = [t for t, _ in lector.leidas.get(p, [])]
+        if textos and not ed.esTrabajoPropio(p.name, textos[0]):
+            paginas += [(p.name, i + 1, t) for i, t in enumerate(textos)]
+    for r in resultados:
+        doc = r.entrada.documento
+        b = ed.preparar(doc, r.entrada.fecha, excluir=[convenio])
+        avisos = [td.avisoMonto(doc, paginas), td.avisoTipo(doc, b.codigos, paginas)]
+        textos = [t for t, _ in lector.leidas.get(r.origen, [])] if r.origen else []
+        if r.hojas is not None:
+            textos = [textos[i] for i in r.hojas if i < len(textos)]
+        montos = [m.group(1) for m in ed._RE_MONTO.finditer(doc or "")]
+        # los otros archivos de la misma fila (documento partido) también cuentan
+        if (montos and r.destino is not None and r.estado in ("Copiado", "Copiado - revisar", EXTRAIDO,
+                                                              EXTRAIDO_REVISAR)
+                and sum(x.entrada is r.entrada for x in resultados) == 1
+                and textos and all(len(t.strip()) >= 30 for t in textos)):
+            n = ed.textoNorm(" ".join(textos))
+            if not any(ed.tieneDato(ed.textoNorm(m), n) or ed.tieneMontoOcr(ed.textoNorm(m), n)
+                       for m in montos):
+                avisos.append(f"En «{r.origen.name}» no se leyó el monto del índice (USD {', '.join(montos)}).")
+        r.aviso = " ".join(a for a in avisos if a)
+
+
 def _porContenido(ent: EntradaIndice, buscador: "Buscador", lector: LectorGrandes, convenio: str,
                   ya_usados: set[Path], excluir: Path | None = None, min_hojas: int = 0):
     """Busca el documento de la fila por lo que DICE (número en el encabezado, fecha, tipo)
@@ -1034,7 +1270,8 @@ def _porContenido(ent: EntradaIndice, buscador: "Buscador", lector: LectorGrande
         # solo con tipo y fecha, en todas las carpetas, se confundiría; sí vale una hoja cuyo
         # ENCABEZADO dice lo que es y que trae su fecha (el reporte del BCE dentro del PDF de
         # Financiero, caso David 2026-12-15)
-        return _porEncabezado(ent, buscador, lector, convenio, excluir)
+        return (_porTitulo(ent, buscador, lector, convenio, excluir)
+                or _porEncabezado(ent, buscador, lector, convenio, excluir))
     pdfs = [p for _, p in buscador.por_ext.get("pdf", []) if p not in buscador.vetados and (
             p in buscador.manuales or not any(_CARPETAS_SALIDA.match(x) for x in p.parent.parts))]
 
@@ -1061,7 +1298,7 @@ def _porContenido(ent: EntradaIndice, buscador: "Buscador", lector: LectorGrande
             continue
         leido0 = lector.hojas(p, [0])
         otro = ed.otroTipoPropio(b, leido0[0][0]) if leido0 and leido0[0] else ""
-        if otro:
+        if otro or (leido0 and leido0[0] and ed.soloLaCita(b, leido0[0][0])):
             # «2020-12-23_Acta_39-2020.pdf» cuya hoja 1 es la RESOLUCIÓN GAD-MI-261-2020-SG (que
             # cita el acta de la sesión): el nombre no manda (caso David 2026-12-23)
             continue
@@ -1363,7 +1600,7 @@ def _verificarPiezas(ent: EntradaIndice, piezas: list, faltan: list, buscador: "
         primera_t = (todo[0][(pags2 or paginas or [0])[0]]
                      if isinstance(todo, tuple) and todo[0] else "")
         if ok is False and not propio and ed.nombreTieneNumero(b, origen.stem) and \
-                not ed.otroTipoPropio(b, primera_t or ""):
+                not ed.otroTipoPropio(b, primera_t or "") and not ed.soloLaCita(b, primera_t or ""):
             # (si la hoja tiene su propio título de OTRO tipo —«Acta Nro. 011.pdf» que es la
             # Resolución GAD-MI-071-2023-SG—, el nombre no manda; caso David 2026-12-21)
             # el NOMBRE del archivo dice que es ese documento (lo nombró usted u otro chat) y el
@@ -1751,7 +1988,9 @@ def _vetadosDeFila(ent: EntradaIndice, convenio: str, memoria, archivos: list[Pa
     if elegido is not None:
         ent.pedidos = [Pedido(elegido.name, nota="revisado")]
         ent.soporte = ""
-        vetados |= {p for p in archivos if p != elegido and p.name.lower() == elegido.name.lower()}
+        suyas = set(memoria.ubicarPartes(convenio, ent.documento, archivos,
+                                         lambda x: _huella(x, buscador.huellas)))
+        vetados |= {p for p in archivos if p != elegido and p not in suyas and p.name.lower() == elegido.name.lower()}
     f = memoria.fila(convenio, ent.documento)
     if f and f.get(NO):
         vetados |= {p for p in archivos if memoria.esRechazado(
@@ -1759,7 +1998,7 @@ def _vetadosDeFila(ent: EntradaIndice, convenio: str, memoria, archivos: list[Pa
     return vetados
 
 
-FALTANTES = ("No encontrado", NO_ADENTRO, NO_COINCIDE)
+FALTANTES = ("No encontrado", NO_ADENTRO, NO_COINCIDE, SOLO_CITADO, SIN_TEXTO)
 
 
 def _claveFilaMem(documento: str) -> str:
@@ -1779,7 +2018,8 @@ def _aplicarMemoria(resultados: list, convenio: str, memoria, elegidos: dict,
         if r.origen is None or r.estado in FALTANTES:
             continue
         doc = r.entrada.documento
-        if elegidos.get(claveFila(doc)) == r.origen:
+        if elegidos.get(claveFila(doc)) == r.origen or (claveFila(doc) in elegidos and r.origen in
+                                                        memoria.ubicarPartes(convenio, doc, archivos, huella)):
             if r.estado == "Copiado - revisar":
                 r.estado = "Copiado"
             r.observacion = ("Lo elegiste tú en la revisión. " + (r.observacion or "")).strip()
@@ -1797,9 +2037,36 @@ def _aplicarMemoria(resultados: list, convenio: str, memoria, elegidos: dict,
         lista = [(p, lector.claves.get(p, "")) for p in archivos
                  if (p in buscador.manuales or not any(_CARPETAS_SALIDA.match(x) for x in p.parent.parts))
                  and not memoria.esRechazado(convenio, doc, p, huella)]
-        r.candidatos = mejores(doc, r.entrada.fecha, lista, alias, excluir=[convenio])
+        ya = {c.ruta for c in r.candidatos}
+        r.candidatos += [c for c in mejores(doc, r.entrada.fecha, lista, alias, excluir=[convenio])
+                         if c.ruta not in ya]
         if r.candidatos:
             r.observacion = " ".join(x for x in (r.observacion, textoCandidatos(r.candidatos)) if x)
+
+
+def _porTituloDeFila(ent: EntradaIndice, buscador: "Buscador", lector: LectorGrandes, convenio: str):
+    """_porTitulo solo para filas de UN documento y sin número (con número manda su número)."""
+    from salida import extraer_documento as ed
+    b = ed.preparar(ent.documento, ent.fecha, excluir=[convenio])
+    if b.codigos or b.numeros or ed.esGrupo(ent.documento):
+        return None
+    return _porTitulo(ent, buscador, lector, convenio)
+
+
+def _candidatosPorTitulo(resultados: list, buscador: "Buscador", lector: LectorGrandes, convenio: str,
+                         memoria=None) -> None:
+    """A lo pendiente se le proponen los PDF que llevan su título («Usar este» en la revisión)."""
+    from salida.candidatos import Candidato
+    for r in resultados:
+        if r.estado not in FALTANTES and r.estado not in ("Copiado - revisar", EXTRAIDO_REVISAR):
+            continue
+        for x in _hallazgosPorTitulo(r.entrada, buscador, lector, convenio)[:4]:
+            if x.pdf == r.origen or (memoria is not None and memoria.esRechazado(
+                    convenio, r.entrada.documento, x.pdf, lambda p: _huella(p, buscador.huellas))):
+                continue
+            r.candidatos.append(Candidato(x.pdf, 50 + 20 * len(x.apoyos), [
+                f"lleva ese título en la hoja {x.hojas[0] + 1}"
+                + (", con " + " y ".join(x.apoyos) if x.apoyos else ", sin la fecha ni el convenio")]))
 
 
 def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | Path,
@@ -1848,15 +2115,20 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
     # lo que David eligió en la revisión para cada fila (aunque esté fuera de estas carpetas)
     huellas: dict = {}
     elegidos: dict = {}
+    partes: dict = {}      # otros archivos de la misma fila (documento partido)
     if memoria is not None and memoria.hayDecisiones(convenio):
         from salida.memoria_entrega import claveFila
+        memoria.usarIndice(convenio, [e.documento for e in entradas])
         for e in entradas:
             p_e = memoria.ubicarElegido(convenio, e.documento, archivos,
                                         lambda x: _huella(x, huellas))
             if p_e is not None:
                 elegidos[claveFila(e.documento)] = p_e
-                if p_e not in archivos:
-                    archivos.append(p_e)
+                partes[claveFila(e.documento)] = memoria.ubicarPartes(
+                    convenio, e.documento, archivos, lambda x: _huella(x, huellas))
+                for p_x in [p_e, *partes[claveFila(e.documento)]]:
+                    if p_x not in archivos:
+                        archivos.append(p_x)
     buscador = Buscador(archivos)
     buscador.convenio_pal = {w for w in normalizar(convenio or "").split("_") if w}
     from salida.extraer_documento import datosDelConvenio
@@ -1865,6 +2137,7 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
     buscador.huellas = huellas
     lector = LectorGrandes(config, cache_ruta, avance, esperar_ocr=esperar_ocr)
     lector.cancelado = cancelado
+    buscador.lector = lector
     marcador = _Marcador(informe_final, convenio, config, avance) if informe_final else None
     if marcador is not None and not esperar_ocr:
         marcador.sin_ocr = True   # sin esperar OCR: solo se marcan hojas que ya tienen texto
@@ -1913,6 +2186,7 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
         # cambiarlo por un archivo suelto ni recortarlo (falla de David 2026-12-17: «coloco usar
         # un archivo y el programa me lo cambia por otro que no seleccioné»)
         elegido = elegidos.get(_claveFilaMem(ent.documento)) if elegidos else None
+        suyos = {elegido, *partes.get(_claveFilaMem(ent.documento), [])} if elegido is not None else set()
         na = memoria.noAplica(convenio, ent.documento) if memoria is not None else None
         if na is not None:
             # David lo marcó «No aplica» en la revisión: no se busca ni cuenta como faltante
@@ -1963,8 +2237,19 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
         for ped in ent.pedidos if not hallado else []:
             if elegido is not None:
                 copias.append((ped, elegido, "Copiado", ""))
+                copias += [(Pedido(p.name, nota="revisado"), p, "Copiado", "")
+                           for p in partes.get(_claveFilaMem(ent.documento), [])]
                 continue
             if not _RE_EXT.search(ped.nombre):
+                # primero por su título DENTRO de los PDF: el nombre del archivo es solo una pista
+                # (David 2026-12-23: el acta definitiva es «29994512.pdf»)
+                h1 = _porTituloDeFila(ent, buscador, lector, convenio)
+                if h1 and (h1[2] or not buscador.porDocumento(ent.documento)):
+                    p_h, hojas_h, seguro_h, obs_h = h1
+                    por_contenido.append((ped, p_h, (EXTRAIDO if seguro_h else EXTRAIDO_REVISAR)
+                                          if hojas_h else ("Copiado" if seguro_h else "Copiado - revisar"),
+                                          "El índice no nombra un archivo. " + obs_h, hojas_h))
+                    continue
                 # sin nombre de archivo ("Consulta pública en el SERCOP..."): se busca un
                 # archivo que se llame como el documento ("ACTA DE RECEPCION DEFINITIVA.pdf")
                 por_doc = buscador.porDocumento(ent.documento)
@@ -2034,6 +2319,13 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
             if tipo.startswith("parecida"):
                 revisar = True
                 obs.append(f"Nombre no exacto, coincidencia {tipo}: {cands[0].name}")
+            if len(cands) > ped.cantidad and not ped.paginas:
+                # varios archivos con ese nombre: el que lleva el título de la fila es el documento
+                h1 = _porTituloDeFila(ent, buscador, lector, convenio)
+                if h1 and h1[2] and h1[0] in cands:
+                    obs.append(f"Hay {len(cands)} archivos distintos con ese nombre; por su contenido es el de "
+                               f"{_paginas(h1[0], buscador.npags)} páginas. {h1[3]}")
+                    cands = [h1[0]]
             if ped.paginas and len(cands) > 1:
                 con = [c for c in cands if _paginas(c, buscador.npags) == ped.paginas]
                 if con:
@@ -2072,7 +2364,7 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
         vistos: set = {(o, tuple(h or ())) for _, o, _, _, h in por_contenido}
         for ped, origen, estado, obs in copias:
             paginas = None
-            if origen.suffix.lower() == ".pdf" and origen != elegido:
+            if origen.suffix.lower() == ".pdf" and origen not in suyos:
                 accion, dato, extra = _decidirPdf(ent, ped, origen, buscador, lector,
                                                   citas.get((_claveArchivo(ped.nombre), ped.paginas), 1),
                                                   convenio)
@@ -2089,7 +2381,7 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                 elif extra:
                     estado = "Copiado - revisar"
                 obs = " ".join(x for x in (extra, obs) if x)
-            elif origen.suffix.lower() == ".pdf" and origen == elegido:
+            elif origen.suffix.lower() == ".pdf" and origen in suyos:
                 # «Usar este» sobre un expediente grande: va solo el documento, no las 174 hojas
                 # (caso David 2026-12-22, comprobante CE 2021/0116 en la hoja 1 del PDF de 179-…)
                 hojas_e = _hojasDelElegido(ent, origen, buscador, lector, convenio)
@@ -2107,21 +2399,41 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
         nombres_reales: dict = {}
         if elegido is None:
             piezas = _verificarPiezas(ent, piezas, faltan, buscador, lector, convenio, nombres_reales)
+            unicas: dict = {}      # dos archivos del mismo nombre pueden llevar al mismo documento
+            for x in piezas:
+                unicas.setdefault((x[1], tuple(x[4] or ())), x)
+            piezas = list(unicas.values())
+
+        from salida.extraer_documento import nombreSeguro
+        h_titulo = (_porTituloDeFila(ent, buscador, lector, convenio)
+                    if elegido is None and piezas else None)
 
         # filas que nombran varios documentos: cada uno por separado con su nombre
         finales: list[tuple] = []   # (pedido, origen, estado, obs, paginas, nombre_doc, fecha)
         for ped, origen, estado, obs, paginas in piezas:
-            partes = None if origen == elegido else _partirFila(ent, origen, paginas, buscador, lector)
-            if not partes:
+            trozos = None if origen in suyos else _partirFila(ent, origen, paginas, buscador, lector)
+            if not trozos:
                 finales.append((ped, origen, estado, obs, paginas, None, None))
                 continue
             from salida.extraer_documento import rangoTexto
             if estado.startswith("Copiado"):
                 estado = EXTRAIDO_REVISAR if estado != "Copiado" else EXTRAIDO
-            for j, (hojas, nom, f) in enumerate(partes, start=1):
-                o = (f"Documento {j} de {len(partes)} de esta fila del índice (hojas "
+            for j, (hojas, nom, f) in enumerate(trozos, start=1):
+                o = (f"Documento {j} de {len(trozos)} de esta fila del índice (hojas "
                      f"{rangoTexto(hojas)} de «{origen.name}»). Nombre y fecha leídos del documento.")
                 finales.append((ped, origen, estado, o, hojas, nom, f))
+
+        # un documento partido en varios archivos: van todos en la misma fila, como parte 1, 2…
+        if elegido is None and len(finales) == 1 and h_titulo is not None and \
+                finales[0][1] == h_titulo[0]:
+            finales += [(finales[0][0], p, "Copiado" if ok_f else "Copiado - revisar", obs_f, None, None, None)
+                        for p, ok_f, obs_f in _hojasDeFirmas(ent, finales[0][1], finales[0][4], buscador,
+                                                             lector, convenio)]
+        if len(finales) > 1 and (h_titulo is not None and elegido is None or len(suyos) > 1):
+            base_p = nombreSeguro(ent.documento)
+            finales = [(ped, o, e, (f"Parte {j} de {len(finales)} del documento. " + ob).strip(), pg,
+                        f"{base_p} - parte {j} de {len(finales)}", ent.fecha)
+                       for j, (ped, o, e, ob, pg, _n, _f) in enumerate(finales, start=1)]
 
         # el mismo documento ya se entregó para otra fila (índice viejo con «Memorando 0339-M» y
         # «Memorando PCI-…-0339-M» en dos filas): no se copia dos veces, se enlaza al mismo
@@ -2138,7 +2450,6 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
         sub = len(str(len(finales)))
         for k, (ped, origen, estado, obs, paginas, nom_doc, f_doc) in enumerate(finales, start=1):
             pre = prefijo if len(finales) == 1 else f"{prefijo}-{k:0{sub}d}"
-            from salida.extraer_documento import nombreSeguro
             if nom_doc:
                 nombre = nombreLegible(pre, Path(nombreSeguro(nom_doc) + ".pdf"), f_doc)
             elif paginas is not None:
@@ -2224,6 +2535,8 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                 r.observacion, f"Es un documento principal y no está su propio PDF; solo se menciona: "
                 f"{_textoCita(c)} Consígalo; si de verdad no existe, ponga «Cita indirecta» en el "
                 "ORIGEN del índice.") if x)
+            if r.estado != FISICO:      # sigue pendiente, pero dice dónde lo nombran
+                r.estado, r.detalle = SOLO_CITADO, f"{c[0][0].name}, {c[0][1]}"
             continue
         if c:
             r_c = c[0][2]
@@ -2233,7 +2546,25 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                                       r_c.destino if r_c is not None else None, o)
 
     buscador.vetados = set()
+    _candidatosPorTitulo(resultados, buscador, lector, convenio, memoria)
+    sin_texto = _pdfsSinTexto(buscador, lector)
+    for r in resultados:
+        if r.estado not in ("No encontrado", NO_ADENTRO) or not sin_texto:
+            continue
+        # el PDF que podría ser no se lee: no es «No encontrado» (David 2026-12-23, 27058199.pdf)
+        suyo = next((p for p in sin_texto if p == r.origen or _podriaSer(r.entrada, p, convenio)), None)
+        if suyo is not None:
+            r.estado, r.origen, r.detalle = SIN_TEXTO, suyo, suyo.name
+        r.observacion = " ".join(x for x in (
+            r.observacion, f"{len(sin_texto)} PDF no tienen texto y no se pudieron revisar: "
+            + "; ".join(f"«{p.name}»" for p in sin_texto[:5]) + ". Ábralos: puede ser uno de ellos.") if x)
     if memoria is not None:
+        for r in resultados:       # lo que eligió ya no está: se dice, no se calla
+            reg = memoria.elegido(convenio, r.entrada.documento)
+            if reg and _claveFilaMem(r.entrada.documento) not in elegidos:
+                r.observacion = (f"OJO: usted eligió «{reg.get('nombre', '')}» para esta fila, pero ya no está "
+                                 f"en las carpetas ni en su lugar ({reg.get('ruta', '')}). "
+                                 + (r.observacion or "")).strip()
         _aplicarMemoria(resultados, convenio, memoria, elegidos, buscador, lector, archivos, avance)
     if lector.sin_leer:   # lo que falta puede estar en un escaneado que aún no se leyó
         n = len(lector.sin_leer)
@@ -2242,6 +2573,11 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                 r.observacion = " ".join(x for x in (
                     r.observacion, f"Ojo: {n} PDF escaneado(s) aún no se leyeron (OCR pendiente); "
                     "puede estar en uno de ellos.") if x)
+
+    n_pdf = len(_pdfsDeRespaldo(buscador))
+    for r in resultados:
+        r.motivo = _motivo(r, lector, convenio, n_pdf)
+    _avisosDelIndice(resultados, buscador, lector, convenio)
 
     # el 01 es el documento más reciente y el último el más antiguo, ya con la fecha final
     _renumerar(destino, resultados, ancho)
@@ -2310,6 +2646,13 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
         "No encontrados": sum(r.estado == "No encontrado" for r in resultados),
         "No hallados dentro del PDF": sum(r.estado == NO_ADENTRO for r in resultados),
         "No eran el documento (no se entregaron)": sum(r.estado == NO_COINCIDE for r in resultados),
+        **{k: sum(r.estado == e for r in resultados) for k, e in (
+            ("Solo citados en otro documento", SOLO_CITADO), ("Sin texto, revisar a mano", SIN_TEXTO))
+           if any(r.estado == e for r in resultados)},
+        **({"Filas del índice que parecen mal": "; ".join(
+            f"N.º {n}: {a}" for n, a in dict.fromkeys(
+                (r.entrada.numero, r.aviso) for r in resultados if r.aviso))}
+           if any(r.aviso for r in resultados) else {}),
         "Físicos (falta escanear)": sum(r.estado == FISICO for r in resultados),
         **({"No aplica (lo marcó usted)": sum(r.estado == NO_APLICA for r in resultados)}
            if any(r.estado == NO_APLICA for r in resultados) else {}),
@@ -2432,7 +2775,7 @@ def escribirIndicePdf(destino: Path, resultados: list[Resultado], convenio: str,
                               nota=r.destino.name, resaltar="revisar" in r.estado))
         faltan = [r for r in resultados if not r.destino]
         filas_f = [Fila([r.entrada.numero, r.entrada.documento, r.entrada.fecha_texto,
-                         "Físico: falta escanearlo" if r.estado == FISICO else r.estado])
+                         "Físico: falta escanearlo" if r.estado == FISICO else r.estadoTexto])
                    for r in sorted(faltan, key=lambda r: ESTADOS_ORDEN[r.estado])]
         tablas = [
             Tabla("Documentos de la carpeta", [("N.º", 6), ("Documento (clic para abrir)", 50),
@@ -2458,7 +2801,7 @@ def escribirIndicePdf(destino: Path, resultados: list[Resultado], convenio: str,
 
 
 # ============================================================ completar de a poco
-FALTA = ("No encontrado", NO_ADENTRO, NO_COINCIDE, FISICO)
+FALTA = ("No encontrado", NO_ADENTRO, NO_COINCIDE, SOLO_CITADO, SIN_TEXTO, FISICO)
 
 
 def _firma(p: Path) -> tuple[str, int, int]:
@@ -2481,10 +2824,10 @@ def revisionAnterior(carpeta: str | Path) -> dict | None:
         faltan = []
         ws = wb["Entrega"]
         for fila in ws.iter_rows(min_row=2, values_only=True):
-            if not fila or fila[4] not in FALTA:
+            if not fila or str(fila[4] or "").split(":")[0] not in FALTA:
                 continue
             faltan.append({"numero": str(fila[0] or ""), "documento": str(fila[1] or ""),
-                           "archivo": str(fila[3] or ""), "estado": fila[4]})
+                           "archivo": str(fila[3] or ""), "estado": str(fila[4]).split(":")[0]})
         datos = {}
         if "Resumen" in wb.sheetnames:
             for k, v in wb["Resumen"].iter_rows(values_only=True):
@@ -2657,6 +3000,13 @@ def resumenFinal(r: dict) -> dict:
     falta = n("No encontrados") + n("No hallados dentro del PDF")
     if falta:
         revisar.append(f"{falta} documento(s) del índice no se encontraron.")
+    if n("Solo citados en otro documento"):
+        revisar.append(f"{n('Solo citados en otro documento')} documento(s) no están: otro documento solo los nombra.")
+    if n("Sin texto, revisar a mano"):
+        revisar.append(f"{n('Sin texto, revisar a mano')} documento(s) pueden estar en un PDF que no se puede leer.")
+    if s.get("Filas del índice que parecen mal"):
+        revisar.append("Hay filas del índice cuyo monto o tipo no cuadra con los documentos "
+                       "(filtro «Con aviso» de la revisión).")
     if n("Físicos (falta escanear)"):
         revisar.append(f"{n('Físicos (falta escanear)')} documento(s) están en papel: falta escanearlos.")
     sin_fila = prog.get("sin_fila") or []
@@ -2683,7 +3033,8 @@ def escribirInforme(ruta: Path, resultados: list[Resultado], resumen: dict,
     ws.title = "Entrega"
     cols = [("N.º índice", 9), ("Documento", 50), ("Fecha", 12), ("Archivo del índice", 46),
             ("Estado", 18), ("Nombre en la entrega", 50), ("Encontrado en", 70),
-            ("Observación", 70), ("Citado en el informe", 30)]
+            ("Observación", 70), ("Citado en el informe", 30),
+            ("Motivo (qué se buscó y qué se encontró)", 60), ("Aviso sobre la fila del índice", 50)]
     ws.append([c for c, _ in cols])
     for i, (_, ancho) in enumerate(cols, start=1):
         ws.column_dimensions[ws.cell(1, i).column_letter].width = ancho
@@ -2691,14 +3042,14 @@ def escribirInforme(ruta: Path, resultados: list[Resultado], resumen: dict,
         ws.cell(1, i).fill = PatternFill("solid", fgColor="305496")
     colores = {"Copiado": "E2EFDA", "Copiado - revisar": "FFF2CC", "No encontrado": "F8CBAD",
                FISICO: "DDEBF7", EXTRAIDO: "E2EFDA", EXTRAIDO_REVISAR: "FFF2CC", NO_ADENTRO: "F8CBAD",
-               NO_COINCIDE: "F8CBAD", CITA_INDIRECTA: "EDEDED", NO_APLICA: "EDEDED"}
+               NO_COINCIDE: "F8CBAD", SOLO_CITADO: "F8CBAD", SIN_TEXTO: "F8CBAD", CITA_INDIRECTA: "EDEDED", NO_APLICA: "EDEDED"}
     for r in sorted(resultados, key=lambda r: (ESTADOS_ORDEN[r.estado],
                                                r.destino.name if r.destino else "")):
         ws.append([r.entrada.numero, r.entrada.documento, r.entrada.fecha_texto, r.pedido.nombre,
-                   r.estado, r.destino.name if r.destino else "",
+                   r.estadoTexto, r.destino.name if r.destino else "",
                    str(r.origen) if r.origen else "",
                    " ".join(x for x in (r.observacion, f"Nota del índice: {r.pedido.nota}"
-                                        if r.pedido.nota else "") if x), r.citado])
+                                        if r.pedido.nota else "") if x), r.citado, r.motivo, r.aviso])
         fila = ws.max_row
         ws.cell(fila, 5).fill = PatternFill("solid", fgColor=colores[r.estado])
         for c in range(1, len(cols) + 1):
