@@ -956,6 +956,11 @@ def verificar(b: Busqueda, textos: list[str]) -> tuple[bool | None, str]:
               any(re.search(patronNumero(n, b.tipo), enc) for n in b.numeros))
     if numero and tipo_ok is not False:
         return True, que
+    if fuertes and not any(codigoParecido(k, cod) for k in fuertes):
+        # el índice da su número (029-GPI-PS-2023) y la hoja, con texto legible, no lo trae: no
+        # basta con que diga «convenio» (caso David 2026-12-23: un check list «CONTROL DE
+        # DOCUMENTOS CONVENIOS» salía como el Convenio 029-GPI-PS-2023)
+        return False, que or "otro documento (no trae su número)"
     if tipo_ok is None:
         return None, que
     return tipo_ok, que

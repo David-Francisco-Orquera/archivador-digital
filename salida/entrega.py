@@ -837,13 +837,14 @@ def _citadoEn(ent: EntradaIndice, buscador: "Buscador", lector: "LectorGrandes",
     b = ed.preparar(ent.documento, ent.fecha, excluir=[convenio])
     fuertes = [k for k in b.codigos if not ed.esDebil(k)]
     por_numero = None
-    if not fuertes and b.numeros:
+    numeros = list(b.numeros) + [k.strip("_") for k in b.codigos if ed.esDebil(k)]
+    if not fuertes and numeros:
         # «Acta Nro. 011»: su tipo pegado a su número («ACTA NRO. 011-2023» arriba de la
         # Resolución GAD-MI-071-2023-SG que la cita; caso David 2026-12-21)
         if not b.tipo:
             return []
         tipo_c = re.escape(ed.claveCodigo(b.tipo).strip("_"))
-        por_numero = re.compile(rf"_{tipo_c}_(?:(?:nr0|n0|n|num|numer0)_)?0*(?:{'|'.join(b.numeros)})_")
+        por_numero = re.compile(rf"_{tipo_c}_(?:(?:nr0|n0|n|num|numer0)_)?0*(?:{'|'.join(map(re.escape, numeros))})_")
     palabras = [] if (fuertes or por_numero) else ed.palabrasCita(ent.documento, [convenio])
     if not (fuertes or por_numero) and not ed.necesarias(palabras)[0]:
         return []
@@ -1057,6 +1058,12 @@ def _porContenido(ent: EntradaIndice, buscador: "Buscador", lector: LectorGrande
         if not n or n > ed.MAXIMO_COPIA_ENTERA or n < min_hojas:
             continue
         if ed.esTrabajoPropio(p.name) and not ed.pideTrabajoPropio(ent.documento):
+            continue
+        leido0 = lector.hojas(p, [0])
+        otro = ed.otroTipoPropio(b, leido0[0][0]) if leido0 and leido0[0] else ""
+        if otro:
+            # «2020-12-23_Acta_39-2020.pdf» cuya hoja 1 es la RESOLUCIÓN GAD-MI-261-2020-SG (que
+            # cita el acta de la sesión): el nombre no manda (caso David 2026-12-23)
             continue
         exacto = not b.codigos or any(k.replace("_", "") in ed.claveCodigo(p.stem).replace("_", "")
                                       for k in b.codigos)
@@ -2207,7 +2214,7 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                 r.observacion += (" Ojo: es un documento principal (convenio, contrato o acta): "
                                   "confirme que de verdad no existe su PDF.")
             continue
-        if r.estado not in ("No encontrado", NO_COINCIDE, NO_ADENTRO) or _RE_PROCESO.match(r.entrada.documento or ""):
+        if r.estado not in ("No encontrado", NO_COINCIDE, NO_ADENTRO, FISICO) or _RE_PROCESO.match(r.entrada.documento or ""):
             continue      # (lo hallado era OTRO documento que lo cita: también cita indirecta)
         avance(f"Buscando quién cita «{r.entrada.documento[:50]}»…")
         c = _citadoEn(r.entrada, buscador, lector, convenio, resultados)
