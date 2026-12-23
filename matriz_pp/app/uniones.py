@@ -15,6 +15,7 @@ import datetime as dt
 import json
 import re
 from difflib import SequenceMatcher
+from functools import lru_cache
 from pathlib import Path
 
 from . import lectura as L
@@ -40,8 +41,12 @@ def misma_parroquia(a: str, b: str) -> bool:
 
 # ------------------------------------------------------------------ códigos
 def codigos_en(texto) -> set[str]:
-    t = str(texto or "")
-    return set(L.contratos_en(t)) | set(L.convenios_en(t)) | set(L.procesos_en(t))
+    return set(_codigos_en(str(texto or "")))
+
+
+@lru_cache(maxsize=50_000)
+def _codigos_en(t: str) -> frozenset:
+    return frozenset(L.contratos_en(t)) | frozenset(L.convenios_en(t)) | frozenset(L.procesos_en(t))
 
 
 def normalizar(codigo: str) -> str:
@@ -63,6 +68,11 @@ def de_compromiso(c) -> set[str]:
     return {x for x in out if x}
 
 
+@lru_cache(maxsize=200_000)
+def _parecido(a: str, b: str) -> bool:
+    return _codigo_parecido(a, b)
+
+
 def sueltos(texto) -> set[str]:
     """Códigos con forma rara que el lector normal no reconoce (p. ej. DA-UEC-226-125, DSA-UEC-2026-092)."""
     return {m.group(1) for m in _RX_CODIGO_SUELTO.finditer(str(texto or "").upper())}
@@ -79,6 +89,11 @@ def _partes(codigo: str) -> tuple[str, str, str]:
 
 
 def parecido(a: str, b: str) -> bool:
+    """Ver _codigo_parecido (se recuerda: son siempre los mismos códigos)."""
+    return _parecido(a, b)
+
+
+def _codigo_parecido(a: str, b: str) -> bool:
     """Dos códigos casi iguales por un error de tipeo en SmartGob: DA-UEC-226-125 / DA-UEC-2026-125 (al año le falta
     una cifra) o DSA-UEC-2026-092 / DA-UEC-2026-092 (una letra de más). Mismo número y, si el año está completo en
     los dos, el mismo año (DA-UEC-2026-116 y DA-UEC-2025-116 son contratos distintos). SP-023-PSM-2025 (servicios)

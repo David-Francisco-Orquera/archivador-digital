@@ -2326,3 +2326,62 @@ def test_revisar_mi_matriz_dice_de_donde_sale_cada_celda(tmp_path, datos, monkey
     assert "Ninguna fuente" in textos and any("Reportes financieros: Compromisos 2025" in str(t) for t in textos)
     resumen = [c.value for f in wb["RESUMEN"].iter_rows() for c in f if c.value is not None]
     assert "Fuentes en las que se buscó" in resumen
+
+
+def test_revisar_mi_matriz_avisa_y_no_se_repite(datos, tmp_path, monkeypatch):
+    """David 23/12: «le hago clic y no sale nada, solo se queda ahí»: dice qué hace, cuánto falta y cuándo termina."""
+    import os
+    import time
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from app import nucleo, sin_rastro, ventana
+    monkeypatch.setattr(ventana.QTimer, "singleShot", lambda *a, **k: None)
+    monkeypatch.setattr(ventana.rutas, "carpeta_trabajo", lambda: tmp_path)
+    w = ventana.Ventana()
+    avisos, abiertos, veces, real = [], [], [], sin_rastro.revisar
+    monkeypatch.setattr(w, "aviso", lambda texto, *a: avisos.append(texto))
+    monkeypatch.setattr(w, "error", lambda texto, *a: avisos.append("ERROR " + texto))
+    monkeypatch.setattr(w, "_abrir_archivo", abiertos.append)
+    monkeypatch.setattr(w, "_archivos_smartgob", lambda: [])
+    monkeypatch.setattr(sin_rastro, "revisar", lambda *a, **k: (veces.append(1), time.sleep(0.3), real(*a, **k))[-1])
+
+    def esperar():
+        fin = time.time() + 30
+        while w._revisando and time.time() < fin:
+            app.processEvents()
+            time.sleep(0.01)
+        assert not w._revisando
+    try:
+        w.mostrar(nucleo.cargar(None, datos["parroquias"], None, datos["sercop"]))
+        w.excel_sin_rastro()
+        assert "Revisando su matriz" in w.estado.text() and w.barra.maximum() == 0
+        w.excel_sin_rastro()                                     # segundo clic: avisa, no empieza otra
+        assert "Ya se está revisando" in avisos[-1]
+        esperar()
+        assert len(veces) == 1 and len(abiertos) == 1 and Path(abiertos[0]).exists()
+        assert avisos[-1].startswith("Listo.")
+        monkeypatch.setattr(sin_rastro, "revisar", lambda *a, **k: 1 / 0)
+        w.excel_sin_rastro()
+        esperar()
+        assert avisos[-1].startswith("ERROR No se pudo revisar")
+    finally:
+        w.close()
+
+
+def test_revisar_dice_cuanto_falta(datos):
+    from app import nucleo, sin_rastro
+    p = nucleo.cargar(None, datos["parroquias"], None, datos["sercop"])
+    pasos = []
+    sin_rastro.revisar(p, [], None, lambda i, n, t: pasos.append((i, n)))
+    assert pasos[0] == (0, 0) and pasos[-1] == (len(p.obras), len(p.obras))
+
+
+def test_parecido_rapido_da_lo_mismo():
+    """3.49: la comparación con memoria y descarte previo da igual que la original."""
+    from difflib import SequenceMatcher
+    from app import cruce
+    pal = ["FEBERERO", "FEBRERO", "BATERIAS", "BATERIA", "CASA", "CASAS", "COMUNAL", "ADOQUINADO", "ADOQUIN"]
+    for a in pal:
+        for b in pal:
+            assert cruce._casi_igual(a, b) == (SequenceMatcher(None, a, b).ratio() >= 0.85)

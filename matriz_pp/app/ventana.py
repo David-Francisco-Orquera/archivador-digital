@@ -677,6 +677,22 @@ class Ventana(vq.VentanaBase):
         self.refrescar_tarjetas()
         self._poner_resumen(p)
 
+    _revisando = False                           # «Revisar mi matriz» en marcha
+
+    def en_segundo_plano(self, funcion, *args, **kwargs):
+        """3.49 (David 23/12: «le hago clic y no sale nada, solo se queda ahí»): todo botón que trabaja lo dice al
+        instante y la barra se mueve aunque todavía no se sepa cuánto falta."""
+        t = super().en_segundo_plano(funcion, *args, **kwargs)
+        self.estado.setText("Trabajando...")
+        self.barra.setMaximum(0)                 # barra que se mueve sola (sin porcentaje)
+        return t
+
+    def _progreso(self, i, n, texto):
+        if n:
+            return super()._progreso(i, n, texto)
+        self.barra.setMaximum(0)
+        self.estado.setText(texto)
+
     @staticmethod
     def _abrir_archivo(ruta) -> None:
         import os
@@ -1109,7 +1125,7 @@ class Ventana(vq.VentanaBase):
             return self.aviso("Primero elija la matriz de parroquias (recuadro 1) y pulse «Ver mi tablero».")
         proy, sg = self.proy, self._archivos_smartgob()
         self.estado.setText("Viendo qué obras de su matriz no aparecen en ningún lado...")
-        self.en_segundo_plano(lambda t: sin_rastro.revisar(proy, sg, proy.avisos), al_terminar=self._buscar_faltantes)
+        self.en_segundo_plano(lambda t: sin_rastro.revisar(proy, sg, proy.avisos, t.avisar), al_terminar=self._buscar_faltantes)
 
     def _buscar_faltantes(self, res: dict):
         obras = [f["obra"] for f in res["filas"] if f["ninguno"]]
@@ -1183,20 +1199,33 @@ class Ventana(vq.VentanaBase):
     def excel_sin_rastro(self):
         if self.proy is None:
             return self.aviso("Primero elija la matriz de parroquias (recuadro 1) y pulse «Ver mi tablero».")
+        if self._revisando:                      # otro clic no empieza otra revisión encima
+            return self.aviso("Ya se está revisando su matriz: abajo dice cuánto falta. Al terminar se abre el Excel.")
         proy, sg = self.proy, self._archivos_smartgob()
+        self._revisando = True
 
         def trabajo(t):
-            res = sin_rastro.revisar(proy, sg, proy.avisos)
+            res = sin_rastro.revisar(proy, sg, proy.avisos, t.avisar)
+            t.avisar(0, 0, "Revisar mi matriz: armando el Excel...")
             return res, sin_rastro.excel(res, rutas.carpeta_trabajo() / "Exportados")
 
+        def fallo(mensaje):
+            self._revisando = False
+            self.error("No se pudo revisar la matriz.\n\nQué pasó: " + mensaje.strip().splitlines()[-1])
+
         def listo(r):
+            self._revisando = False
             res, ruta = r
             n = sum(1 for f in res["filas"] if f["ninguno"])
             r = sum(1 for f in res["filas"] if f["motivos"] and not f["ninguno"])
             self.estado.setText(f"Revisión de su matriz: {r} para revisar, {n} no aparecen, {len(res['fuera'])} "
                                 f"no están en su matriz: {Path(ruta).name}")
             self._abrir_archivo(ruta)
-        self.en_segundo_plano(trabajo, al_terminar=listo)
+            self.aviso(f"Listo. El Excel «{Path(ruta).name}» se está abriendo.\n\nObras para revisar: {r}\n"
+                       f"Obras que no aparecen en ningún lado: {n}\nEstán en las fuentes y no en su matriz: "
+                       f"{len(res['fuera'])}\n\nSi no se abre, está en Documentos\\MatrizPP\\Exportados.")
+        self.en_segundo_plano(trabajo, al_terminar=listo, al_fallar=fallo)
+        self.estado.setText("Revisando su matriz... al terminar se abre el Excel.")
 
     def excel_convenios(self, preguntar: bool = True):
         if self.proy is None:
@@ -1260,6 +1289,7 @@ class Ventana(vq.VentanaBase):
                     comp = [c for r in pagos_smartgob.leer_varios(sg) for c in r.compromisos]
                 except Exception:  # noqa: BLE001
                     comp = []
+            t.avisar(0, 0, "Excel de finanzas: buscando cada obra en los reportes...")
             return finanzas.armar_excel(carpeta, destino, proy, comp)
 
         def listo(ruta):

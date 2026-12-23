@@ -125,9 +125,11 @@ def celdas(o, q: list, c: list, sg_anio: dict, fin: list) -> list[dict]:
     return out
 
 
-def revisar(p, archivos_smartgob=None, avisos: list | None = None) -> dict:
+def revisar(p, archivos_smartgob=None, avisos: list | None = None, avance=None) -> dict:
     """{"filas": [...una por obra...], "revisado": {"quipux": bool, "convenios": bool, "smartgob": bool}}."""
+    avance = avance or (lambda i, n, texto: None)
     obras = list(getattr(p, "obras", None) or [])
+    avance(0, 0, "Revisar mi matriz: leyendo los reportes de SmartGob...")
     qx = _por_obra(getattr(p, "quipux", None) or [])
     cv = _por_obra([c for c in getattr(p, "convenios_web", None) or [] if c.get("es_pp") or c.get("ids")])
     from . import uniones as U
@@ -142,12 +144,15 @@ def revisar(p, archivos_smartgob=None, avisos: list | None = None) -> dict:
         except Exception as e:  # noqa: BLE001
             if avisos is not None:
                 avisos.append(f"No se pudieron leer los Excel de SmartGob: {e}")
+    avance(0, 0, "Revisar mi matriz: buscando en los reportes financieros...")
     fin, hay_fin = _finanzas(p, compromisos, avisos)
     sg_anio = _por_obra_y_anio(p, compromisos)
     revisado = {"quipux": bool(getattr(p, "quipux", None)), "convenios": bool(getattr(p, "convenios_web", None)),
                 "smartgob": bool(compromisos), "finanzas": hay_fin}
     filas = []
-    for o in obras:
+    for k, o in enumerate(obras, 1):
+        if k % 10 == 1 or k == len(obras):
+            avance(k, len(obras), "obras revisadas (Revisar mi matriz)")
         motivos: list[str] = []
         q = qx.get(o.id, [])
         c = cv.get(o.id, [])

@@ -3,10 +3,16 @@ from __future__ import annotations
 import collections
 import re, unicodedata
 from dataclasses import dataclass, field
+from functools import lru_cache
 import openpyxl
 
 def norm(t) -> str:
-    t = unicodedata.normalize("NFD", str(t or "")).encode("ascii", "ignore").decode().upper()
+    return _norm(str(t or ""))
+
+
+@lru_cache(maxsize=200_000)          # 3.49: los mismos textos se comparan miles de veces
+def _norm(t: str) -> str:
+    t = unicodedata.normalize("NFD", t).encode("ascii", "ignore").decode().upper()
     return re.sub(r"\s+", " ", re.sub(r"[^A-Z0-9 ]", " ", t)).strip()
 
 # ---------- códigos ----------

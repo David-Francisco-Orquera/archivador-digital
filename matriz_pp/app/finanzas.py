@@ -140,23 +140,23 @@ def codigos_por_obra(proyecto, compromisos) -> list[dict]:
     return list(por_obra.values())
 
 
-def _aparece(numero: str, texto: str) -> bool:
-    """¿El número (CERT-123-2025, 0001236-2026, 161-DPCYG-2025...) está en el texto de la fila?"""
-    n = L.norm(numero)
-    if n and n in L.norm(texto):
-        return True
-    dg = _digitos(numero)
-    return len(dg) >= 4 and re.search(r"(?<!\d)0*" + re.escape(dg) + r"(?!\d)", re.sub(r"[-/ ]", "", texto)) is not None
-
-
 def donde_esta(obras: list[dict], reportes: list[dict]) -> list[dict]:
     out = []
+    # cada fila se prepara UNA vez (3.49: antes se rehacía por cada número y tardaba muchos minutos)
+    listos = []
+    for r in reportes:
+        filas = []
+        for f in r["filas"]:
+            t = _texto_fila(f)
+            juntos = re.findall(r"\d+", re.sub(r"[-/ ]", "", t))
+            filas.append((t, L.norm(t), {x.lstrip("0") for x in juntos}))
+        listos.append((r, filas))
     for d in obras:
         for num in sorted(d["numeros"]):
-            for r in reportes:
-                for f in r["filas"]:
-                    t = _texto_fila(f)
-                    if _aparece(num, t):
+            n, dg = L.norm(num), _digitos(num)
+            for r, filas in listos:
+                for t, tn, numeros in filas:
+                    if (n and n in tn) or (len(dg) >= 4 and dg in numeros):
                         out.append({"parroquia": d["parroquia"], "obra": d["obra"], "numero": num,
                                     "reporte": f"{r['nombre']} {r['anio']}".strip(), "fila": t[:500]})
     return out

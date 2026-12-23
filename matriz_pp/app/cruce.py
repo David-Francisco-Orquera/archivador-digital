@@ -2,6 +2,7 @@
 from __future__ import annotations
 import csv, re
 from difflib import SequenceMatcher
+from functools import lru_cache
 from .lectura import norm, procesos_en, contratos_en, convenios_en
 
 COMPRADOR = "GOBIERNO AUTONOMO DESCENTRALIZADO DE SAN MIGUEL DE IBARRA"
@@ -52,16 +53,33 @@ VACIAS = set("""DE DEL LA LAS EL LOS Y EN A AL PARA CON POR SECTOR BARRIO BARRIO
 PARROQUIAL PARROQUIAS CANTON IBARRA OBRA OBRAS S N SN""".split())
 
 def fichas(t: str) -> set:
-    return {w for w in norm(t).split() if w not in VACIAS and len(w) > 2}
+    return set(_fichas(str(t or "")))
+
+
+@lru_cache(maxsize=50_000)
+def _fichas(t: str) -> frozenset:
+    return frozenset(w for w in norm(t).split() if w not in VACIAS and len(w) > 2)
+
+
+@lru_cache(maxsize=500_000)
+def _casi_igual(w: str, x: str) -> bool:
+    """Igual que ratio() >= 0.85, pero descartando antes por el largo (3.49: era lo más lento del programa)."""
+    s = SequenceMatcher(None, w, x)
+    return s.real_quick_ratio() >= 0.85 and s.quick_ratio() >= 0.85 and s.ratio() >= 0.85
+
+
+@lru_cache(maxsize=200_000)
+def _parecido(a: str, b: str) -> float:
+    fa, fb = _fichas(a), _fichas(b)
+    if not fa or not fb:
+        return 0.0
+    return sum(1 for w in fa if w in fb or any(_casi_igual(w, x) for x in fb)) / len(fa)
+
 
 def parecido(a: str, b: str) -> float:
     """Parecido por palabras importantes (0 a 1): qué parte de las palabras de 'a' están en 'b'."""
-    fa, fb = fichas(a), fichas(b)
-    if not fa or not fb:
-        return 0.0
     # palabra igual o casi igual (FEBERERO ~ FEBRERO, BATERIAS ~ BATERÍAS)
-    hit = sum(1 for w in fa if w in fb or any(SequenceMatcher(None, w, x).ratio() >= 0.85 for x in fb))
-    return hit / len(fa)
+    return _parecido(str(a or ""), str(b or ""))
 
 def mejor_detalle(obra, candidatos, estricto=False):
     """Renglón del detalle de contratos más parecido. Barrio y obra pesan 50 % cada uno.
