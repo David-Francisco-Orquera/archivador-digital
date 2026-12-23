@@ -75,6 +75,18 @@ cat > /opt/arbitraje/openbox.xml <<'X'
   <applications><application type="normal"><maximized>yes</maximized></application></applications>
 </openbox_config>
 X
+# Modo celular: el mismo programa sin tocarlo, pero solo la pagina principal de cada casa (con «todo»: todos los deportes).
+cat > /opt/arbitraje/celular.py <<'X'
+import os, runpy, sys
+prog = sys.argv[1]
+carpeta = os.path.dirname(prog)
+sys.path[:0] = [carpeta, os.path.join(os.path.dirname(carpeta), "biblioteca")]
+if os.environ.get("ARBI_MODO") != "todo":
+    from app import lectores
+    lectores.MAX_DEPORTES = 0
+sys.argv = sys.argv[1:]
+runpy.run_path(prog, run_name="__main__")
+X
 cat > /opt/arbitraje/bin/correr <<'X'
 #!/bin/bash
 export PATH=/opt/arbitraje/bin:$PATH LANG=C.UTF-8 PYTHONUTF8=1 TZ=America/Guayaquil
@@ -108,7 +120,7 @@ xdpyinfo >/dev/null 2>&1 || { echo "No responde la pantalla de Termux:X11. Revis
 sleep 2                                            # que la pantalla tome su tamano
 export QT_SCALE_FACTOR=$(xdpyinfo | awk '/dimensions:/{split($2,a,"x"); m=(a[1]>a[2])?a[1]:a[2]; s=m/1200; if(s<0.6)s=0.6; if(s>3)s=3; printf "%.2f",s}')
 openbox --config-file /opt/arbitraje/openbox.xml >/dev/null 2>&1 & ob=$!
-$py $prog 2>/tmp/arbi_error.txt & pp=$!
+$py /opt/arbitraje/celular.py $prog 2>/tmp/arbi_error.txt & pp=$!
 trap 'kill $pp 2>/dev/null' INT TERM HUP            # CTRL + C en Termux tambien lo cierra
 wait $pp; r=$?
 kill $ob 2>/dev/null
@@ -130,6 +142,7 @@ termux-wake-lock 2>/dev/null
 pkill -f termux-x11 2>/dev/null; sleep 1
 termux-x11 :0 >/dev/null 2>&1 & x=$!
 am start --user 0 -n com.termux.x11/com.termux.x11.MainActivity >/dev/null 2>&1
+sleep 2; timeout 6 termux-x11-preference "forceOrientation":"landscape" >/dev/null 2>&1   # siempre acostado
 ( tail -n 0 -f "$buzon" | while read -r u; do
     case "$u" in
       https://*) termux-open-url "$u" ;;
@@ -139,7 +152,9 @@ am start --user 0 -n com.termux.x11/com.termux.x11.MainActivity >/dev/null 2>&1
 fin() { pkill -P $b 2>/dev/null; kill $b $x 2>/dev/null; pkill -f termux-x11 2>/dev/null; termux-wake-unlock 2>/dev/null; }
 trap fin EXIT
 echo "Abriendo... mire la app Termux:X11, con el celular acostado. Para cerrar: la X del programa."
-proot-distro login debian --shared-tmp --env DISPLAY=:0 -- /opt/arbitraje/bin/correr || {
+modo=principal; [ "$1" = todo ] && modo=todo
+[ $modo = todo ] && echo "Modo TODO: todos los deportes (puede tardar mas de 20 minutos)." || echo "Modo celular: solo la pagina principal de cada casa. Para todos los deportes: arbitraje todo"
+proot-distro login debian --shared-tmp --env DISPLAY=:0 --env ARBI_MODO=$modo -- /opt/arbitraje/bin/correr || {
   echo "Se cerro con error. Ultimas lineas:"; tail -n 15 "$T/arbi_error.txt" 2>/dev/null; }
 X
 chmod +x "$PREFIX/bin/arbitraje"
