@@ -34,7 +34,7 @@ TIPOS = ("oficio", "memorando", "acta", "certificacion", "certificado", "comprob
 _MESES = ("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre",
           "octubre", "noviembre", "diciembre")
 _RE_CODIGO = re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9]+(?:\s?[-/–]\s?[A-Za-z0-9]+)+(?![A-Za-z0-9])")
-_RE_NRO = re.compile(r"\b(?:nro|n[°º]|no|num|numero|número)\.?\s*:?\s*(\d{2,})\b", re.IGNORECASE)
+_RE_NRO = re.compile(r"\b(?:nro|n[°º*]|no|num|numero|número)\.?\s*:?\s*(\d{2,})\b", re.IGNORECASE)
 _RE_FECHA = re.compile(r"^\d{1,4}[-/]\d{1,2}[-/]\d{1,4}$")
 
 UMBRAL_PAGINAS = 4          # PDF con mas paginas que esto se revisa por dentro
@@ -75,7 +75,7 @@ _RE_CITA_TRAS_NUMERO = re.compile(
     r"suscrit|dirigid|mediante|en\s+el\s+que|en\s+la\s+que|con\s+el\s+cual)",
     re.IGNORECASE)
 _RE_PIE_OTRO = re.compile(
-    r"(?:^|\s)(convenio|contrato|adenda|addendum)\s*(?:N\s?[º°o.]|Nro\.?|No\.)\s*:?\s*"
+    r"(?:^|\s)(convenio|contrato|adenda|addendum)\s*(?:N\s?[º°o.*]|Nro\.?|No\.)\s*:?\s*"
     r"([A-Za-z0-9]+(?:\s?[-/–]\s?[A-Za-z0-9]+)+)", re.IGNORECASE)
 LINEAS_PIE = 8
 
@@ -164,6 +164,28 @@ _RE_CLAUSULA = re.compile(
     r"D[EÉ]CIMA(?:\s+\w+)?|\d+)", re.IGNORECASE)
 
 
+def _inicioEnMinuscula(texto: str) -> bool:
+    """Lo único que hace parecer «inicio» a la hoja es un renglón a media frase («contrato 041-…»)."""
+    for linea in [x.strip() for x in texto.splitlines() if x.strip()][:LINEAS_INICIO]:
+        if any(textoNorm(linea).startswith("_" + t) for t in TIPOS + _PLURALES) and \
+                not next((c for c in linea if c.isalpha()), "A").islower():
+            return False
+    return not esHojaBanco(texto)
+
+
+def soloLaCita(b: "Busqueda", texto: str) -> bool:
+    """La hoja se lee, no empieza ningún documento y nombra el número pedido solo dentro de una frase:
+    aunque el ARCHIVO se llame con ese número, no es ese documento (David 2026-12-23: la hoja de
+    firmas del acta guardada como «Informe_GPI-NA-DGF-JP-2022-0017-O.pdf»)."""
+    fuertes = [k for k in b.codigos if not esDebil(k)]
+    if not fuertes or not esPedazo(texto) or tipoPropio(texto)[0]:
+        return False
+    lineas = [x for x in texto.splitlines() if x.strip()]
+    con = [(i, k) for i, x in enumerate(lineas) for k in fuertes if _buscar(k, claveCodigo(x))]
+    return bool(con) and all(esLineaDeCita(lineas, i) or _RE_CITA.search(lineas[i])
+                             or not esLineaIdentificador(lineas, i, k) for i, k in con)
+
+
 def dondeSeCita(textos: list[str], n: int, mostrados: list[str] = ()) -> tuple[str, str]:
     """(documento que cita, cláusula) para la hoja n (0-based): el documento por el pie de la hoja
     («Convenio N° 029-GPI-PS-2023») o por el título de la primera hoja de ese documento; la
@@ -175,7 +197,7 @@ def dondeSeCita(textos: list[str], n: int, mostrados: list[str] = ()) -> tuple[s
         doc = re.split(r"\s+-\s+\(|\s+\(", doc)[0].strip(" -")
     else:
         for i in range(n, max(-1, n - MAX_HOJAS_DOCUMENTO), -1):
-            if pareceInicio(textos[i] or ""):
+            if pareceInicio(textos[i] or "") and not _inicioEnMinuscula(textos[i] or ""):
                 tit = tipoPropio(textos[i] or "")[1]
                 doc = " ".join(tit.strip(" |").split()) if tit else queEs(textos[i] or "")
                 break
@@ -208,9 +230,16 @@ def textoNorm(t: str) -> str:
     return "_" + re.sub(r"[^a-z0-9]+", "_", _sinTildes(t).lower()).strip("_") + "_"
 
 
+# guiones que el OCR pierde junto al AÑO de un número con siglas: «SFVRH-2021012-AP», «…-2022-12AP»
+# (David 2026-12-23). Solo ahí: entre otras cifras no se sabe dónde iba el guion.
+_RE_GUION_PERDIDO = re.compile(r"(?<=[a-z]_)((?:19|20)\d\d)(?:(\d{3,5})|_(\d{1,5}))_?([a-z]{1,3})(?=_)")
+
+
 def claveCodigo(t: str) -> str:
-    """Para comparar codigos con errores de OCR: O=0 y sin ceros a la izquierda."""
-    s = textoNorm(t).replace("o", "0")
+    """Para comparar codigos con errores de OCR: O=0, sin ceros a la izquierda y con los guiones
+    perdidos junto al año repuestos."""
+    s = _RE_GUION_PERDIDO.sub(lambda m: f"{m.group(1)}_{m.group(2) or m.group(3)}_{m.group(4)}",
+                              textoNorm(t)).replace("o", "0")
     return re.sub(r"(?<=_)0+(?=\d)", "", s)
 
 
@@ -718,7 +747,7 @@ def tituloDe(texto: str) -> str:
         if sig and not _RE_MEMBRETE.search(sig) and (
                 len(l) < 25 or (not re.search(r"\d", l) and re.search(r"\d+-[A-Z]", sig))):
             titulo += " " + sig
-        titulo = re.sub(r"\b(?:N\s?[º°o!]{1,2}|Nro)\.?\s*(?=\d)", "Nro. ", titulo)
+        titulo = re.sub(r"\b(?:N\s?[º°o!*]{1,2}|Nro)\.?\s*(?=\d)", "Nro. ", titulo)
         titulo = re.sub(r"[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9 .,/-]+", "", titulo.replace("·", "-"))
         titulo = " ".join(titulo.split()).strip(" .,-")
         titulo = titulo[:100].rsplit(" ", 1)[0] if len(titulo) > 100 else titulo
@@ -844,7 +873,7 @@ def tituloConNumero(texto: str) -> tuple[str, str] | None:
     i = lineas.index(linea) if linea in lineas else 0
     titulo = linea
     for sig in lineas[i + 1:i + 3]:
-        if re.match(r"(?:N\s?[º°o.]|Nro|No\.?\s|N[úu]m|\d)", sig, re.IGNORECASE):
+        if re.match(r"(?:N\s?[º°o.*]|Nro|No\.?\s|N[úu]m|\d)", sig, re.IGNORECASE):
             titulo += " " + sig
             break
     return tipo, titulo
@@ -883,6 +912,14 @@ def verificar(b: Busqueda, textos: list[str]) -> tuple[bool | None, str]:
     que = queEs(primeras[0]) if primeras else ""
     if not any(len(t.strip()) >= MIN_TEXTO_VERIFICAR for t in primeras):
         return None, que
+    from salida.titulo_documento import esOtraActa, tieneTitulo
+    otra = esOtraActa(b.documento, primeras[0])
+    if otra:
+        # la recepción definitiva trae en su cuadro «ACTA DE RECEPCIÓN PROVISIONAL N° …»: la nombra,
+        # no es ella (David 2026-12-23, fila 41 del 179)
+        return False, otra
+    if not b.codigos and not b.numeros and tieneTitulo(b.documento, primeras[0]):
+        return True, que
     cabeza = textoNorm(" ".join("\n".join(t.splitlines()[:LINEAS_VERIFICAR]) for t in primeras))
     tipo_ok = (None if not b.tipo else
                any(("_" + w) in cabeza for w in _SINONIMOS.get(b.tipo, (b.tipo,))))
@@ -1398,4 +1435,9 @@ def fraseCodigo(texto: str, mostrados: list[str]) -> str:
         i = t.find(k) if k else -1
         if i >= 0:
             return _frase(t, max(0, i - 120), i + len(k) + 80)
+        # el OCR perdió un guion: «2021012» por «2021-012»
+        partes = [re.escape(x) for x in k.split("_") if x]
+        m2 = re.search("_" + "_?".join(partes) + "_", t) if len(partes) >= 3 else None
+        if m2:
+            return _frase(t, max(0, m2.start() - 120), m2.end() + 80)
     return ""

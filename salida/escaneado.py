@@ -35,7 +35,7 @@ from typing import Callable
 
 import pymupdf as fitz
 
-from salida.entrega import FISICO, SUFIJO_INFORME, leerIndice
+from salida.entrega import FALTA as FALTA_ENTREGA, FISICO, SUFIJO_INFORME, leerIndice
 
 SUFIJO_REVISION = "_REVISION.xlsx"
 SUFIJO_FALTANTES = "_FALTANTES.pdf"
@@ -496,7 +496,7 @@ def leerPendientesInforme(informe: Path) -> list[Esperado]:
         if est.startswith(("Copiado", "Extraído")):
             copiados.add(num)
             continue
-        if est not in (FISICO, "No encontrado", "No hallado dentro del PDF", "No es el documento"):
+        if est.split(":")[0] not in FALTA_ENTREGA:
             continue
         e = grupos.get(num)
         if e is None:

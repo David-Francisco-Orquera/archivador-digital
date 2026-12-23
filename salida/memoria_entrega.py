@@ -23,6 +23,8 @@ from typing import Callable
 
 ARCHIVO = "memoria_entrega.json"
 SI, NO, USAR = "si", "no", "usar"
+PARTE = "parte"           # otro archivo del MISMO documento (está partido; David 2026-12-23)
+PARTES = "partes"
 NO_APLICA = "no_aplica"   # el convenio no prevé ese documento (David 2026-12-22, acta del 013-PSM-2023)
 TEMP_UNIR = "archivador_unir_"     # carpeta temporal de salida/entrega._unirHojas
 
@@ -37,6 +39,16 @@ def claveFila(documento: str) -> str:
     """La fila se reconoce por lo que dice su documento (el número de fila cambia)."""
     from salida.extraer_documento import textoNorm
     return textoNorm(documento or "").strip("_")[:160]
+
+
+def claveBase(documento: str) -> str:
+    """La fila sin sus notas entre paréntesis; '' si lo que queda no la distingue («Oficio»)."""
+    from salida.extraer_documento import preparar
+    from salida.titulo_documento import palabrasTitulo
+    b = preparar(documento, None)
+    if not (b.codigos or b.numeros or palabrasTitulo(documento)):
+        return ""
+    return claveFila(re.sub(r"\s*\([^)]*\)?", " ", documento or ""))
 
 
 def claveConvenio(convenio: str) -> str:
@@ -62,6 +74,7 @@ class MemoriaEntrega:
         d = leer(self.ruta)
         self.datos["filas"] = dict(d.get("filas", {}) or {})
         self.datos["alias"] = dict(d.get("alias", {}) or {})
+        self._indice: dict[str, list[str]] = {}    # convenio -> filas del índice de ahora
 
     def guardar(self) -> bool:
         from utilidades.json_seguro import guardar
@@ -69,7 +82,24 @@ class MemoriaEntrega:
 
     # ------------------------------------------------------------------ leer
     def fila(self, convenio: str, documento: str) -> dict | None:
-        return self.datos["filas"].get(claveConvenio(convenio), {}).get(claveFila(documento))
+        return self.datos["filas"].get(claveConvenio(convenio), {}).get(self._clave(convenio, documento))
+
+    def usarIndice(self, convenio: str, documentos: list[str]) -> None:
+        """Las filas del índice que se está verificando, para reconocer una fila cuya nota cambió."""
+        self._indice[claveConvenio(convenio)] = list(documentos)
+
+    def _clave(self, convenio: str, documento: str) -> str:
+        """La clave con que está guardada la fila. Al rehacer el índice cambia lo de entre paréntesis
+        («Acta de Fiel Cumplimiento (USD 3.254,69)»): sigue siendo la misma fila si es la ÚNICA con ese
+        nombre, y su decisión no se pierde."""
+        k = claveFila(documento)
+        filas = self.datos["filas"].get(claveConvenio(convenio), {})
+        base = claveBase(documento)
+        indice = self._indice.get(claveConvenio(convenio), [])
+        if k in filas or not base or sum(claveBase(d) == base for d in indice) != 1:
+            return k
+        iguales = [x for x, f in filas.items() if claveBase(f.get("documento") or "") == base]
+        return iguales[0] if len(iguales) == 1 else k
 
     def hayDecisiones(self, convenio: str) -> bool:
         return bool(self.datos["filas"].get(claveConvenio(convenio)))
@@ -113,11 +143,19 @@ class MemoriaEntrega:
         f = self.fila(convenio, documento)
         return f.get(USAR) if f else None
 
+    def ubicarPartes(self, convenio: str, documento: str, archivos: list[Path], huella) -> list[Path]:
+        """Los otros archivos que David sumó a la fila (documento partido), en su orden."""
+        halladas = [self._ubicar(r, archivos, huella)
+                    for r in (self.fila(convenio, documento) or {}).get(PARTES, [])]
+        return [p for p in halladas if p is not None]
+
     def ubicarElegido(self, convenio: str, documento: str, archivos: list[Path],
                       huella) -> Path | None:
         """El archivo elegido entre los que se revisan (aunque haya cambiado de nombre o de
         carpeta); si no está entre ellos pero sigue en su ruta, esa ruta."""
-        reg = self.elegido(convenio, documento)
+        return self._ubicar(self.elegido(convenio, documento), archivos, huella)
+
+    def _ubicar(self, reg: dict | None, archivos: list[Path], huella) -> Path | None:
         if not reg:
             return None
         por_nombre = [p for p in archivos if p.name.lower() == str(reg.get("nombre", "")).lower()]
@@ -137,7 +175,7 @@ class MemoriaEntrega:
         reg = {"nombre": archivo.name, "ruta": str(archivo), "tam": archivo.stat().st_size,
                "huella": huella, "fecha": date.today().isoformat()}
         filas = self.datos["filas"].setdefault(claveConvenio(convenio), {})
-        f = filas.setdefault(claveFila(documento), {"documento": documento})
+        f = filas.setdefault(self._clave(convenio, documento), {"documento": documento})
         mismo = (lambda r: bool(r) and r.get("huella") == huella)
         if accion == SI:
             f[SI] = reg
@@ -147,14 +185,25 @@ class MemoriaEntrega:
             for k in (SI, USAR):
                 if mismo(f.get(k)):
                     f.pop(k)
+            f[PARTES] = [r for r in f.get(PARTES, []) if not mismo(r)]
+            if not f.get(USAR) and f[PARTES]:
+                f[USAR] = f[PARTES].pop(0)
+        elif accion == PARTE:
+            if not f.get(USAR):
+                f[USAR] = reg
+            elif not mismo(f[USAR]):
+                f[PARTES] = [r for r in f.get(PARTES, []) if not mismo(r)] + [reg]
+            f[NO] = [r for r in f.get(NO, []) if not mismo(r)]
         elif accion == USAR:
             f[USAR] = reg
+            f.pop(PARTES, None)
             f[NO] = [r for r in f.get(NO, []) if not mismo(r)]
             self._aprenderAlias(codigos_fila, archivo.name)
         else:
             raise ValueError(accion)
-        if not f.get(NO):
-            f.pop(NO, None)
+        for k in (NO, PARTES):
+            if not f.get(k):
+                f.pop(k, None)
 
     def noAplica(self, convenio: str, documento: str) -> dict | None:
         """{"fecha", "observacion"} si David marcó la fila «No aplica»; None si no."""
@@ -163,7 +212,7 @@ class MemoriaEntrega:
     def marcarNoAplica(self, convenio: str, documento: str, observacion: str = "") -> None:
         """«No aplica»: la fila no se busca ni cuenta como faltante; se guarda su observación."""
         filas = self.datos["filas"].setdefault(claveConvenio(convenio), {})
-        f = filas.setdefault(claveFila(documento), {"documento": documento})
+        f = filas.setdefault(self._clave(convenio, documento), {"documento": documento})
         f[NO_APLICA] = {"fecha": date.today().isoformat(), "observacion": (observacion or "").strip()}
 
     def quitarNoAplica(self, convenio: str, documento: str) -> None:
@@ -174,7 +223,7 @@ class MemoriaEntrega:
                 self.olvidar(convenio, documento)
 
     def olvidar(self, convenio: str, documento: str) -> None:
-        self.datos["filas"].get(claveConvenio(convenio), {}).pop(claveFila(documento), None)
+        self.datos["filas"].get(claveConvenio(convenio), {}).pop(self._clave(convenio, documento), None)
 
     def _aprenderAlias(self, codigos_fila: list[str], nombre: str) -> None:
         """El índice dice un número y el archivo elegido lleva otro: se recuerda la pareja."""
@@ -198,6 +247,8 @@ class MemoriaEntrega:
         partes = []
         if f.get(USAR):
             partes.append(f"Elegiste «{f[USAR]['nombre']}» ({f[USAR]['fecha']}).")
+        if f.get(PARTES):
+            partes.append("Y además: " + ", ".join(f"«{r['nombre']}»" for r in f[PARTES]) + ".")
         if f.get(SI):
             partes.append(f"Confirmaste «{f[SI]['nombre']}» ({f[SI]['fecha']}).")
         if f.get(NO):
