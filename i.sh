@@ -33,7 +33,14 @@ apt-get install -y --no-install-recommends ca-certificates git python3 python3-v
   libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-render0 libxcb-shape0 \
   libxcb-shm0 libxcb-sync1 libxcb-util1 libxcb-xfixes0 libxcb-xkb1 libzstd1 libbrotli1
 [ -x /opt/arbitraje/py/bin/python ] || python3 -m venv /opt/arbitraje/py
-/opt/arbitraje/py/bin/pip install --no-cache-dir PySide6==6.12.0 openpyxl==3.1.5
+# Con internet inestable: retoma la descarga cortada y lo ya bajado queda guardado para el siguiente intento.
+listo=no
+for i in 1 2 3 4 5 6; do
+  /opt/arbitraje/py/bin/pip install --timeout 60 --retries 15 --resume-retries 40 PySide6==6.12.0 openpyxl==3.1.5 && { listo=si; break; }
+  echo "Se corto la descarga (intento $i de 6). Reintento en 10 segundos..."; sleep 10
+done
+[ $listo = si ]
+/opt/arbitraje/py/bin/pip cache purge >/dev/null 2>&1 || true
 [ -d /opt/arbitraje/repo/.git ] || git clone --depth 1 https://github.com/David-Francisco-Orquera/archivador-digital /opt/arbitraje/repo
 
 mkdir -p /opt/arbitraje/bin
