@@ -40,6 +40,7 @@ class Estado:
         self.al_cambiar_preferencias = None   # función(prefs) que pone la ventana: guarda y sigue el tema
         self.archivos_pagos = None       # función() que pone la ventana: los Excel de SmartGob elegidos
         self._pagos: tuple | None = None  # (firma, datos) para no releer SmartGob en cada vista
+        self._sercop: tuple | None = None  # (versión, candidatos del SERCOP) para no buscar en cada vista
 
     def cambiar_preferencias(self, cambios: dict, avisar: bool = True) -> dict:
         with self.lock:
@@ -91,6 +92,24 @@ class Estado:
         d = pagos_smartgob.pagos_web(p, archivos)
         with self.lock:
             self._pagos = (firma_, d)
+        return d
+
+    def sercop(self) -> dict:
+        """Obras sin proceso y sus candidatos del SERCOP (3.50). Se busca de nuevo cuando algo cambia."""
+        from . import buscar_sercop
+        with self.lock:
+            if self._sercop and self._sercop[0] == self.version:
+                return self._sercop[1]
+            p, v = self.proyecto, self.version
+        if p is None:
+            return {"hay": False, "motivo": "sin_matriz", "obras": []}
+        if not getattr(p, "sercop", None):
+            return {"hay": False, "motivo": "sin_sercop", "obras": []}
+        lista = buscar_sercop.buscar(p)
+        d = {"hay": True, "obras": lista, "resumen": buscar_sercop.resumen(lista), "n_procesos": len(p.sercop),
+             "fuerte": buscar_sercop.FUERTE}
+        with self.lock:
+            self._sercop = (v, d)
         return d
 
     def confirmar_union(self, clave: str, respuesta: str, texto: str = "") -> dict:
@@ -158,6 +177,8 @@ def _manejador(estado: Estado, clave: str):
                         return self._json({"arreglos": [a.dict() for a in nucleo.plan_reparacion(estado.proyecto)]})
                     if u.path == "/api/pagos":
                         return self._json(estado.pagos())
+                    if u.path == "/api/sercop":
+                        return self._json(estado.sercop())
                     if u.path == "/api/hoja":
                         nombre = parse_qs(u.query).get("nombre", [""])[0]
                         return self._json(estado.hoja(nombre))

@@ -972,13 +972,12 @@ class Ventana(vq.VentanaBase):
         guardar_ajustes(self.aj)
         self.campos["sercop"].setText(str(res["ruta"]))
         self.refrescar_tarjetas()
-        extra = f" {res['errores']} consultas no respondieron (vuelva a pulsar para reintentarlas)." \
-            if res["errores"] else ""
+        extra = resumen_sercop(res)
         if res.get("detenido"):
             self.aviso(f"Se detuvo. Quedaron guardados {res['procesos']} procesos (todo lo bajado hasta ahora).\n"
                        "La próxima vez que pulse «Bajar otra vez...» sigue desde donde quedó.")
         else:
-            self.aviso(f"Listo: {res['procesos']} procesos del portal guardados.{extra}")
+            self.aviso(f"Listo: {res['procesos']} procesos del portal guardados.\n\n{extra}".strip())
         if self.proy is not None or self._ruta("parroquias"):
             self.cargar()
 
@@ -1386,6 +1385,24 @@ class Ventana(vq.VentanaBase):
         self.estado.setText(f"Novedades: {si} para agregar, {len(cambios) - si} no.")
         if self.pregunta(f"Listo: {si} novedades quedan para agregar.\n\n¿Exporto ahora su matriz con ellas?"):
             self.exportar()
+
+
+def resumen_sercop(res: dict) -> str:
+    """Cuántos procesos trajo cada año y qué no contestó, para que se note si la lista quedó incompleta (3.50)."""
+    lineas = []
+    por_anio = res.get("por_anio") or {}
+    if por_anio:
+        lineas.append("Por año: " + ", ".join(f"{a}: {n}" for a, n in sorted(por_anio.items())) + ".")
+        vacios = [str(a) for a, n in sorted(por_anio.items()) if not n]
+        if vacios:
+            lineas.append(f"OJO: {', '.join(vacios)} sin ningún proceso. Si el portal no contestó, pulse «Bajar otra "
+                          "vez...» más tarde (lo ya bajado no se repite).")
+    if res.get("errores"):
+        sr = res.get("sin_respuesta") or []
+        lineas.append(f"{res['errores']} consultas no respondieron ni al segundo intento"
+                      + (f" (por ejemplo {', '.join(sr[:4])})" if sr else "")
+                      + ". Vuelva a pulsar «Bajar otra vez...» para pedirlas de nuevo.")
+    return "\n".join(lineas)
 
 
 def resumen_smartgob(res: dict) -> str:

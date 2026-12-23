@@ -1,6 +1,7 @@
 """Pruebas con Excel FICTICIOS (nunca datos reales). Correr: python -m pytest matriz_pp/pruebas -q"""
 import io
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -2124,7 +2125,7 @@ def test_obras_que_no_aparecen_en_ningun_lado(tmp_path, datos):
     assert not r["1"]["ninguno"] and r["1"]["smartgob"].startswith("Pagada")
     assert not r["3"]["ninguno"] and r["3"]["quipux"] == ["IMI-X-2025-0001-M"]
     assert r["2"]["ninguno"]
-    assert res["revisado"] == {"quipux": True, "convenios": False, "smartgob": True, "finanzas": False}
+    assert res["revisado"] == {"quipux": True, "convenios": False, "smartgob": True, "finanzas": False, "sercop": True}
     ruta = sin_rastro.excel(res, tmp_path / "Exportados")
     wb = openpyxl.load_workbook(ruta)
     assert r["1"]["veredicto"] == sin_rastro.BIEN and r["2"]["veredicto"] == sin_rastro.NADA
@@ -2385,3 +2386,128 @@ def test_parecido_rapido_da_lo_mismo():
     for a in pal:
         for b in pal:
             assert cruce._casi_igual(a, b) == (SequenceMatcher(None, a, b).ratio() >= 0.85)
+
+
+# ------------------------------------------------------------------ 3.50: buscar en el SERCOP las obras sin proceso
+def _obra(par, fila, barrio, obra, valores):
+    from app import lectura as L
+    return L.Obra(parroquia=par, seccion="", hoja=par, fila=fila, numero=str(fila), barrio=barrio, obra=obra,
+                  sector="", valores=valores)
+
+
+def _proy(obras, sercop, filas=None):
+    import types
+    return types.SimpleNamespace(obras=obras, sercop=sercop, filas=filas or [], quipux=[], convenios_web=[])
+
+
+_P = "GOBIERNO AUTONOMO DESCENTRALIZADO DE SAN MIGUEL DE IBARRA"
+
+
+def test_buscar_sercop_encuentra_la_obra_con_otro_nombre():
+    """David 23/12 (su jefa): en el SERCOP el nombre cambia; buscar por sector, parroquia y palabras parecidas."""
+    from app import buscar_sercop as BS
+    o = _obra("CARANQUI", 30, "PARROQUIA", "Aporte para cambio de cubierta de la Unidad Eduactiva Agustín Cueva Dávila",
+              {2025: 15000.0})
+    otra = _obra("CARANQUI", 31, "LA FLORIDA", "Adoquinado de la calle principal", {2025: 9000.0})
+    sercop = {
+        "LICO-GADM-IBARRA-2026-003": {"descripcion": "INTERVENCIÓN EN LAS UNIDADES EDUCATIVAS AGUSTÍN CUEVA DÁVILA, "
+                                      "YAHUARCOCHA Y CARANQUI PARROQUIAS SAN FRANCISCO, ALPACHACA Y CARANQUI",
+                                      "fecha": "2026-07-24", "monto": "866195.41", "comprador": _P},
+        "COTO-GADM-IBARRA-2025-011": {"descripcion": "ADOQUINADO DE CALLES EN LA PARROQUIA ALPACHACA",
+                                      "fecha": "2025-05-01", "monto": "9000", "comprador": _P},     # otra parroquia
+        "COTO-GADM-IBARRA-2019-001": {"descripcion": "CUBIERTA UNIDAD EDUCATIVA AGUSTIN CUEVA CARANQUI",
+                                      "fecha": "2019-01-01", "monto": "1", "comprador": _P},        # año muy lejos
+    }
+    lista = BS.buscar(_proy([o, otra], sercop), confirmadas={})
+    x = next(r for r in lista if r["fila"] == 30)
+    assert x["estado"] == "Candidato fuerte" and x["candidatos"][0]["proceso"] == "LICO-GADM-IBARRA-2026-003"
+    assert "cueva" in x["candidatos"][0]["por_que"] and "parroquia CARANQUI" in x["candidatos"][0]["por_que"]
+    assert all(c["proceso"] != "COTO-GADM-IBARRA-2019-001" for c in x["candidatos"])
+    y = next(r for r in lista if r["fila"] == 31)
+    assert all(c["proceso"] != "COTO-GADM-IBARRA-2025-011" for c in y["candidatos"])   # nombra otra parroquia
+    assert BS.raiz("ADOQUINADO") == BS.raiz("ADOQUINES") and BS.raiz("TECHADO") == BS.raiz("CUBIERTA")
+
+
+def test_buscar_sercop_recuerda_si_y_no_y_revisar_mi_matriz_lo_usa(tmp_path):
+    from app import buscar_sercop as BS
+    from app import sin_rastro, uniones
+    o = _obra("SAN FRANCISCO", 12, "YACUCALLE", "Adecuación de aceras y bordillos de la calle Obispo Mosquera",
+              {2026: 10083.34})
+    o2 = _obra("SAN FRANCISCO", 13, "ROMERILLO", "Arreglo de la casa barrial", {2026: 5041.67})
+    sercop = {
+        "LICO-GADM-IBARRA-2026-012": {"descripcion": "CONSTRUCCIÓN DE ACERAS Y BORDILLOS CALLE OBISPO MOSQUERA "
+                                      "BARRIO YACUCALLE PARROQUIA SAN FRANCISCO", "fecha": "2026-05-27",
+                                      "monto": "88209.46", "comprador": _P},
+        "LICO-GADM-IBARRA-2026-007": {"descripcion": "MANTENIMIENTO DE LA CASA COMUNAL ROMERILLO PARROQUIA SAN "
+                                      "FRANCISCO", "fecha": "2026-04-24", "monto": "5000", "comprador": _P},
+    }
+    p = _proy([o, o2], sercop)
+    lista = BS.buscar(p, confirmadas={})
+    a, b = (next(r for r in lista if r["fila"] == f) for f in (12, 13))
+    assert a["candidatos"][0]["proceso"] == "LICO-GADM-IBARRA-2026-012"
+    assert b["candidatos"] and "comunal" in b["candidatos"][0]["por_que"]      # casa barrial = casa comunal
+    uniones.guardar(a["candidatos"][0]["clave"], "si", o.obra)
+    uniones.guardar(b["candidatos"][0]["clave"], "no", o2.obra)
+    lista = BS.buscar(p)
+    a, b = (next(r for r in lista if r["fila"] == f) for f in (12, 13))
+    assert a["estado"] == "Confirmada por usted" and a["elegida"] == "LICO-GADM-IBARRA-2026-012"
+    assert all(c["proceso"] != "LICO-GADM-IBARRA-2026-007" for c in b["candidatos"])   # «No es»: no vuelve
+    res = sin_rastro.revisar(p, [])
+    r = {f["obra"].fila: f for f in res["filas"]}
+    assert not r[12]["ninguno"] and "confirmado por usted" in r[12]["sercop"]
+    assert res["revisado"]["sercop"] is True
+    wb = openpyxl.load_workbook(sin_rastro.excel(res, tmp_path))
+    assert "SERCOP CANDIDATOS" in wb.sheetnames
+    textos = [c.value for f in wb["SERCOP CANDIDATOS"].iter_rows() for c in f]
+    assert "LICO-GADM-IBARRA-2026-012" in textos and "Confirmada por usted" in textos
+
+
+def test_buscar_sercop_obras_con_proceso_escrito_no_se_buscan():
+    from app import buscar_sercop as BS
+    o = _obra("PRIORATO", 5, "CENTRO", "Cubierta de la cancha", {2025: 100.0})
+    p = _proy([o], {"COTO-GADM-IBARRA-2025-001": {"descripcion": "CUBIERTA CANCHA PRIORATO", "fecha": "2025-01-01"}},
+              filas=[{"id": o.id, "parroquia": "PRIORATO", "proceso": "COTO-GADM-IBARRA-2025-001"}])
+    assert BS.buscar(p, confirmadas={}) == []
+    assert BS.buscar(_proy([o], {}), confirmadas={}) == []                   # sin lista del SERCOP no se busca
+
+
+def test_sercop_pide_otra_vez_lo_que_no_contesto_y_cuenta_por_anio(tmp_path, monkeypatch):
+    """3.50: la lista de David salió con 74 procesos y nada de 2021-2022: segundo intento y conteo por año."""
+    from app import sercop
+    monkeypatch.setattr(sercop, "ESPERA", 0)
+    monkeypatch.setattr(sercop.time, "sleep", lambda s: None)
+    monkeypatch.setattr(sercop, "PALABRAS", ["OBRAS"])
+    fallos = {"2098": 4}                        # 2098 no contesta las 4 veces del primer intento
+
+    def abrir(req, timeout):
+        anio = re.search(r"year=(\d{4})", req.full_url).group(1)
+        if fallos.get(anio):
+            fallos[anio] -= 1
+            raise OSError("sin red")
+        data = [] if "page=2" in req.full_url else [
+            {"ocid": f"ocds-x-COTO-GADM-IBARRA-{anio}-001-1", "title": f"COTO-GADM-IBARRA-{anio}-001-1",
+             "buyer": _P}]
+        return _Resp(json.dumps({"pages": 1, "data": data}).encode())
+    r = sercop.actualizar(None, tmp_path / "s", 2098, 2099, abrir=abrir)
+    assert r["reintentadas"] == 1 and r["errores"] == 0
+    assert r["por_anio"] == {2098: 1, 2099: 1} and r["procesos"] == 2
+    fallos["2097"] = 99
+    r = sercop.actualizar(None, tmp_path / "s2", 2097, 2097, abrir=abrir)
+    assert r["errores"] == 1 and r["sin_respuesta"] == ["2097: obras"] and r["por_anio"] == {2097: 0}
+
+
+def test_tablero_sercop_da_candidatos_y_se_renueva_al_confirmar():
+    from app import servidor
+    o = _obra("LITA", 4, "SAN FRANCISCO DE LITA", "Cubierta de la cancha de uso múltiple", {2025: 20000.0})
+    p = _proy([o], {"COTO-GADM-IBARRA-2025-030": {"descripcion": "CUBIERTA DE LA CANCHA DE USO MULTIPLE BARRIO SAN "
+                                                  "FRANCISCO DE LITA PARROQUIA LITA", "fecha": "2025-03-01",
+                                                  "monto": "20500"}})
+    e = servidor.Estado()
+    e.proyecto, e.version = p, 1
+    d = e.sercop()
+    assert d["hay"] and d["obras"][0]["estado"] == "Candidato fuerte"
+    e.confirmar_union(d["obras"][0]["candidatos"][0]["clave"], "si", o.obra)
+    assert e.sercop()["obras"][0]["estado"] == "Confirmada por usted"
+    e.proyecto = _proy([o], {})
+    e.version += 1
+    assert e.sercop() == {"hay": False, "motivo": "sin_sercop", "obras": []}

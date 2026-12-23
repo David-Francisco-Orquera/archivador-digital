@@ -414,3 +414,11 @@ a.pg-obra:hover { color: var(--acento); text-decoration: underline; }
 .pg-dudosas .pg-item { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 10px 0;
   border-bottom: 1px solid var(--borde, rgba(127,127,127,.25)); }
 .pg-dudosas .fila-botones { display: flex; gap: 6px; flex-shrink: 0; }
+
+/* SERCOP: obras sin proceso y sus candidatos (3.50) */
+.sc-obra { padding: 12px 0; border-bottom: 1px solid var(--borde); }
+.sc-obra:last-child { border-bottom: 0; }
+.sc-obra > div:first-child { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: baseline; }
+.sc-obra > div:first-child small { flex-basis: 100%; }
+.sc-cands { list-style: none; padding: 0 0 0 14px; margin: 6px 0 0; border-left: 3px solid var(--borde-2); }
+.sc-cands .pg-item small { display: block; }

@@ -1,0 +1,264 @@
+"""Buscar en el SERCOP las obras de su matriz que no tienen proceso escrito (David y su jefa, 23/12/2026).
+
+«A veces en el SERCOP un proyecto le cambian de nombre con lo que envían en un principio en el convenio. Lo que no
+se encuentra: primero separar por sectores y segundo ver palabras parecidas de tanto lo que hay en el SERCOP como lo
+que dice el convenio.»
+
+Para cada obra con valor y sin código de proceso en su matriz se buscan los procesos del Municipio en la lista del
+SERCOP y se les pone un puntaje de 0 a 100:
+  - 25  el proceso nombra la parroquia de la obra (si nombra otras parroquias y no la suya, no es candidato)
+  - 15  mismo sector (vialidad, agua potable, alcantarillado, infraestructura, seguridad...)
+  - 30  palabras de la obra que están en el proceso, por su raíz, con sinónimos (adoquinado = adoquín,
+        casa barrial = casa comunal, techado = cubierta, videovigilancia = cámaras...) y aunque estén mal escritas
+        (EDUACTIVA = EDUCATIVA); con 4 palabras iguales ya es el máximo
+  - 10  3 palabras iguales o más (suelen ser nombres: «Agustín Cueva Dávila», «Obispo Mosquera»)
+  - 10  el barrio de la obra está en el proceso
+  -  5  otra obra de su misma parroquia ya tiene escrito ese proceso (un proceso suele llevar varias obras)
+  -  5  monto parecido (±15 %)
+  El año del proceso tiene que estar entre un año antes y dos después de los años con valor de la obra.
+Solo se muestran los de 40 puntos o más; 60 o más = candidato fuerte. Nada se une solo: usted dice «Sí, es esa» o
+«No es», y se guarda con las demás uniones en Documentos\\Matriz PP\\datos\\uniones_confirmadas.json. Lo que dice
+«No es» no se vuelve a proponer. Esto NO cambia su matriz ni el Excel 3: solo informa.
+"""
+from __future__ import annotations
+
+import re
+from functools import lru_cache
+
+from . import clasificar as K
+from . import cruce as C
+from . import lectura as L
+from . import uniones as U
+
+FUERTE, MINIMO, TOPE = 60, 40, 3
+
+# palabra -> raíz común (lo mismo dicho de otra forma)
+SINONIMOS = {
+    "ADOQUINADO": "ADOQUIN", "ADOQUINADOS": "ADOQUIN", "ADOQUINAMIENTO": "ADOQUIN", "ADOQUINES": "ADOQUIN",
+    "READOQUINADO": "ADOQUIN", "ASFALTADO": "ASFALTO", "ASFALTICA": "ASFALTO", "ASFALTICO": "ASFALTO",
+    "PAVIMENTO": "ASFALTO", "PAVIMENTACION": "ASFALTO", "EMPEDRADOS": "EMPEDRADO", "LASTRADO": "LASTRE",
+    "BORDILLOS": "BORDILLO", "ACERAS": "ACERA", "VEREDA": "ACERA", "VEREDAS": "ACERA",
+    "VIDEOVIGILANCIA": "CAMARA", "VIGILANCIA": "CAMARA", "CAMARAS": "CAMARA", "VIDEO": "CAMARA",
+    "ALARMAS": "ALARMA", "TECHADO": "CUBIERTA", "TECHO": "CUBIERTA", "VICERA": "CUBIERTA", "VISERA": "CUBIERTA",
+    "CUBIERTAS": "CUBIERTA", "BARRIAL": "COMUNAL", "COMUNALES": "COMUNAL", "CASAS": "CASA", "SEDE": "COMUNAL",
+    "CERRAMIENTOS": "CERRAMIENTO", "CERCA": "CERRAMIENTO", "CERCO": "CERRAMIENTO", "MALLA": "CERRAMIENTO",
+    "GRADERIOS": "GRADERIO", "GRADAS": "GRADERIO", "CANCHAS": "CANCHA", "POLIDEPORTIVO": "CANCHA",
+    "LUMINARIAS": "LUZ", "LUMINARIA": "LUZ", "ILUMINACION": "LUZ", "ALUMBRADO": "LUZ",
+    "BATERIAS": "BATERIA", "SANITARIAS": "SANITARIO", "SANITARIA": "SANITARIO", "BANOS": "SANITARIO",
+    "BANO": "SANITARIO", "ESCUELA": "EDUCATIVA", "COLEGIO": "EDUCATIVA", "EDUCATIVAS": "EDUCATIVA",
+    "UNIDADES": "UNIDAD", "PARQUES": "PARQUE", "INFANTILES": "INFANTIL", "JUEGOS": "INFANTIL",
+    "ALCANTARILLADOS": "ALCANTARILLADO", "COLECTOR": "ALCANTARILLADO", "SERVIDAS": "ALCANTARILLADO",
+    "VIAS": "VIA", "CALLES": "CALLE", "AULAS": "AULA",
+}
+# palabras que no dicen qué obra es (trámite, verbos de obra, lugares genéricos)
+VACIAS = set("""CONSTRUCCION CONSTRUCCIONES ADQUISICION MANTENIMIENTO IMPLEMENTACION ADECUACION ADECUACIONES
+READECUACION ARREGLO MEJORAMIENTO INTERVENCION REMODELACION AMPLIACION TERMINACION CONTINUACION CULMINACION
+REHABILITACION REPARACION COLOCACION INSTALACION PRIMERA SEGUNDA TERCERA ETAPA FASE PROYECTO PROYECTOS VARIOS VARIAS
+SECTORES PRESUPUESTO PARTICIPATIVO PARROQUIAS URBANAS RURALES RURAL URBANA CANTON IBARRA MIGUEL GOBIERNO AUTONOMO
+DESCENTRALIZADO MUNICIPAL GADM PROVINCIA IMBABURA ENTRE DESDE HASTA TOTAL TODO TODA SUS LAS LOS DEL PARA CON POR
+OBRA OBRAS APORTE COMPRA""".split()) | C.VACIAS
+# las 12 parroquias de Ibarra (como las nombra el SERCOP), además de las de su matriz
+PARROQUIAS_IBARRA = ["SAN FRANCISCO", "SAGRARIO", "CARANQUI", "ALPACHACA", "PRIORATO", "AMBUQUI", "ANGOCHAGUA",
+                     "LA CAROLINA", "LA ESPERANZA", "LITA", "SALINAS", "SAN ANTONIO"]
+_PAQUETE = re.compile(r"\b(VARIOS|VARIAS|PROYECTOS|PRESUPUESTO PARTICIPATIVO)\b")
+
+
+@lru_cache(maxsize=50_000)
+def raiz(w: str) -> str:
+    w = SINONIMOS.get(w, w)
+    for suf in ("AMIENTO", "ACIONES", "ACION", "ADOS", "ADAS", "ADO", "ADA", "ES", "S"):
+        if len(w) > len(suf) + 4 and w.endswith(suf):
+            return SINONIMOS.get(w[:-len(suf)], w[:-len(suf)])
+    return w
+
+
+@lru_cache(maxsize=50_000)
+def raices(texto: str) -> frozenset:
+    return frozenset(raiz(w) for w in L.norm(texto).split() if len(w) >= 4 and not w.isdigit() and w not in VACIAS)
+
+
+def sector(texto: str) -> str:
+    s = K.puntajes(texto)
+    return max(s, key=s.get) if s else ""
+
+
+def _variantes(par: str) -> list[str]:
+    n = U.parroquia(par)                           # sin «EL» delante (SAGRARIO = EL SAGRARIO)
+    v = {n, re.sub(r"^(LA|LAS|LOS) ", "", n)}
+    if n.startswith("SAN ANTONIO"):
+        v.add("SAN ANTONIO")
+    return [x for x in v if len(x) >= 4]
+
+
+def _nombra(par: str, texto_norm: str) -> bool:
+    return any(re.search(r"\b" + re.escape(x) + r"\b", texto_norm) for x in _variantes(par))
+
+
+def anio_de(codigo: str, fila: dict) -> int | None:
+    m = re.search(r"-(20\d\d)-", f"-{codigo}-") or re.search(r"(20\d\d)", str(fila.get("_anio") or fila.get("fecha")
+                                                                                  or ""))
+    return int(m.group(1)) if m else None
+
+
+def clave(par: str, obra: str, proceso: str) -> str:
+    """Una unión = una obra de su matriz (parroquia + nombre) + un proceso del SERCOP. No depende de la fila."""
+    return "|".join(["SERCOP", U.parroquia(par), L.norm(obra)[:120], proceso])
+
+
+def _procesos_escritos(p) -> dict[str, set]:
+    """parroquia -> procesos escritos en su matriz (o en contratos y convenios) para alguna obra."""
+    out: dict[str, set] = {}
+    for f in getattr(p, "filas", None) or []:
+        for x in str(f.get("proceso") or "").split(","):
+            if x.strip():
+                out.setdefault(U.parroquia(f.get("parroquia", "")), set()).add(x.strip())
+    return out
+
+
+def obras_sin_proceso(p) -> list:
+    """Obras con valor en algún año y sin ningún código de proceso (ni escrito ni sugerido)."""
+    con = {f["id"] for f in getattr(p, "filas", None) or [] if str(f.get("proceso") or "").strip()}
+    return [o for o in getattr(p, "obras", None) or []
+            if o.id not in con and any((L.num(v) or 0) > 0 for v in (o.valores or {}).values())]
+
+
+def puntuar(o, codigo: str, s: dict, escritos: set, todas_parroquias: list[str]) -> tuple[int, list[str]]:
+    """(puntaje, motivos) de un proceso del SERCOP para una obra. Puntaje 0 = no es candidato."""
+    desc = str(s.get("descripcion") or s.get("titulo") or "")
+    nd = L.norm(desc)
+    anios = [int(a) for a, v in (o.valores or {}).items() if str(a).isdigit() and (L.num(v) or 0) > 0]
+    a = anio_de(codigo, s)
+    if anios and a and not (min(anios) - 1 <= a <= max(anios) + 2):
+        return 0, []
+    nombra = _nombra(o.parroquia, nd)
+    mia = U.parroquia(o.parroquia)
+    otras = [x for x in todas_parroquias if U.parroquia(x) not in mia and mia not in U.parroquia(x)]
+    if not nombra and any(_nombra(x, nd) for x in otras):
+        return 0, []                               # nombra otras parroquias y no la suya
+    ro, rt, rb = raices(o.obra), raices(desc), raices(o.barrio) - raices(o.parroquia)
+    comunes = {w for w in ro if w in rt or (len(w) >= 6 and any(C._casi_igual(w, x) for x in rt))}
+    pal = min(1.0, len(comunes) / min(len(ro), 4)) if ro else 0.0
+    barrio = 1.0 if rb and rb <= rt else (0.5 if rb & rt else 0.0)
+    if not (nombra or barrio or pal >= 0.5):
+        return 0, []
+    so = sector(o.obra)
+    mismo_sector = bool(so) and so in K.puntajes(desc)
+    otra = codigo in escritos
+    total = sum(L.num(v) or 0 for v in (o.valores or {}).values())
+    monto = L.num(s.get("monto")) or 0
+    parecido_monto = bool(total and monto and abs(monto - total) <= 0.15 * total)
+    puntos = round(25 * nombra + 15 * mismo_sector + 30 * pal + 10 * (len(comunes) >= 3) + 10 * barrio + 5 * otra
+                   + 5 * parecido_monto)
+    motivos = []
+    if nombra:
+        motivos.append(f"nombra la parroquia {o.parroquia}")
+    if barrio:
+        motivos.append("nombra el barrio" if barrio == 1 else "nombra parte del barrio")
+    if mismo_sector:
+        motivos.append(f"mismo sector ({so.lower()})")
+    if comunes:
+        motivos.append("palabras: " + ", ".join(sorted(comunes)).lower())
+    if otra:
+        motivos.append("otra obra de su parroquia ya tiene este proceso")
+    if parecido_monto:
+        motivos.append("monto parecido")
+    if _PAQUETE.search(nd):
+        motivos.append("es un proceso con varias obras")
+    return puntos, motivos
+
+
+def buscar(p, confirmadas: dict | None = None, avance=None) -> list[dict]:
+    """Una fila por obra sin proceso: sus candidatos del SERCOP (los mejores primero) y lo que usted ya dijo."""
+    avance = avance or (lambda i, n, texto: None)
+    sercop = getattr(p, "sercop", None) or {}
+    if not sercop:
+        return []
+    conf = U.leer() if confirmadas is None else confirmadas
+    escritos = _procesos_escritos(p)
+    pars = sorted({o.parroquia for o in getattr(p, "obras", None) or []} | set(PARROQUIAS_IBARRA))
+    obras = obras_sin_proceso(p)
+    out = []
+    for i, o in enumerate(obras, 1):
+        if i % 20 == 1 or i == len(obras):
+            avance(i, len(obras), "obras buscadas en el SERCOP")
+        mias = escritos.get(U.parroquia(o.parroquia), set())
+        cands, elegida = [], None
+        for codigo, s in sercop.items():
+            k = clave(o.parroquia, o.obra, codigo)
+            resp = U.respuesta(conf, k)
+            if resp == "no":
+                continue
+            puntos, motivos = puntuar(o, codigo, s, mias, pars)
+            if resp != "si" and puntos < MINIMO:
+                continue
+            c = {"proceso": codigo, "descripcion": str(s.get("descripcion") or s.get("titulo") or ""),
+                 "fecha": str(s.get("fecha") or "")[:10], "monto": L.num(s.get("monto")),
+                 "tipo": str(s.get("tipo") or ""), "puntaje": puntos, "por_que": "; ".join(motivos),
+                 "clave": k, "respuesta": resp}
+            if resp == "si":
+                elegida = c
+            cands.append(c)
+        cands.sort(key=lambda c: (c["respuesta"] != "si", -c["puntaje"], c["proceso"]))
+        cands = cands[:TOPE]
+        total = round(sum(L.num(v) or 0 for v in (o.valores or {}).values()), 2)
+        estado = ("Confirmada por usted" if elegida else "Candidato fuerte" if cands and cands[0]["puntaje"] >= FUERTE
+                  else "Candidato posible" if cands else "Sin candidato")
+        out.append({"id": o.id, "parroquia": o.parroquia, "hoja": o.hoja, "fila": o.fila, "barrio": o.barrio,
+                    "obra": o.obra, "sector": sector(o.obra),
+                    "anios": ", ".join(str(a) for a, v in sorted((o.valores or {}).items()) if (L.num(v) or 0) > 0),
+                    "valor": total, "estado": estado, "elegida": elegida["proceso"] if elegida else "",
+                    "candidatos": cands})
+    return out
+
+
+def resumen(lista: list[dict]) -> dict:
+    n = {"Confirmada por usted": 0, "Candidato fuerte": 0, "Candidato posible": 0, "Sin candidato": 0}
+    for x in lista:
+        n[x["estado"]] = n.get(x["estado"], 0) + 1
+    return n
+
+
+def texto_para_revision(x: dict) -> str:
+    """Lo que va en la columna SERCOP de «Revisar mi matriz»."""
+    if x["elegida"]:
+        return f"{x['elegida']} (confirmado por usted)"
+    if x["candidatos"]:
+        c = x["candidatos"][0]
+        return f"Posible: {c['proceso']} ({c['puntaje']} puntos; confírmelo en el tablero, SERCOP)"
+    return ""
+
+
+# ------------------------------------------------------------------ Excel (hoja dentro de «Revisar mi matriz»)
+COLS = [("Estado", "estado", 18), ("Parroquia", "parroquia", 16), ("Hoja", "hoja", 14), ("Fila", "fila", 7),
+        ("Barrio", "barrio", 24), ("Obra en su matriz", "obra", 46), ("Sector", "sector", 16),
+        ("Años con valor", "anios", 14), ("Valor en su matriz", "valor", 15), ("Puntaje", "puntaje", 9),
+        ("Proceso del SERCOP", "proceso", 30), ("Qué dice el SERCOP", "descripcion", 70),
+        ("Monto SERCOP", "monto", 15), ("Fecha", "fecha", 11), ("Por qué se parece", "por_que", 50)]
+
+
+def hoja_excel(wb, lista: list[dict], hay_sercop: bool) -> None:
+    from . import formato_tablero as F
+    ws = wb.create_sheet("SERCOP CANDIDATOS")
+    n = resumen(lista)
+    sub = ("Obras con valor y sin código de proceso en su matriz, buscadas en la lista del SERCOP por sector, "
+           "parroquia, barrio y palabras parecidas. " + ", ".join(f"{k}: {v}" for k, v in n.items()) +
+           ". Confírmelas en el tablero (SERCOP): nada se une solo. " + F.generado()) if hay_sercop else (
+           "Todavía no hay lista del SERCOP (recuadro 4 de la ventana): no se buscó. " + F.generado())
+    f = F._titulo(ws, f"Obras sin proceso: candidatos en el SERCOP ({len(lista)})", sub, len(COLS))
+    F._cabecera(ws, f, COLS)
+    cab = f
+    color = {"Confirmada por usted": "E6F4EA", "Candidato fuerte": "E6F4EA", "Candidato posible": "FFF4D6",
+             "Sin candidato": "FDECEC"}
+    filas = 0
+    for x in lista:
+        for j, c in enumerate(x["candidatos"] or [{}]):
+            f += 1
+            filas += 1
+            d = {**x, **{k: c.get(k) for k in ("proceso", "descripcion", "monto", "fecha", "por_que", "puntaje")}}
+            if j:
+                d["estado"] = "  otra opción"
+            for col, (_t, k, _a) in enumerate(COLS, 1):
+                F._celda(ws, f, col, d.get(k), fondo=color.get(d["estado"]) if k == "estado" else None,
+                         negrita=k == "obra" and not j, centro=k in ("fila", "puntaje"),
+                         formato='"$" #,##0.00' if k in ("valor", "monto") else None)
+    F._fin_tabla(ws, cab, len(COLS), filas, col_fija=6)

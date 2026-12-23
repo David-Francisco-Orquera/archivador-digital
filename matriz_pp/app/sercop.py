@@ -17,7 +17,12 @@ COMPRADOR_FILTRO = "IBARRA"
 PALABRAS = ["CONSTRUCCION", "OBRAS", "PRESUPUESTO PARTICIPATIVO", "ADOQUINADO", "ADQUISICION", "ALCANTARILLADO",
             "MANTENIMIENTO", "SERVICIO", "INTERVENCION", "REMODELACION", "AMPLIACION", "MEJORAMIENTO",
             "READECUACION", "ADECUACION", "IMPLEMENTACION", "CONTRATACION", "REHABILITACION", "CULMINACION",
-            "TERMINACION", "CENTRO", "ESPACIO SEGURO", "PARROQUIA"]
+            "TERMINACION", "CENTRO", "ESPACIO SEGURO", "PARROQUIA",
+            # 3.50 (David 23/12): con solo las de arriba la lista salió casi vacía (74 procesos, nada de 2021-2022)
+            "EMPEDRADO", "ASFALTADO", "ADOQUINES", "BORDILLOS", "ACERAS", "CUBIERTA", "CANCHA", "CASA COMUNAL",
+            "CERRAMIENTO", "BATERIAS SANITARIAS", "PARQUE", "AGUA POTABLE", "VIALIDAD", "INFRAESTRUCTURA",
+            "UNIDAD EDUCATIVA", "VIDEOVIGILANCIA", "ALARMAS", "LUMINARIAS", "PROYECTOS", "VARIOS SECTORES",
+            "MATERIALES", "BARRIO", "COMUNIDAD", "OBRA"]
 COLUMNAS = ["_anio", "_palabra", "ocid", "titulo", "descripcion", "fecha", "monto", "comprador", "proveedor",
             "tipo", "estado"]
 ESPERA = 1.25
@@ -105,10 +110,11 @@ def actualizar(t, carpeta: Path, desde: int, hasta: int, abrir=urllib.request.ur
     def parado() -> bool:
         return bool(alto() or (t is not None and getattr(t, "parar", False)))
     detenido = False
-    for i, (anio, palabra) in enumerate(tareas, 1):
-        detenido = detenido or parado()
-        if t is not None and not detenido:
-            t.avisar(i, len(tareas), f"SERCOP {anio}: {palabra.lower()} ({len(procesos)} procesos)")
+    sin_respuesta: list = []
+
+    def una(anio, palabra) -> bool:
+        """Baja todas las páginas de una consulta. False si el portal no contestó (para pedirla otra vez)."""
+        nonlocal detenido
         pagina, paginas = 1, 1
         while pagina <= min(paginas, 80):
             d = cli.pedir("search_ocds", {"year": anio, "search": palabra, "buyer": COMPRADOR_FILTRO, "page": pagina},
@@ -117,7 +123,7 @@ def actualizar(t, carpeta: Path, desde: int, hasta: int, abrir=urllib.request.ur
             if isinstance(d, dict) and "_error" in d:
                 if d["_error"] == "detenido":
                     detenido = True
-                break
+                return d["_error"] != "sin respuesta"
             filas = lista_de(d)
             if isinstance(d, dict):
                 try:
@@ -130,9 +136,34 @@ def actualizar(t, carpeta: Path, desde: int, hasta: int, abrir=urllib.request.ur
             if not filas:
                 break
             pagina += 1
+        return True
+
+    for i, (anio, palabra) in enumerate(tareas, 1):
+        detenido = detenido or parado()
+        if t is not None and not detenido:
+            t.avisar(i, len(tareas), f"SERCOP {anio}: {palabra.lower()} ({len(procesos)} procesos)")
+        if not una(anio, palabra):
+            sin_respuesta.append((anio, palabra))
+    errores_1 = len(cli.errores)
+    faltan = []
+    for j, (anio, palabra) in enumerate(sin_respuesta, 1):      # segundo intento de lo que no contestó
+        detenido = detenido or parado()
+        if detenido:
+            faltan.append((anio, palabra))
+            continue
+        if t is not None:
+            t.avisar(j, len(sin_respuesta), f"SERCOP: pidiendo otra vez lo que no contestó ({anio}: {palabra.lower()})")
+        if not una(anio, palabra):
+            faltan.append((anio, palabra))
     ruta = Path(carpeta) / "procesos_sercop.csv"
     guardar_csv([fila_de(p) for p in procesos.values()], ruta)
-    return {"ruta": ruta, "procesos": len(procesos), "errores": len(cli.errores), "detenido": detenido}
+    por_anio = {a: 0 for a in range(desde, hasta + 1)}
+    for p in procesos.values():
+        if p.get("_anio") in por_anio:
+            por_anio[p["_anio"]] += 1
+    return {"ruta": ruta, "procesos": len(procesos), "errores": len(faltan), "detenido": detenido,
+            "por_anio": por_anio, "sin_respuesta": [f"{a}: {w.lower()}" for a, w in faltan],
+            "reintentadas": len(sin_respuesta), "errores_primera": errores_1}
 
 
 def guardar_csv(filas: list[dict], ruta: Path) -> Path:

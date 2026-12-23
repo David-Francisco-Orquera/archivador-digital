@@ -22,6 +22,10 @@ Cada obra se busca en lo que el programa ya trajo:
     el número de su certificación, compromiso, contrato o convenio (finanzas.donde_esta).
 Lo que no se trajo todavía se dice en el Excel («no se revisó»), para no decir «no aparece» sin haber buscado.
 
+3.50 (David 23/12, su jefa: «¿por qué no encontramos proyectos de lo que sale en la matriz?»): columna SERCOP (el
+proceso escrito en su matriz, el que usted confirmó o el mejor candidato de buscar_sercop) y hoja SERCOP CANDIDATOS.
+Un proceso escrito o confirmado cuenta como «aparece»; un candidato solo se avisa en «Qué revisar».
+
 3.48 (David 22/12: «si quiero saber de dónde son las celdas que aún no identifica el programa, ¿también me lo
 dice?»): hoja CELDAS: cada celda con valor de su matriz (hoja, celda, año, valor) y qué fuente la respalda ESE año,
 o «Ninguna fuente».
@@ -37,6 +41,7 @@ from openpyxl.utils import get_column_letter
 from . import excel3 as E3
 from . import formato_tablero as F
 from . import lectura as L
+from . import buscar_sercop as BS
 from . import pagos_smartgob as PS
 
 NADA = "No aparece en ningún lado"
@@ -148,7 +153,20 @@ def revisar(p, archivos_smartgob=None, avisos: list | None = None, avance=None) 
     fin, hay_fin = _finanzas(p, compromisos, avisos)
     sg_anio = _por_obra_y_anio(p, compromisos)
     revisado = {"quipux": bool(getattr(p, "quipux", None)), "convenios": bool(getattr(p, "convenios_web", None)),
-                "smartgob": bool(compromisos), "finanzas": hay_fin}
+                "smartgob": bool(compromisos), "finanzas": hay_fin, "sercop": bool(getattr(p, "sercop", None))}
+    avance(0, 0, "Revisar mi matriz: buscando en el SERCOP las obras sin proceso...")
+    try:
+        candidatos = BS.buscar(p, conf)
+    except Exception as e:  # noqa: BLE001
+        candidatos = []
+        if avisos is not None:
+            avisos.append(f"No se pudo buscar en el SERCOP: {e}")
+    por_id = {x["id"]: x for x in candidatos}
+    escritos: dict[str, list] = {}
+    for fl in getattr(p, "filas", None) or []:
+        for x in str(fl.get("proceso") or "").split(","):
+            if x.strip() and x.strip() not in escritos.setdefault(fl["id"], []):
+                escritos[fl["id"]].append(x.strip())
     filas = []
     for k, o in enumerate(obras, 1):
         if k % 10 == 1 or k == len(obras):
@@ -183,7 +201,14 @@ def revisar(p, archivos_smartgob=None, avisos: list | None = None, avance=None) 
         if sg_no_revisado and not q and not c:
             motivos.append("No aparece en Quipux ni en convenios; en SmartGob no se revisó (su parroquia no se bajó)")
         f_obra = fin.get((o.parroquia, o.obra), [])
-        ninguno = not q and not c and not en_sg and not sg_no_revisado and not f_obra
+        bs = por_id.get(o.id)
+        en_sercop = bool(escritos.get(o.id)) or bool(bs and bs["elegida"])
+        txt_sercop = ", ".join(escritos.get(o.id, [])) or (BS.texto_para_revision(bs) if bs else "")
+        if bs and not bs["elegida"] and bs["candidatos"]:
+            c0 = bs["candidatos"][0]
+            motivos.append(f"Posible en el SERCOP: {c0['proceso']} ({c0['puntaje']} puntos: {c0['por_que']}); "
+                           "confírmelo en el tablero (SERCOP)")
+        ninguno = not q and not c and not en_sg and not sg_no_revisado and not f_obra and not en_sercop
         filas.append({
             "obra": o, "quipux": [x.get("numero", "") for x in q], "convenios": [x.get("codigo") or
                                                                               (x.get("titulo") or "")[:40] for x in c],
@@ -191,11 +216,12 @@ def revisar(p, archivos_smartgob=None, avisos: list | None = None, avance=None) 
                         ("No se revisó (su parroquia no se bajó)" if sg_no_revisado else ""),
             "total": round(total, 2),
             "anios": ", ".join(str(a) for a, v in sorted(valores.items()) if v),
-            "finanzas": f_obra, "celdas": celdas(o, q, c, sg_anio.get((o.parroquia, o.obra), {}), f_obra),
+            "finanzas": f_obra, "sercop": txt_sercop, "celdas": celdas(o, q, c, sg_anio.get((o.parroquia, o.obra), {}), f_obra),
             "ninguno": ninguno, "motivos": motivos,
             "veredicto": NADA if ninguno else (REVISAR if motivos else BIEN),
         })
-    return {"filas": filas, "revisado": revisado, "fuera": fuera_de_la_matriz(p, compromisos)}
+    return {"filas": filas, "revisado": revisado, "fuera": fuera_de_la_matriz(p, compromisos),
+            "candidatos": candidatos}
 
 
 def fuera_de_la_matriz(p, compromisos: list) -> list[dict]:
@@ -240,7 +266,8 @@ def _si_no(lista_o_texto, revisado: bool) -> str:
 COLS = [("Veredicto", "veredicto", 14), ("Qué revisar", "motivos", 60), ("Parroquia", "parroquia", 16), ("Hoja", "hoja", 14), ("Fila", "fila", 7), ("Barrio", "barrio", 26),
         ("Obra", "obra", 50), ("Años con valor", "anios", 16), ("Valor en su matriz", "total", 16),
         ("Quipux", "quipux", 30), ("Convenio (página del Municipio)", "convenios", 30),
-        ("SmartGob", "smartgob", 34), ("Reportes financieros (SmartGob)", "finanzas", 30)]
+        ("SmartGob", "smartgob", 34), ("Reportes financieros (SmartGob)", "finanzas", 30),
+        ("SERCOP", "sercop", 40)]
 
 
 def _fila_excel(r: dict, rev: dict) -> dict:
@@ -248,7 +275,8 @@ def _fila_excel(r: dict, rev: dict) -> dict:
     return {"veredicto": r["veredicto"], "motivos": "; ".join(r["motivos"]), "parroquia": o.parroquia, "hoja": o.hoja, "fila": o.fila, "barrio": o.barrio, "obra": o.obra,
             "anios": r["anios"], "total": r["total"], "quipux": _si_no(r["quipux"], rev["quipux"]),
             "convenios": _si_no(r["convenios"], rev["convenios"]), "smartgob": _si_no(r["smartgob"], rev["smartgob"]),
-            "finanzas": _si_no(r.get("finanzas"), rev.get("finanzas", False))}
+            "finanzas": _si_no(r.get("finanzas"), rev.get("finanzas", False)),
+            "sercop": _si_no(r.get("sercop"), rev.get("sercop", False))}
 
 
 def _hoja(ws, titulo: str, sub: str, filas: list[dict], rev: dict) -> None:
@@ -279,7 +307,7 @@ def excel(res: dict, destino: Path) -> Path:
     bien = [r for r in filas if r["veredicto"] == BIEN]
     fuera = res.get("fuera") or []
     faltan = [n for n, k in (("Quipux", "quipux"), ("convenios de la página", "convenios"), ("SmartGob", "smartgob"),
-                             ("reportes financieros de SmartGob", "finanzas"))
+                             ("reportes financieros de SmartGob", "finanzas"), ("la lista del SERCOP", "sercop"))
               if not rev.get(k)]
     todas_celdas = [(r, x) for r in filas for x in r.get("celdas") or []]
     sin = [(r, x) for r, x in todas_celdas if not x["fuentes"]]
@@ -288,7 +316,7 @@ def excel(res: dict, destino: Path) -> Path:
     ws = wb.active
     ws.title = "RESUMEN"
     f = F._titulo(ws, "¿Mi matriz tiene sentido?", "Cada obra de su matriz de parroquias comparada con Quipux, los "
-                  "convenios de la página del Municipio, SmartGob y sus reportes financieros." + aviso + " " +
+                  "convenios de la página del Municipio, SmartGob, sus reportes financieros y el SERCOP." + aviso + " " +
                   F.generado(), 3)
     F._cabecera(ws, f, [("", "", 46), ("Obras", "", 10), ("Qué hacer", "", 70)])
     for txt, n, hacer, color in (
@@ -301,7 +329,11 @@ def excel(res: dict, destino: Path) -> Path:
              "FDECEC"),
             (f"Celdas con valor sin ninguna fuente (de {len(todas_celdas)})", len(sin),
              "Hoja CELDAS: dice la hoja y la celda de su matriz, y de qué fuente sale cada valor (o ninguna).",
-             "FDECEC" if sin else "E6F4EA")):
+             "FDECEC" if sin else "E6F4EA"),
+            ("Obras sin proceso con un candidato en el SERCOP", sum(1 for x in res.get("candidatos") or []
+                                                                    if x["candidatos"] and not x["elegida"]),
+             "Hoja SERCOP CANDIDATOS: el proceso que más se parece y por qué. Confírmelo en el tablero (SERCOP).",
+             "FFF4D6")):
         f += 1
         F._celda(ws, f, 1, txt, fondo=color, negrita=True)
         F._celda(ws, f, 2, n, centro=True)
@@ -313,7 +345,8 @@ def excel(res: dict, destino: Path) -> Path:
     F._celda(ws, f, 1, "Fuentes en las que se buscó", negrita=True)
     for n, k in (("Quipux", "quipux"), ("Convenios de la página del Municipio", "convenios"),
                  ("SmartGob (auxiliar de egresos)", "smartgob"),
-                 ("Reportes financieros de SmartGob (cédula, compromisos, certificaciones, reformas...)", "finanzas")):
+                 ("Reportes financieros de SmartGob (cédula, compromisos, certificaciones, reformas...)", "finanzas"),
+                 ("Lista del SERCOP (procesos del Municipio)", "sercop")):
         f += 1
         F._celda(ws, f, 1, n)
         F._celda(ws, f, 3, "Sí, se buscó" if rev.get(k) else "Todavía no se trajo: no se buscó ahí",
@@ -322,7 +355,7 @@ def excel(res: dict, destino: Path) -> Path:
           "Aparecen en las fuentes, pero algo no cuadra con su matriz. " + F.generado(), revisar, rev)
     _hoja(wb.create_sheet("NO APARECEN"), f"Obras de su matriz que no aparecen en ningún lado ({len(nada)} de "
           f"{len(filas)})", "Ni en Quipux, ni en los convenios de la página del Municipio, ni en SmartGob "
-          "(certificación, compromiso o pago). Fila = fila de su matriz de parroquias." + aviso + " " + F.generado(),
+          "(certificación, compromiso o pago), ni en el SERCOP. Fila = fila de su matriz de parroquias." + aviso + " " + F.generado(),
           nada, rev)
     ws4 = wb.create_sheet("NO ESTÁN EN SU MATRIZ")
     f4 = F._titulo(ws4, f"Lo que las fuentes dicen del PP de sus parroquias y no está en su matriz ({len(fuera)})",
@@ -353,6 +386,7 @@ def excel(res: dict, destino: Path) -> Path:
             F._celda(wc, fc, j, v, fondo=rojo if j in (2, 7) else None, negrita=j == 2, centro=j in (2, 5),
                      formato='"$" #,##0.00' if j == 6 else None)
     F._fin_tabla(wc, cc, len(cols_c), len(todas_celdas), col_fija=3)
+    BS.hoja_excel(wb, res.get("candidatos") or [], rev.get("sercop", False))
     _hoja(wb.create_sheet("TODAS"), "Todas las obras: dónde aparece cada una",
           "Verde = confirmada; amarillo = revisar; rojo = no aparece en ningún lado." + aviso + " " + F.generado(),
           filas, rev)

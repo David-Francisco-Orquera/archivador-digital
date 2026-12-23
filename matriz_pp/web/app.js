@@ -96,6 +96,7 @@ const AYUDAS = {
   hoja: "Esta es una hoja de su Excel que <b>no es de una parroquia</b> (por ejemplo la de pueblos y nacionalidades). Se muestra con los <b>mismos datos</b>, pero con el formato del tablero: dinero y porcentajes legibles, secciones marcadas y el <b>estado</b> de cada observación en color.",
   fi: "Aquí están las obras de cada <b>formato de inversión (FI)</b> repartidas por <b>área y responsable</b> (vialidad, infraestructura, EMAPA…). Se decide por lo que <b>dice la obra</b>, su sección y su contrato en la matriz, no por la columna que trae el FI. En <b>azul</b> las que el FI tenía en otra área; en <b>ámbar</b> las que conviene revisar. Si alguna está mal, <b>cámbiela en la lista</b>: el programa lo aprende para la próxima.",
   pagos: "Aquí ve <b>cuánto se ha pagado de verdad</b> según SmartGob. El círculo dice, de cada $ 100 comprometidos, cuántos ya se pagaron. Verde = <b>pagado</b>, ámbar = <b>planilla presentada que falta pagar</b>, gris = <b>todavía sin planillar</b>. Se ve <b>un año a la vez</b> (arriba a la derecha). Toque una parroquia para ver sus contratos.",
+  sercop: "Aquí están las obras de su matriz que tienen valor pero <b>no tienen el código del proceso</b> escrito. El programa las buscó en la lista del SERCOP <b>por sector, parroquia, barrio y palabras parecidas</b> (en el SERCOP a veces el nombre cambia). Cada candidato tiene un <b>puntaje de 0 a 100</b> y dice por qué se parece. <b>Nada se une solo</b>: diga «Sí, es esa» o «No es» y el programa lo recuerda. Esto no cambia su Excel.",
   reparar: "El programa revisa las fórmulas y los totales de sus Excel. Lo seguro lo arregla solo; lo demás le pregunta. Al final crea una <b>copia reparada</b> y la usa. <b>Sus archivos originales nunca se tocan.</b>"
 };
 function ayuda(clave) {
@@ -810,9 +811,63 @@ function engancharDudosas(raiz) {
     b.disabled = true;
     try {
       await api("/api/union", { method: "POST", body: JSON.stringify({ clave: b.dataset.union, respuesta: b.dataset.resp, texto: b.dataset.que }) });
-      aviso(b.dataset.resp === "si" ? "Listo: queda confirmada (el programa lo recuerda)." : "Listo: no se volverá a proponer.");
+      aviso(b.dataset.resp === "si" ? "Listo: queda confirmada (el programa lo recuerda)." : b.dataset.resp === "no" ? "Listo: no se volverá a proponer." : "Listo: se deshizo.");
     } catch (e) { aviso("No se pudo guardar: " + e.message, 6000); b.disabled = false; }
   }));
+}
+
+/* ---- SERCOP: obras sin proceso y sus candidatos (3.50, David 23/12) */
+const ESTADOS_SERCOP = { "Confirmada por usted": "ejecutado", "Candidato fuerte": "en_marcha", "Candidato posible": "revisar", "Sin candidato": "alerta" };
+async function vistaSercop(r) {
+  const v = $("#vista");
+  if (!S.sercop || S.sercopVersion !== S.version) {
+    v.innerHTML = '<div class="vacio"><div class="girando"></div><p>Buscando en el SERCOP las obras sin proceso...</p></div>';
+    try { S.sercop = await api("/api/sercop"); S.sercopVersion = S.version; }
+    catch (e) { v.innerHTML = `<div class="vacio"><h2>No se pudo buscar en el SERCOP</h2><p>${esc(e.message)}</p></div>`; return; }
+    if (rutaActual().vista !== "sercop") return;
+  }
+  const D = S.sercop;
+  if (!D.hay) {
+    const msg = D.motivo === "sin_sercop" ? "Todavía no hay lista del SERCOP. En la ventana de Matriz PP, recuadro 4, pulse «Bajar del portal...». Cuando termine, esta página se llena sola."
+      : "Primero elija la matriz de parroquias (recuadro 1).";
+    v.innerHTML = `<div class="vacio"><h2>Obras sin proceso en el SERCOP</h2><p>${esc(msg)}</p></div>`;
+    return;
+  }
+  const par = r.par || "", est = r.estado || "", q = sinTildes(S.buscarSercop || "");
+  const pars = [...new Set(D.obras.map((x) => x.parroquia))].sort();
+  const lista = D.obras.filter((x) => (!par || x.parroquia === par) && (!est || x.estado === est)
+    && (!q || q.split(/\s+/).every((w) => sinTildes(`${x.barrio} ${x.obra} ${x.candidatos.map((c) => c.proceso + " " + c.descripcion).join(" ")}`).includes(w))));
+  const ir = (cambios) => { const u = new URLSearchParams({ par, estado: est, ...cambios }); [...u.keys()].forEach((k) => !u.get(k) && u.delete(k)); location.hash = "#/sercop" + (u.toString() ? "?" + u : ""); };
+  const n = D.resumen || {};
+  v.innerHTML = `${ayuda("sercop")}
+    <div class="encabezado"><div><h1>Obras sin proceso: ¿cuál es en el SERCOP?</h1>
+      <p class="sub">${D.obras.length} obras con valor y sin código de proceso, buscadas entre ${D.n_procesos} procesos del Municipio. ${D.n_procesos < 300 ? "<b>Su lista del SERCOP tiene pocos procesos</b>: en la ventana, recuadro 4, pulse «Bajar otra vez...» para completarla." : ""}</p></div></div>
+    <div class="chips" role="group" aria-label="Estado">
+      <button class="chip ${!est ? "activo" : ""}" data-sest="">Todas (${D.obras.length})</button>
+      ${Object.keys(ESTADOS_SERCOP).map((k) => `<button class="chip ${est === k ? "activo" : ""}" data-sest="${esc(k)}">${esc(k)} (${n[k] || 0})</button>`).join("")}</div>
+    <div class="chips" role="group" aria-label="Parroquia" style="margin-top:8px">
+      <button class="chip ${!par ? "activo" : ""}" data-spar="">Todas las parroquias</button>
+      ${pars.map((p) => `<button class="chip ${par === p ? "activo" : ""}" data-spar="${esc(p)}">${esc(p)}</button>`).join("")}</div>
+    <input class="buscar" type="search" placeholder="Buscar barrio, obra o código..." value="${esc(S.buscarSercop || "")}" style="margin:10px 0">
+    <div class="tarjeta"><ul class="pg-dudosas">${lista.slice(0, 150).map((x) => `<li class="sc-obra">
+      <div><b>${esc(x.parroquia)} · ${esc(x.barrio)}</b> · ${esc(x.obra)}
+        <small class="sub">Fila ${x.fila} · ${esc(x.anios)} · ${dinero(x.valor)}${x.sector ? " · " + esc(x.sector.toLowerCase()) : ""}</small>
+        <span class="etiqueta e-${ESTADOS_SERCOP[x.estado]}">${esc(x.estado)}</span></div>
+      ${x.candidatos.length ? `<ul class="sc-cands">${x.candidatos.map((c) => `<li class="pg-item"><div class="pg-item-txt">
+        <b>${esc(c.proceso)}</b> · ${c.puntaje} puntos${c.monto ? " · " + dinero(c.monto) : ""}${c.fecha ? " · " + esc(c.fecha) : ""}
+        <small>${esc(c.descripcion.slice(0, 260))}</small><small>Por qué: ${esc(c.por_que || "—")}</small></div>
+        ${c.respuesta === "si" ? `<span class="fila-botones"><span class="etiqueta e-ejecutado">Usted dijo que sí</span><button class="boton chico" data-union="${esc(c.clave)}" data-resp="" data-que="${esc(x.obra)}">Deshacer</button></span>`
+          : `<span class="fila-botones"><button class="boton chico primario" data-union="${esc(c.clave)}" data-resp="si" data-que="${esc(x.obra)}">Sí, es esa</button>
+        <button class="boton chico" data-union="${esc(c.clave)}" data-resp="no" data-que="${esc(x.obra)}">No es</button></span>`}</li>`).join("")}</ul>`
+        : `<p class="sub">Ningún proceso de la lista se le parece. Puede que esté en un año que la lista no trae, o que se haya hecho por convenio.</p>`}</li>`).join("")}</ul>
+      ${lista.length > 150 ? `<p class="sub">Y ${lista.length - 150} más: elija una parroquia o un estado.</p>` : ""}
+      ${!lista.length ? '<p class="sub">No hay obras con ese filtro.</p>' : ""}</div>
+    <p class="sub" style="margin-top:12px">Lo que diga se guarda en su PC y también sale en «Revisar mi matriz» (hoja SERCOP CANDIDATOS). Su matriz no se cambia.</p>`;
+  v.querySelectorAll("[data-sest]").forEach((b) => (b.onclick = () => ir({ estado: b.dataset.sest })));
+  v.querySelectorAll("[data-spar]").forEach((b) => (b.onclick = () => ir({ par: b.dataset.spar })));
+  const caja = v.querySelector(".buscar");
+  caja.oninput = () => { S.buscarSercop = caja.value; clearTimeout(vistaSercop.t); vistaSercop.t = setTimeout(() => { vistaSercop(rutaActual()).then(() => { const c = $("#vista .buscar"); if (c) { c.focus(); c.setSelectionRange(c.value.length, c.value.length); } }); }, 300); };
+  engancharDudosas(v);
 }
 
 /* ---- Obras: filtrar por parroquia, año y estado; abrir una obra para ver todo (22/12) */
@@ -952,6 +1007,7 @@ function rutaActual() {
   if (partes[0] === "comparar") return { vista: "comparar", par: partes[1], fila: Number(q.get("fila")) || null };
   if (partes[0] === "alertas") return { vista: "alertas" };
   if (partes[0] === "pagos") return { vista: "pagos", par: q.get("par") };
+  if (partes[0] === "sercop") return { vista: "sercop", par: q.get("par") || "", estado: q.get("estado") || "" };
   if (partes[0] === "obras") return { vista: "obras", par: q.get("par") || "", anio: q.get("anio") || "", estado: q.get("estado") || "" };
   if (partes[0] === "fi") return { vista: "fi" };
   if (partes[0] === "reparar") return { vista: "reparar" };
@@ -968,6 +1024,7 @@ function mostrar() {
   else if (r.vista === "comparar") vistaComparar(r.par, r.fila);
   else if (r.vista === "alertas") vistaAlertas();
   else if (r.vista === "pagos") vistaPagos(r.par);
+  else if (r.vista === "sercop") vistaSercop(r);
   else if (r.vista === "obras") vistaObras(r);
   else if (r.vista === "fi") vistaFI();
   else if (r.vista === "reparar") vistaReparar();
@@ -996,6 +1053,7 @@ function nombreRuta(h) {
   if (p[0] === "comparar") return "Programa y Excel" + (p[1] ? " · " + p[1] : "");
   if (p[0] === "alertas") return "Alertas";
   if (p[0] === "pagos") return "Pagos";
+  if (p[0] === "sercop") return "SERCOP";
   if (p[0] === "obras") return "Obras";
   if (p[0] === "fi") return "Obras del FI";
   if (p[0] === "reparar") return "Reparar Excel";
