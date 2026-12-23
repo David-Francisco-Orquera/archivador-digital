@@ -25,13 +25,23 @@ proot-distro login debian -- true >/dev/null 2>&1 || proot-distro install debian
 cat > "$PREFIX/tmp/arbi_debian.sh" <<'DEBIAN'
 set -e
 export DEBIAN_FRONTEND=noninteractive
-apt-get update
-apt-get install -y --no-install-recommends ca-certificates git python3 python3-venv openbox x11-utils \
-  fonts-dejavu-core libegl1 libgl1 libx11-xcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxrandr2 libxtst6 \
-  libasound2t64 libdbus-1-3 libexpat1 libfontconfig1 libfreetype6 libgbm1 libglib2.0-0t64 libgssapi-krb5-2 \
-  libnspr4 libnss3 libudev1 libxkbfile1 libxkbcommon-x11-0 libxkbcommon0 libxcb-cursor0 libxcb-dri3-0 \
-  libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-render0 libxcb-shape0 \
-  libxcb-shm0 libxcb-sync1 libxcb-util1 libxcb-xfixes0 libxcb-xkb1 libzstd1 libbrotli1
+PAQ="ca-certificates git python3 python3-venv openbox x11-utils fonts-dejavu-core libegl1 libgl1 libx11-xcb1
+  libxcomposite1 libxdamage1 libxext6 libxfixes3 libxrandr2 libxtst6 libasound2t64 libdbus-1-3 libexpat1
+  libfontconfig1 libfreetype6 libgbm1 libglib2.0-0t64 libgssapi-krb5-2 libnspr4 libnss3 libudev1 libxkbfile1
+  libxkbcommon-x11-0 libxkbcommon0 libxcb-cursor0 libxcb-dri3-0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1
+  libxcb-randr0 libxcb-render-util0 libxcb-render0 libxcb-shape0 libxcb-shm0 libxcb-sync1 libxcb-util1
+  libxcb-xfixes0 libxcb-xkb1 libzstd1 libbrotli1"
+faltan=""
+for p in $PAQ; do
+  [ "$(dpkg-query -W -f='${Status}' $p 2>/dev/null)" = "install ok installed" ] || faltan="$faltan $p"
+done
+if [ -n "$faltan" ]; then
+  rm -rf /var/lib/apt/lists/*
+  apt-get update || { echo "La red de internet cambio la respuesta de Debian: pruebe con otra red wifi o con datos."; exit 1; }
+  apt-get install -y --no-install-recommends $faltan
+else
+  echo "Las librerias de Debian ya estan instaladas: se salta este paso."
+fi
 [ -x /opt/arbitraje/py/bin/python ] || python3 -m venv /opt/arbitraje/py
 # Con internet inestable: retoma la descarga cortada y lo ya bajado queda guardado para el siguiente intento.
 listo=no
