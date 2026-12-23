@@ -30,14 +30,18 @@ PAQ="ca-certificates git python3 python3-venv openbox x11-utils fonts-dejavu-cor
   libfontconfig1 libfreetype6 libgbm1 libglib2.0-0t64 libgssapi-krb5-2 libnspr4 libnss3 libudev1 libxkbfile1
   libxkbcommon-x11-0 libxkbcommon0 libxcb-cursor0 libxcb-dri3-0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1
   libxcb-randr0 libxcb-render-util0 libxcb-render0 libxcb-shape0 libxcb-shm0 libxcb-sync1 libxcb-util1
-  libxcb-xfixes0 libxcb-xkb1 libzstd1 libbrotli1"
+  libxcb-xfixes0 libxcb-xkb1 libzstd1 libbrotli1
+  liblcms2-2 libminizip1t64 libopus0 libsnappy1v5 libwebp7 libwebpmux3 libwebpdemux2"
 faltan=""
 for p in $PAQ; do
   [ "$(dpkg-query -W -f='${Status}' $p 2>/dev/null)" = "install ok installed" ] || faltan="$faltan $p"
 done
 if [ -n "$faltan" ]; then
   rm -rf /var/lib/apt/lists/*
+  # Con https la red del celular no puede cambiar la respuesta de Debian (paso con http). Se sigue revisando la firma.
+  [ -s /etc/ssl/certs/ca-certificates.crt ] && sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true
   apt-get update || { echo "La red de internet cambio la respuesta de Debian: pruebe con otra red wifi o con datos."; exit 1; }
+  apt-cache show libminizip1t64 >/dev/null 2>&1 || faltan=$(echo "$faltan" | sed 's/libminizip1t64/libminizip1/')
   apt-get install -y --no-install-recommends $faltan
 else
   echo "Las librerias de Debian ya estan instaladas: se salta este paso."
@@ -80,7 +84,21 @@ prog=/opt/arbitraje/repo/buscador_arbitraje/BuscadorArbitraje.pyw
 py=/opt/arbitraje/py/bin/python
 if [ "$1" = diagnostico ]; then
   QT_QPA_PLATFORM=offscreen $py $prog --diagnostico --silencioso; r=$?
-  grep -E '^RESULTADO|FALL|ERROR' /opt/arbitraje/repo/buscador_arbitraje/logs/diagnostico.txt; exit $r
+  grep -E '^RESULTADO|FALL|ERROR' /opt/arbitraje/repo/buscador_arbitraje/logs/diagnostico.txt
+  [ $r = 0 ] || exit $r
+  QT_QPA_PLATFORM=offscreen timeout 120 $py - 2>/tmp/arbi_nav.txt <<'P'
+import os, sys
+sys.path[:0] = ["/opt/arbitraje/repo/buscador_arbitraje", "/opt/arbitraje/repo/biblioteca"]
+from PySide6.QtWidgets import QApplication
+a = QApplication([])
+from app import navegador
+n = navegador.Navegador()
+n.cargar("data:text/html,<title>hola</title>x")
+bien = n.js("document.title + (6*7)", 20) == "hola42"
+print("NAVEGADOR INTERNO:", "OK" if bien else "NO RESPONDE", flush=True)
+os._exit(0 if bien else 1)
+P
+  r=$?; [ $r = 0 ] || tail -n 12 /tmp/arbi_nav.txt; exit $r
 fi
 timeout 30 git -C /opt/arbitraje/repo pull -q --ff-only || echo "(sin version nueva o sin internet: sigo con la que hay)"
 d="/sdcard/Documents/Buscador de arbitraje"        # visible desde el celular
@@ -90,7 +108,9 @@ xdpyinfo >/dev/null 2>&1 || { echo "No responde la pantalla de Termux:X11. Revis
 sleep 2                                            # que la pantalla tome su tamano
 export QT_SCALE_FACTOR=$(xdpyinfo | awk '/dimensions:/{split($2,a,"x"); m=(a[1]>a[2])?a[1]:a[2]; s=m/1200; if(s<0.6)s=0.6; if(s>3)s=3; printf "%.2f",s}')
 openbox --config-file /opt/arbitraje/openbox.xml >/dev/null 2>&1 & ob=$!
-$py $prog 2>/tmp/arbi_error.txt; r=$?
+$py $prog 2>/tmp/arbi_error.txt & pp=$!
+trap 'kill $pp 2>/dev/null' INT TERM HUP            # CTRL + C en Termux tambien lo cierra
+wait $pp; r=$?
 kill $ob 2>/dev/null
 exit $r
 X
