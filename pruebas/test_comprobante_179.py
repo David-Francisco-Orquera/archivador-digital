@@ -53,3 +53,49 @@ def test_usar_este_sobre_pdf_grande_saca_solo_el_documento(tmp_path):
     with fitz.open(r.destino) as d:
         assert d.page_count == 2, r.observacion
     assert "solo las hojas" in r.observacion
+
+
+RES_261 = ["GOBIERNO AUTONOMO DESCENTRALIZADO", "ADMINISTRACION 2019 - 2023", "ACTA NRO. 39-2020",
+           "SESION ORDINARIA - 23 DE DICIEMBRE DE 2020", "RESOLUCION NRO. GAD-MI-261-2020-SG",
+           "EL ILUSTRE CONCEJO MUNICIPAL DEL GOBIERNO AUTÓNOMO DESCENTRALIZADO",
+           "DEL CANTÓN SAN MIGUEL DE IBARRA", "CONSIDERANDO:",
+           "Que, el artículo 238 de la Constitución de la República establece la autonomía.",
+           "RESUELVE: autorizar la suscripción del convenio.", "Lo certifico."]
+
+
+def test_acta_39_que_es_la_resolucion_261_no_se_repite(tmp_path):
+    """David 2026-12-23: la fila 24 «Acta Nro. 39-2020» (FÍSICO) salía con
+    «2020-12-23_Acta_39-2020.pdf», que es la misma Resolución GAD-MI-261-2020-SG de la fila 23."""
+    from pruebas.test_entrega import _docx_origen
+    from salida.entrega import CITA_INDIRECTA
+    o = tmp_path / "o"
+    _expediente(o / "2020-12-23_Acta_39-2020.pdf", [RES_261])
+    _expediente(o / "Resolución Nro. GAD-MI-261-2020-SG.pdf", [RES_261])
+    idx = tmp_path / "i.docx"
+    _docx_origen(idx, [["23", "Resolución Nro. GAD-MI-261-2020-SG", "23/12/2020", "Digital",
+                        "Resolución Nro. GAD-MI-261-2020-SG.pdf"],
+                       ["24", "Acta Nro. 39-2020", "23/12/2020", "Físico", "Acta Nro. 39-2020"]])
+    res = {x.entrada.numero: x for x in crearEntrega(idx, [o], tmp_path / "E")["resultados"]}
+    assert res["23"].estado.startswith("Copiado"), (res["23"].estado, res["23"].observacion)
+    r = res["24"]
+    assert r.estado == CITA_INDIRECTA, (r.estado, r.observacion)
+    assert "GAD-MI-261-2020-SG" in r.observacion, r.observacion
+
+
+def test_check_list_de_convenios_no_es_el_convenio(tmp_path):
+    """David 2026-12-23: la fila 27 «Convenio 029-GPI-PS-2023» sacó las hojas 9-10 del PDF de 174,
+    que son el check list «CONTROL DE DOCUMENTOS CONVENIOS» (no traen el número del convenio)."""
+    from salida import extraer_documento as ed
+    check = ["CONTROL DE DOCUMENTOS", "CONVENIOS", "DIRECCION: DIRECCION DE PARTICIPACION CIUDADANA",
+             "BENEFICIARIO: GAD PROVINCIAL IMBABURA", "ADMINISTRADOR: RAMIRO PAEZ", "PERIODO: 2020",
+             "FECHA DE RECEPCION: 20/1/2021", "DETALLE SI N/A OBSERVACIONES",
+             "Requerimiento realizado por el beneficiario del convenio X", "Certificación Presupuestaria X",
+             "Convenio X", "Resolución del Concejo Municipal de aprobación X", "Acuerdo de Pago X", "RUC X"]
+    b = ed.preparar("Convenio 029-GPI-PS-2023 (USD 3.254,69; USD 51.562,00)", None,
+                    excluir=["179-GPI-PS-2020"])
+    assert ed.verificar(b, ["\n".join(check)])[0] is False
+    conv = ["GAD PROVINCIAL DE IMBABURA", "CONVENIO DE COGESTIÓN N° 029-GPI-PS-2023",
+            "ENTRE EL GOBIERNO PROVINCIAL DE IMBABURA Y EL GAD PARROQUIAL DE SALINAS",
+            "Comparecen a la celebración del presente convenio las partes.",
+            "CLÁUSULA PRIMERA.- ANTECEDENTES: texto del convenio con datos y montos."]
+    assert ed.verificar(b, ["\n".join(conv)])[0] is True
