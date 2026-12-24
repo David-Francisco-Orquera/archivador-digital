@@ -855,7 +855,7 @@ async function vistaSercop(r) {
         <span class="etiqueta e-${ESTADOS_SERCOP[x.estado]}">${esc(x.estado)}</span></div>
       ${x.candidatos.length ? `<ul class="sc-cands">${x.candidatos.map((c) => `<li class="pg-item"><div class="pg-item-txt">
         <b>${esc(c.proceso)}</b> · ${c.puntaje} puntos${c.monto ? " · " + dinero(c.monto) : ""}${c.fecha ? " · " + esc(c.fecha) : ""}
-        <small>${esc(c.descripcion.slice(0, 260))}</small><small>Por qué: ${esc(c.por_que || "—")}</small></div>
+        <small>${esc(c.descripcion.slice(0, 1200))}</small><small>Por qué: ${esc(c.por_que || "—")}</small></div>
         ${c.respuesta === "si" ? `<span class="fila-botones"><span class="etiqueta e-ejecutado">Usted dijo que sí</span><button class="boton chico" data-union="${esc(c.clave)}" data-resp="" data-que="${esc(x.obra)}">Deshacer</button></span>`
           : `<span class="fila-botones"><button class="boton chico primario" data-union="${esc(c.clave)}" data-resp="si" data-que="${esc(x.obra)}">Sí, es esa</button>
         <button class="boton chico" data-union="${esc(c.clave)}" data-resp="no" data-que="${esc(x.obra)}">No es</button></span>`}</li>`).join("")}</ul>`

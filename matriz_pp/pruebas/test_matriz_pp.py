@@ -2721,3 +2721,20 @@ def test_ventana_busca_en_el_sercop_solo_las_que_faltan(datos, tmp_path, monkeyp
         assert len(sercop.leer_csv(tmp_path / "datos" / "sercop" / "procesos_sercop.csv")) >= 1    # no se perdió la lista
     finally:
         w.close()
+
+
+def test_sercop_no_junta_palabras_de_obras_distintas_ni_confunde_barrios_con_numero():
+    """3.53, foto de David 24/12: cerramiento del relleno + casa comunal de otro lado daban 55 puntos."""
+    from app import buscar_sercop as BS
+    o = _obra("ALPACHACA", 6, "16 DE ABRIL", "Cerramiento de la casa comunal", {2026: 8642.86})
+    pars = ["ALPACHACA", "SAN FRANCISCO"]
+
+    def puntos(desc):
+        return BS.puntuar(o, "LICO-GADM-IBARRA-2026-011", {"descripcion": desc}, set(), pars)
+    n, _m = puntos("REGENERACIÓN DE ACERAS DE LA AV MARIANO ACOSTA, CONSTRUCCIÓN DEL CERRAMIENTO PARA EL RELLENO "
+                   "SANITARIO, DEL PARQUE RECREATIVO Y DE BEBEDEROS, INTERVENCIÓN DE LA CASA COMUNAL RUMIPAMBA")
+    assert n < BS.MINIMO
+    _n, motivos = puntos("UNIDADES EDUCATIVAS YAHUARCOCHA, 28 DE ABRIL Y CARANQUI PARROQUIA ALPACHACA")
+    assert not any("barrio" in x for x in motivos)
+    n, motivos = puntos("CERRAMIENTO DE LA CASA BARRIAL 16 DE ABRIL, PARROQUIA ALPACHACA")
+    assert n >= BS.FUERTE and "nombra el barrio" in motivos

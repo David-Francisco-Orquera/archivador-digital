@@ -135,6 +135,24 @@ def _otras(par: str, todas: tuple) -> tuple:
     return tuple(x for x in todas if U.parroquia(x) not in mia and mia not in U.parroquia(x))
 
 
+@lru_cache(maxsize=20_000)
+def _tramos(desc: str) -> tuple:
+    """Raíces de cada parte del texto (separadas por comas) junto con la siguiente. Un proceso suele llevar varias
+    obras: «cerramiento» de una y «casa comunal» de otra no son la misma obra (3.53, foto de David 24/12)."""
+    partes = [raices(x) for x in re.split(r"[,;]", desc) if x.strip()]
+    return tuple(a | b for a, b in zip(partes, partes[1:])) or tuple(partes)
+
+
+def _nombra_barrio(barrio: str, parroquia: str, texto_norm: str, rt: frozenset) -> float:
+    """1 = nombra el barrio, 0.5 = una parte. Con números tiene que ser el mismo: 16 de Abril no es 28 de Abril."""
+    n = L.norm(barrio)
+    m = re.search(r"\b\d+( DE)? [A-Z]+", n)
+    if m:
+        return 1.0 if re.search(r"\b" + re.escape(m.group(0)) + r"\b", texto_norm) else 0.0
+    rb = raices(barrio) - raices(parroquia)
+    return 1.0 if rb and rb <= rt else (0.5 if rb & rt else 0.0)
+
+
 def puntuar(o, codigo: str, s: dict, escritos: set, todas_parroquias: list[str]) -> tuple[int, list[str]]:
     """(puntaje, motivos) de un proceso del SERCOP para una obra. Puntaje 0 = no es candidato."""
     desc = str(s.get("descripcion") or s.get("titulo") or "")
@@ -146,10 +164,11 @@ def puntuar(o, codigo: str, s: dict, escritos: set, todas_parroquias: list[str])
     nombra = _nombra(o.parroquia, nd)
     if not nombra and any(_nombra(x, nd) for x in _otras(o.parroquia, tuple(todas_parroquias))):
         return 0, []                               # nombra otras parroquias y no la suya
-    ro, rt, rb = raices(o.obra), raices(desc), raices(o.barrio) - raices(o.parroquia)
-    comunes = {w for w in ro if w in rt or (len(w) >= 6 and any(C._casi_igual(w, x) for x in rt))}
+    ro, rt = raices(o.obra), raices(desc)
+    comunes = max(({w for w in ro if w in tr or (len(w) >= 6 and any(C._casi_igual(w, x) for x in tr))}
+                   for tr in _tramos(desc)), key=len, default=set())
     pal = min(1.0, len(comunes) / min(len(ro), 4)) if ro else 0.0
-    barrio = 1.0 if rb and rb <= rt else (0.5 if rb & rt else 0.0)
+    barrio = _nombra_barrio(o.barrio, o.parroquia, nd, rt)
     so = sector(o.obra)
     mismo_sector = bool(so) and so in _sectores(desc)
     otra = codigo in escritos
