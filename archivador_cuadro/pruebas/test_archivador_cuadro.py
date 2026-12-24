@@ -336,6 +336,12 @@ def test_juntar_en_el_archivo_de_la_responsable():
     assert por["IMI-GOB-2099-0003-O"] == "Jefa Ficticia y Compañera Ficticia"
     assert por["IMI-GOB-2099-0001-M"] == "Compañera Ficticia"
     assert len(list(r["destino"].rglob("IMI-GOB-2099-0003-O.pdf"))) == 1
+    nombres = [x.parent.name for x in r["destino"].rglob("*-?.pdf")]
+    assert any(" - Jefa Ficticia - IMI-JEFA-2099-0001-M" in n for n in nombres)
+    assert any(" - Compañera Ficticia - IMI-GOB-2099-0001-M" in n for n in nombres)
+    assert any(" - VARIAS PERSONAS - IMI-GOB-2099-0003-O" in n for n in nombres)
+    tot = [f for f in openpyxl.load_workbook(r["excel"])["POR PERSONA"].iter_rows(values_only=True)]
+    assert tot[0][2:] == ("Compañera Ficticia", "Jefa Ficticia") and tot[-1][2:] == (ra["copiados"], 2)
     # otra vez solo con una: no se pierde ni se duplica nada; los archivos de cada una siguen
     r2 = nucleo.juntar(None, [b.destino], "Jefa Ficticia")
     assert r2["copiados"] == r["copiados"] and not r2["perdidos"]
@@ -372,7 +378,7 @@ def test_ventana_cambiar_de_persona_no_mezcla(tmp_path, monkeypatch):
     cerrados = []
     monkeypatch.setattr(w, "_cerrar_navegador", lambda: cerrados.append(1))
     w.c_persona.setCurrentText("Persona Dos")
-    assert w._hay_persona() and w.proyecto.persona == "Persona Dos"
+    assert w._hay_persona() and w.proyecto.persona == "Persona Dos" and "PERSONA DOS" in w.l_quien.text()
     assert w.proyecto.datos["destino"] == "" and cerrados            # ni su carpeta ni su Quipux
     w.c_persona.setCurrentText("Persona Uno")
     assert w._hay_persona() and w.proyecto.datos["destino"] == str(tmp_path / "uno")

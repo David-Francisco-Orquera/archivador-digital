@@ -299,13 +299,20 @@ def nombre_corto(nombre: str, maximo: int) -> str:
     return (base[:max(8, maximo - len(ext))].rstrip(" .") or "archivo") + ext
 
 
-def carpeta_de(d: dict, destino: Path, cuadro: Cuadro) -> Path:
+def etiqueta_persona(d: dict) -> str:
+    """Quién lo envió, para el nombre de la carpeta en el archivo de la unidad."""
+    quien = d.get("enviado_por") or ""
+    return "VARIAS PERSONAS" if " y " in quien else quien[:24].strip()
+
+
+def carpeta_de(d: dict, destino: Path, cuadro: Cuadro, con_persona: bool = False) -> Path:
     """Unidad \\ Serie \\ Subserie \\ Año \\ <fecha - número - asunto>, sin pasarse de lo que Windows admite."""
     partes = [nombre_corto(p, 60) for p in cuadro.por_clave[d["clase"]].carpetas()]
     base = Path(destino).joinpath(*partes, (d.get("fecha") or "sin fecha")[:4].strip())
-    nombre = f"{d.get('fecha', '')} - {d.get('numero') or d['id']} - {d.get('asunto', '')}"
+    quien = f"{etiqueta_persona(d)} - " if con_persona else ""
+    nombre = f"{d.get('fecha', '')} - {quien}{d.get('numero') or d['id']} - {d.get('asunto', '')}"
     espacio = 245 - len(os.path.abspath(str(base))) - 45                  # 45 para el nombre del archivo
-    return base / rutas.nombre_archivo_seguro(nombre, 400)[:min(110, max(45, espacio))].rstrip(" .-")
+    return base / rutas.nombre_archivo_seguro(nombre, 400)[:min(110, max(45 + len(quien), espacio))].rstrip(" .-")
 
 
 def _mover(viejo: Path, nuevo: Path) -> bool:
@@ -316,7 +323,7 @@ def _mover(viejo: Path, nuevo: Path) -> bool:
     return True
 
 
-def armar_archivo(docs: list[dict], destino: Path, cuadro: Cuadro, origen) -> dict:
+def armar_archivo(docs: list[dict], destino: Path, cuadro: Cuadro, origen, con_persona: bool = False) -> dict:
     """Pone en su carpeta cada documento bajado. `origen(d)` = la carpeta donde están sus archivos."""
     destino = Path(destino)
     destino.mkdir(parents=True, exist_ok=True)
@@ -331,7 +338,7 @@ def armar_archivo(docs: list[dict], destino: Path, cuadro: Cuadro, origen) -> di
         if not d.get("bajado"):
             faltan += 1
             continue
-        carpeta = carpeta_de(d, destino, cuadro)
+        carpeta = carpeta_de(d, destino, cuadro, con_persona)
         nueva = carpeta.relative_to(destino).as_posix()
         if antes and antes != nueva:
             movidos += _mover(destino / antes, carpeta)
@@ -421,7 +428,7 @@ def juntar(t, carpetas: list, responsable: str, destino: Path | None = None) -> 
             perdidos.append(d.get("numero") or d["id"])
         if t is not None:
             t.avisar(i, len(docs), f"Juntando {d.get('numero') or d['id']}")
-    r = armar_archivo(docs, destino, cuadro, lambda d: fuente[_num(d)])
+    r = armar_archivo(docs, destino, cuadro, lambda d: fuente[_num(d)], con_persona=True)
     docs.sort(key=lambda d: (d.get("fecha", ""), d.get("numero", "")))
     unidad = unidades[0] if unidades else ""
     guardar_datos_archivo(destino, responsable, unidad, docs)
@@ -482,7 +489,17 @@ def hacer_excel(cuadro: Cuadro, unidad: str, docs: list[dict], ruta: Path, perso
     info = excel.Hoja("DATOS", [("Dato", 26), ("Valor", 70)], filas=[
         ["Persona", persona], ["Unidad", unidad], ["Leído hasta", leido], ["Documentos", len(docs)],
         ["Corresponden a la unidad", n], ["Hecho", dt.datetime.now().strftime("%Y-%m-%d %H:%M")]])
-    return excel.guardar([res, ind, noc, pen, info], ruta)
+    hojas = [res, ind, noc, pen, info]
+    quienes = sorted({x for d in docs for x in (d.get("enviado_por") or "").split(" y ") if x})
+    if len(quienes) > 1:                          # archivo de la unidad: cuánto es de cada una
+        por = excel.Hoja("POR PERSONA", [("Serie", 34), ("Subserie", 40)] + [(q, 22) for q in quienes])
+        for f in cuadro.de_unidad(unidad) if unidad else []:
+            por.filas.append([f.serie, f.subserie] + [
+                sum(1 for d in docs if d.get("clase") == f.clave and q in (d.get("enviado_por") or "").split(" y "))
+                for q in quienes])
+        por.filas.append(["", "TOTAL"] + [sum(f[i + 2] for f in por.filas) for i in range(len(quienes))])
+        hojas.insert(1, por)
+    return excel.guardar(hojas, ruta)
 
 
 # ------------------------------------------------------------------ ayudas

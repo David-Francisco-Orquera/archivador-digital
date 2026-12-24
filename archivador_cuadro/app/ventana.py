@@ -48,6 +48,9 @@ class Ventana(vq.VentanaBase):
         ayuda = QLabel(PASOS)
         ayuda.setWordWrap(True)
         self.cuerpo.addWidget(ayuda)
+        self.l_quien = QLabel("Todavía no se ha elegido la persona")
+        self.l_quien.setStyleSheet("background:#1F4E78; color:white; font-size:17px; font-weight:bold; padding:6px")
+        self.cuerpo.addWidget(self.l_quien)
         self.tabs = QTabWidget()
         self.cuerpo.addWidget(self.tabs, 1)
         self._tab_persona()
@@ -598,6 +601,7 @@ class Ventana(vq.VentanaBase):
         if self.proyecto is None:
             return
         p = self.proyecto
+        self.l_quien.setText(f"TRABAJANDO CON: {p.persona.upper()}   ·   {p.unidad}")
         c = sum(1 for d in p.docs if d.get("clase") and d["clase"] != NO_CORRESPONDE)
         b = sum(1 for d in p.docs if d.get("bajado"))
         self.l_persona.setText(f"<b>{p.persona}</b> · {p.unidad} · {len(p.docs)} enviados leídos"
