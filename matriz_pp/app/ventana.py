@@ -21,7 +21,7 @@ from piezas import ventana_qt as vq
 from piezas.caducidad import Caducidad
 from piezas.diagnostico import Diagnostico
 
-from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, convenios_web, excel3, ficticio, fuentes, novedades, nucleo, pagos_smartgob, pantalla, quipux_web, sercop, sin_rastro, servidor, smartgob, vista_excel  # noqa: F401
+from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, buscar_sercop, convenios_web, excel3, ficticio, fuentes, novedades, nucleo, pagos_smartgob, pantalla, quipux_web, sercop, sin_rastro, servidor, smartgob, vista_excel  # noqa: F401
 
 rutas.NOMBRE = NOMBRE
 FILTRO_XLSX = "Excel (*.xlsx *.xlsm)"
@@ -207,6 +207,10 @@ class Ventana(vq.VentanaBase):
         self.b_detener.setToolTip("Deja de bajar y guarda lo ya bajado (la próxima vez sigue desde ahí)")
         self.b_detener.clicked.connect(self.detener_sercop)
         self.b_detener.setVisible(False)
+        self.b_faltan_sercop = self.tarjetas["sercop"].agregar_boton("Buscar las que faltan")
+        self.b_faltan_sercop.setToolTip("Busca en el SERCOP SOLO las obras que no aparecen en ningún lado: por su "
+                                        "parroquia, su barrio y sus palabras propias, y solo en el año que elija")
+        self.b_faltan_sercop.clicked.connect(lambda: self.faltantes_sercop())
         b_csv = self.tarjetas["sercop"].agregar_boton("Usar un archivo...")
         b_csv.setToolTip("Si ya tiene un procesos_sercop.csv bajado antes")
         b_csv.clicked.connect(lambda: self.elegir("sercop"))
@@ -943,14 +947,68 @@ class Ventana(vq.VentanaBase):
                              f"{hasta}.\n\nLa primera vez puede tardar más de una hora (lo ya bajado se guarda y no se "
                              "repite). Puede seguir usando la computadora y detenerlo cuando quiera.\n\n¿Empezar?"):
             return
+        self._sercop_empieza()
+        self.en_segundo_plano(sercop.actualizar, carpeta_sercop(), desde, hasta, detener=self.alto_sercop.is_set,
+                              al_terminar=self._sercop_listo, al_fallar=self._sercop_fallo)
+
+    def _sercop_empieza(self):
         self.alto_sercop.clear()
         self.b_detener.setEnabled(True)
         self.b_detener.setVisible(True)
         self.b_detener.setText("Detener")
         self.tarjetas["sercop"].boton.setEnabled(False)
+        self.b_faltan_sercop.setEnabled(False)
         self.tarjetas["sercop"].poner(False, "Bajando del portal... puede seguir usando la computadora")
-        self.en_segundo_plano(sercop.actualizar, carpeta_sercop(), desde, hasta, detener=self.alto_sercop.is_set,
-                              al_terminar=self._sercop_listo, al_fallar=self._sercop_fallo)
+
+    # ---- solo las obras que faltan (3.52, David 24/12: «x proyecto del 2026 falta, solo buscar de esos años»)
+    def faltantes_sercop(self):
+        if self.proy is None:
+            return self.aviso("Primero elija la matriz de parroquias (recuadro 1) y pulse «Ver mi tablero».")
+        proy, sg = self.proy, self._archivos_smartgob()
+        self.b_faltan_sercop.setEnabled(False)
+
+        def fallo(mensaje):
+            self.b_faltan_sercop.setEnabled(True)
+            self.error("No se pudo ver qué obras faltan.\n\nQué pasó: " + mensaje.strip().splitlines()[-1])
+        self.en_segundo_plano(lambda t: sin_rastro.revisar(proy, sg, proy.avisos, t.avisar),
+                              al_terminar=self._faltantes_sercop, al_fallar=fallo)
+        self.estado.setText("Viendo qué obras de su matriz no aparecen en ningún lado...")
+
+    def _faltantes_sercop(self, res: dict):
+        self.b_faltan_sercop.setEnabled(True)
+        obras = [f["obra"] for f in res["filas"] if f["ninguno"]]
+        if not obras:
+            return self.aviso("Todas las obras de su matriz aparecen en alguna fuente: no falta buscar ninguna.")
+        cuantas: dict[int, int] = {}
+        for o in obras:
+            for a, v in (o.valores or {}).items():
+                if str(a).isdigit() and (buscar_sercop.L.num(v) or 0) > 0:
+                    cuantas[int(a)] = cuantas.get(int(a), 0) + 1
+        if not cuantas:
+            return self.aviso("Las obras que faltan no tienen valor en ningún año: no se sabe en qué año buscarlas.")
+        opciones = [(f"{a}: {n} obras que faltan", a) for a, n in sorted(cuantas.items(), reverse=True)]
+        opciones.append(("Todos los años", None))
+        texto, ok = QInputDialog.getItem(self, "Buscar en el SERCOP las que faltan",
+                                         f"{len(obras)} obras de su matriz no aparecen en ningún lado.\n"
+                                         "¿De qué año las buscamos?", [x for x, _a in opciones], 0, False)
+        if not ok:
+            return
+        anio = dict(opciones)[texto]
+        tareas = buscar_sercop.busquedas(obras, anio)
+        minutos = max(1, round(len(tareas) * 3 / 60))
+        if not self.pregunta(f"Se harán {len(tareas)} búsquedas en el portal: la parroquia, el barrio y las palabras "
+                             f"propias de cada obra (unos {minutos} minutos si el portal contesta bien; lo ya bajado "
+                             "no se repite).\n\nPuede seguir usando la computadora y detenerlo cuando quiera. ¿Empezar?"):
+            return
+        self._sercop_empieza()
+        proy, actual = self.proy, self._ruta("sercop")
+        mias = [o for o in obras if anio is None or (buscar_sercop.L.num((o.valores or {}).get(anio)) or 0) > 0]
+
+        def trabajo(t):
+            r = sercop.consultar(t, carpeta_sercop(), tareas, detener=self.alto_sercop.is_set, tambien=actual)
+            r["faltantes"] = buscar_sercop.cuantas_se_hallaron(proy, mias, r["ruta"])
+            return r
+        self.en_segundo_plano(trabajo, al_terminar=self._sercop_listo, al_fallar=self._sercop_fallo)
 
     def detener_sercop(self):
         self.alto_sercop.set()
@@ -960,6 +1018,7 @@ class Ventana(vq.VentanaBase):
     def _sercop_fin_visual(self):
         self.b_detener.setVisible(False)
         self.tarjetas["sercop"].boton.setEnabled(True)
+        self.b_faltan_sercop.setEnabled(True)
 
     def _sercop_fallo(self, mensaje: str):
         self._sercop_fin_visual()
@@ -973,7 +1032,20 @@ class Ventana(vq.VentanaBase):
         self.campos["sercop"].setText(str(res["ruta"]))
         self.refrescar_tarjetas()
         extra = resumen_sercop(res)
-        if res.get("detenido"):
+        if res.get("faltantes"):
+            n = res["faltantes"]
+            self.aviso(("Se detuvo antes de terminar; la próxima vez sigue con lo que falta.\n\n" if res.get("detenido")
+                        else "El portal del SERCOP dejó de contestar. Quedó guardado lo hallado; pruebe más tarde.\n\n"
+                        if res.get("caido") else "Listo.\n\n") +
+                       f"Procesos nuevos hallados: {res['nuevos']}\n"
+                       f"De {n['obras']} obras que faltaban:\n"
+                       f"  - {n['fuertes']} tienen un proceso muy parecido\n"
+                       f"  - {n['posibles']} tienen uno que podría ser\n"
+                       f"  - {n['nada']} siguen sin nada parecido\n\n"
+                       "Abra el tablero, entre en «SERCOP» y diga «Sí, es esa» o «No es» en cada una."
+                       + (f"\n\n{res['errores']} búsquedas no contestaron: pulse otra vez «Buscar las que faltan»."
+                          if res["errores"] else ""))
+        elif res.get("detenido"):
             self.aviso(f"Se detuvo. Quedaron guardados {res['procesos']} procesos (todo lo bajado hasta ahora).\n"
                        "La próxima vez que pulse «Bajar otra vez...» sigue desde donde quedó.")
         else:
@@ -1391,6 +1463,8 @@ def resumen_sercop(res: dict) -> str:
     """Cuántos procesos trajo cada año y qué no contestó, para que se note si la lista quedó incompleta (3.50)."""
     lineas = []
     por_anio = res.get("por_anio") or {}
+    if res.get("caido"):
+        lineas.append("El portal del SERCOP dejó de contestar: quedó guardado lo que alcanzó a bajar. Pruebe más tarde.")
     if por_anio:
         lineas.append("Por año: " + ", ".join(f"{a}: {n}" for a, n in sorted(por_anio.items())) + ".")
         vacios = [str(a) for a, n in sorted(por_anio.items()) if not n]

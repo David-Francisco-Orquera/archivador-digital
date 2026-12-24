@@ -239,7 +239,7 @@ def revisar(p, archivos_smartgob=None, avisos: list | None = None, avance=None) 
             "veredicto": NADA if ninguno else (REVISAR if motivos else BIEN),
         })
     return {"filas": filas, "revisado": revisado, "fuera": fuera_de_la_matriz(p, compromisos),
-            "candidatos": candidatos}
+            "candidatos": candidatos, "sercop_sin_obra": BS.al_reves(p, candidatos, conf)}
 
 
 def fuera_de_la_matriz(p, compromisos: list) -> list[dict]:
@@ -351,6 +351,9 @@ def excel(res: dict, destino: Path) -> Path:
             ("Obras sin proceso con un candidato en el SERCOP", sum(1 for x in res.get("candidatos") or []
                                                                     if x["candidatos"] and not x["elegida"]),
              "Hoja SERCOP CANDIDATOS: el proceso que más se parece y por qué. Confírmelo en el tablero (SERCOP).",
+             "FFF4D6"),
+            ("Procesos del SERCOP que no están en su matriz", len(res.get("sercop_sin_obra") or []),
+             "Hoja SERCOP SIN OBRA: pueden ser obras suyas publicadas con otro nombre; dice a cuál se parecen.",
              "FFF4D6")):
         f += 1
         F._celda(ws, f, 1, txt, fondo=color, negrita=True)
@@ -405,6 +408,7 @@ def excel(res: dict, destino: Path) -> Path:
                      formato='"$" #,##0.00' if j == 6 else None)
     F._fin_tabla(wc, cc, len(cols_c), len(todas_celdas), col_fija=3)
     BS.hoja_excel(wb, res.get("candidatos") or [], rev.get("sercop", False))
+    BS.hoja_al_reves(wb, res.get("sercop_sin_obra") or [])
     _hoja(wb.create_sheet("TODAS"), "Todas las obras: dónde aparece cada una",
           "Verde = confirmada; amarillo = revisar; rojo = no aparece en ningún lado." + aviso + " " + F.generado(),
           filas, rev)

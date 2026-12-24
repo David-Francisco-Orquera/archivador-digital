@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import csv
 import json
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -26,6 +27,7 @@ PALABRAS = ["CONSTRUCCION", "OBRAS", "PRESUPUESTO PARTICIPATIVO", "ADOQUINADO", 
 COLUMNAS = ["_anio", "_palabra", "ocid", "titulo", "descripcion", "fecha", "monto", "comprador", "proveedor",
             "tipo", "estado"]
 ESPERA = 1.25
+SEGUIDAS_SIN_RESPUESTA = 6
 
 
 class Cliente:
@@ -101,9 +103,26 @@ def fila_de(p: dict) -> dict:
 def actualizar(t, carpeta: Path, desde: int, hasta: int, abrir=urllib.request.urlopen, detener=None) -> dict:
     """Baja (o toma de lo guardado) los procesos de los años pedidos y escribe procesos_sercop.csv.
     detener(): si devuelve True se deja de consultar internet, pero se arma la lista con TODO lo ya guardado."""
+    tareas = [(a, p) for a in range(desde, hasta + 1) for p in PALABRAS]
+    return consultar(t, carpeta, tareas, abrir, detener)
+
+
+def leer_csv(ruta) -> list[dict]:
+    try:
+        with open(ruta, encoding="utf-8-sig", newline="") as f:
+            return [r for r in csv.DictReader(f, delimiter=";") if r.get("ocid")]
+    except OSError:
+        return []
+
+
+def consultar(t, carpeta: Path, tareas: list[tuple], abrir=urllib.request.urlopen, detener=None,
+              tambien=None) -> dict:
+    """Pide al portal cada (año, texto) de «tareas» y agrega lo hallado a procesos_sercop.csv. Lo que la lista ya
+    tenía se conserva (3.52: bajar solo unos años, o solo lo que falta, ya no borra los demás).
+    tambien: otra lista .csv que se estaba usando, para no perder sus procesos."""
     cli = Cliente(carpeta, abrir)
     procesos: dict[str, dict] = {}
-    tareas = [(a, p) for a in range(desde, hasta + 1) for p in PALABRAS]
+    desde, hasta = min((a for a, _p in tareas), default=0), max((a for a, _p in tareas), default=-1)
     anio_actual = time.localtime().tm_year
     alto = detener or (lambda: False)
 
@@ -118,7 +137,7 @@ def actualizar(t, carpeta: Path, desde: int, hasta: int, abrir=urllib.request.ur
         pagina, paginas = 1, 1
         while pagina <= min(paginas, 80):
             d = cli.pedir("search_ocds", {"year": anio, "search": palabra, "buyer": COMPRADOR_FILTRO, "page": pagina},
-                          f"buscar_{anio}_{palabra.replace(' ', '_')}_p{pagina}", renovar=anio == anio_actual,
+                          f"buscar_{anio}_{re.sub(r'[^A-Za-z0-9]+', '_', palabra)}_p{pagina}", renovar=anio == anio_actual,
                           sin_red=detenido, detener=parado)
             if isinstance(d, dict) and "_error" in d:
                 if d["_error"] == "detenido":
@@ -138,17 +157,25 @@ def actualizar(t, carpeta: Path, desde: int, hasta: int, abrir=urllib.request.ur
             pagina += 1
         return True
 
+    seguidas, caido = 0, False
     for i, (anio, palabra) in enumerate(tareas, 1):
         detenido = detenido or parado()
+        if caido:
+            sin_respuesta.append((anio, palabra))
+            continue
         if t is not None and not detenido:
             t.avisar(i, len(tareas), f"SERCOP {anio}: {palabra.lower()} ({len(procesos)} procesos)")
-        if not una(anio, palabra):
+        if una(anio, palabra):
+            seguidas = 0
+        else:
             sin_respuesta.append((anio, palabra))
+            seguidas += 1
+            caido = seguidas >= SEGUIDAS_SIN_RESPUESTA        # el portal está caído: no esperar horas (3.52)
     errores_1 = len(cli.errores)
     faltan = []
     for j, (anio, palabra) in enumerate(sin_respuesta, 1):      # segundo intento de lo que no contestó
         detenido = detenido or parado()
-        if detenido:
+        if detenido or caido:
             faltan.append((anio, palabra))
             continue
         if t is not None:
@@ -156,13 +183,18 @@ def actualizar(t, carpeta: Path, desde: int, hasta: int, abrir=urllib.request.ur
         if not una(anio, palabra):
             faltan.append((anio, palabra))
     ruta = Path(carpeta) / "procesos_sercop.csv"
-    guardar_csv([fila_de(p) for p in procesos.values()], ruta)
+    filas = {f["ocid"]: f for f in leer_csv(tambien) + leer_csv(ruta)} if tambien else {
+        f["ocid"]: f for f in leer_csv(ruta)}
+    antes = set(filas)
+    filas.update({str(f["ocid"]): f for f in (fila_de(p) for p in procesos.values())})
+    guardar_csv(list(filas.values()), ruta)
     por_anio = {a: 0 for a in range(desde, hasta + 1)}
     for p in procesos.values():
         if p.get("_anio") in por_anio:
             por_anio[p["_anio"]] += 1
-    return {"ruta": ruta, "procesos": len(procesos), "errores": len(faltan), "detenido": detenido,
-            "por_anio": por_anio, "sin_respuesta": [f"{a}: {w.lower()}" for a, w in faltan],
+    return {"ruta": ruta, "procesos": len(filas), "nuevos": len(set(filas) - antes), "consultas": len(tareas),
+            "errores": len(faltan), "detenido": detenido,
+            "por_anio": por_anio, "caido": caido, "sin_respuesta": [f"{a}: {w.lower()}" for a, w in faltan],
             "reintentadas": len(sin_respuesta), "errores_primera": errores_1}
 
 

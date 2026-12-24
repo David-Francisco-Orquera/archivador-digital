@@ -150,14 +150,14 @@ def puntuar(o, codigo: str, s: dict, escritos: set, todas_parroquias: list[str])
     comunes = {w for w in ro if w in rt or (len(w) >= 6 and any(C._casi_igual(w, x) for x in rt))}
     pal = min(1.0, len(comunes) / min(len(ro), 4)) if ro else 0.0
     barrio = 1.0 if rb and rb <= rt else (0.5 if rb & rt else 0.0)
-    if not (comunes or barrio):                    # solo misma parroquia y sector no dice qué obra es (3.51)
-        return 0, []
     so = sector(o.obra)
     mismo_sector = bool(so) and so in _sectores(desc)
     otra = codigo in escritos
     total = sum(L.num(v) or 0 for v in (o.valores or {}).values())
     monto = L.num(s.get("monto")) or 0
     parecido_monto = bool(total and monto and abs(monto - total) <= 0.15 * total)
+    if not (comunes or barrio or (nombra and mismo_sector and parecido_monto)):
+        return 0, []                               # solo misma parroquia y sector no dice qué obra es (3.51)
     puntos = round(25 * nombra + 15 * mismo_sector + 30 * pal + 10 * (len(comunes) >= 3) + 10 * barrio + 5 * otra
                    + 5 * parecido_monto)
     motivos = []
@@ -242,6 +242,92 @@ def buscar(p, confirmadas: dict | None = None, avance=None) -> list[dict]:
     return out
 
 
+# ------------------------------------------------------------------ pedir al portal solo lo que falta (3.52)
+def busquedas(obras, anio: int | None = None, hoy: int | None = None) -> list[tuple[int, str]]:
+    """[(año, texto)] para pedir al portal SOLO por las obras que faltan (David 24/12: «x proyecto del 2026 falta,
+    entonces solo buscar de esos años... y buscar palabras clave de esa obra»).
+
+    El nombre cambia en el camino, pero la parroquia y el barrio casi nunca: primero va la parroquia (trae todo lo
+    que la nombra ese año), luego el barrio y al final las 2 palabras más propias de la obra. Años: los que tienen
+    valor en la matriz y el siguiente (a veces se publica un año después). anio = solo las obras de ese año."""
+    import time
+
+    from .quipux_web import clave_barrio
+    hoy = hoy or time.localtime().tm_year
+    veces: dict[str, int] = {}
+    for o in obras:
+        for r in raices(o.obra):
+            veces[r] = veces.get(r, 0) + 1
+    niveles: list[dict] = [{}, {}, {}]
+    for o in obras:
+        anios = [int(a) for a, v in (o.valores or {}).items() if str(a).isdigit() and (L.num(v) or 0) > 0]
+        if anio is not None:
+            anios = [a for a in anios if a == anio]
+        anios = sorted({b for a in anios for b in (a, a + 1) if b <= hoy})
+        if not anios:
+            continue
+        lugar = set(L.norm(o.parroquia).split()) | set(L.norm(o.barrio).split())
+        propias = sorted({w for w in L.norm(o.obra).split() if len(w) >= 5 and not w.isdigit() and w not in VACIAS
+                          and w not in lugar and w not in SINONIMOS},
+                         key=lambda w: (veces.get(raiz(w), 0), -len(w), w))[:2]
+        parroquia = min(_variantes(o.parroquia), key=len, default="")
+        barrio = re.sub(r"^(DE|DEL|EN) (LA |EL |LOS |LAS )?", "", clave_barrio(o.barrio))
+        if "IBARRA" in barrio or (parroquia and parroquia in barrio):
+            barrio = ""                            # «Bellavista de Caranqui» ya sale al buscar «Caranqui»
+        for nivel, textos in zip(niveles, ([parroquia], [barrio], propias)):
+            for x in textos:
+                if len(x) >= 4:
+                    for a in anios:
+                        nivel[(a, x)] = None
+    return list(dict.fromkeys(x for n in niveles for x in n))
+
+
+def cuantas_se_hallaron(p, obras, ruta_csv) -> dict:
+    """Después de buscar: cuántas de las obras que faltaban tienen ahora un proceso parecido."""
+    from types import SimpleNamespace
+    sercop, _n, _m = C.leer_sercop(ruta_csv)
+    r = resumen(buscar(SimpleNamespace(obras=list(obras), filas=getattr(p, "filas", None) or [], sercop=sercop)))
+    fuertes = r["Candidato fuerte"] + r["Confirmada por usted"]
+    return {"obras": len(obras), "fuertes": fuertes, "posibles": r["Candidato posible"],
+            "nada": len(obras) - fuertes - r["Candidato posible"]}
+
+
+def al_reves(p, lista: list[dict], confirmadas: dict | None = None) -> list[dict]:
+    """Procesos del SERCOP que nombran una parroquia de la matriz (o se parecen a una obra) y NO están en la matriz,
+    con las obras que faltan que más se les parecen. Lo dijo David: «los que están en el SERCOP y no en ningún otro
+    lado pueden ser los que nos faltan»."""
+    sercop = getattr(p, "sercop", None) or {}
+    escritos = {x for v in _procesos_escritos(p).values() for x in v} | {x["elegida"] for x in lista if x["elegida"]}
+    pars = sorted({o.parroquia for o in getattr(p, "obras", None) or []})
+    anios = [int(a) for o in getattr(p, "obras", None) or [] for a, v in (o.valores or {}).items()
+             if str(a).isdigit() and (L.num(v) or 0) > 0]
+    conf = U.leer() if confirmadas is None else confirmadas
+    parecidas: dict[str, list] = {}
+    memoria = _memoria(p, sercop)
+    for x in lista:
+        if x["elegida"]:
+            continue
+        for codigo, (puntos, motivos) in memoria.get(x["id"], {}).items():
+            if U.respuesta(conf, clave(x["parroquia"], x["obra"], codigo)) != "no":
+                parecidas.setdefault(codigo, []).append((puntos, x, motivos))
+    out = []
+    for codigo, s in sercop.items():
+        a = anio_de(codigo, s)
+        if codigo in escritos or not anios or (a and not min(anios) <= a <= max(anios) + 1):
+            continue
+        desc = str(s.get("descripcion") or s.get("titulo") or "")
+        mias = [x for x in pars if _nombra(x, L.norm(desc))]
+        obras = sorted(parecidas.get(codigo, []), key=lambda t: (-t[0], t[1]["fila"]))[:TOPE]
+        if mias or obras:
+            out.append({"proceso": codigo, "anio": a, "descripcion": desc, "monto": L.num(s.get("monto")),
+                        "fecha": str(s.get("fecha") or "")[:10], "parroquias": ", ".join(mias),
+                        "obras": [{"puntaje": n, "parroquia": x["parroquia"], "hoja": x["hoja"], "fila": x["fila"],
+                                   "barrio": x["barrio"], "obra": x["obra"], "por_que": "; ".join(m)}
+                                  for n, x, m in obras]})
+    return sorted(out, key=lambda x: (-(x["obras"][0]["puntaje"] if x["obras"] else 0), -(x["anio"] or 0),
+                                      x["proceso"]))
+
+
 def resumen(lista: list[dict]) -> dict:
     n = {"Confirmada por usted": 0, "Candidato fuerte": 0, "Candidato posible": 0, "Sin candidato": 0}
     for x in lista:
@@ -293,3 +379,31 @@ def hoja_excel(wb, lista: list[dict], hay_sercop: bool) -> None:
                          negrita=k == "obra" and not j, centro=k in ("fila", "puntaje"),
                          formato='"$" #,##0.00' if k in ("valor", "monto") else None)
     F._fin_tabla(ws, cab, len(COLS), filas, col_fija=6)
+
+
+COLS_REVES = [("Proceso del SERCOP", "proceso", 30), ("Año", "anio", 7), ("Fecha", "fecha", 11),
+              ("Qué dice el SERCOP", "descripcion", 70), ("Monto SERCOP", "monto", 15),
+              ("Parroquias que nombra", "parroquias", 22), ("¿Cuál obra de su matriz puede ser?", "obra", 60),
+              ("Puntaje", "puntaje", 9), ("Por qué se parece", "por_que", 50)]
+
+
+def hoja_al_reves(wb, lista: list[dict]) -> None:
+    from . import formato_tablero as F
+    ws = wb.create_sheet("SERCOP SIN OBRA")
+    con = sum(1 for x in lista if x["obras"])
+    f = F._titulo(ws, f"Procesos del SERCOP que no están en su matriz ({len(lista)})",
+                  f"Pueden ser obras suyas publicadas con otro nombre: {con} se parecen a una obra que no tiene proceso. "
+                  "Si es la misma, confírmela en el tablero (SERCOP). " + F.generado(), len(COLS_REVES))
+    F._cabecera(ws, f, COLS_REVES)
+    cab = f
+    for x in lista:
+        f += 1
+        mejor = x["obras"][0] if x["obras"] else {}
+        d = {**x, "puntaje": mejor.get("puntaje"), "por_que": mejor.get("por_que"),
+             "obra": "\n".join(f"{o['parroquia']}, fila {o['fila']}, {o['barrio']}: {o['obra']} ({o['puntaje']})"
+                               for o in x["obras"]) or "Ninguna se parece"}
+        for col, (_t, k, _a) in enumerate(COLS_REVES, 1):
+            F._celda(ws, f, col, d.get(k), centro=k in ("anio", "puntaje"),
+                     fondo=("E6F4EA" if (d["puntaje"] or 0) >= FUERTE else "FFF4D6") if k == "obra" and x["obras"]
+                     else None, formato='"$" #,##0.00' if k == "monto" else None)
+    F._fin_tabla(ws, cab, len(COLS_REVES), len(lista), col_fija=2)

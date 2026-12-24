@@ -2603,3 +2603,121 @@ def test_revisar_proceso_escrito_solo_cuenta_si_esta_en_la_lista_del_sercop():
     assert r[12]["veredicto"] == sin_rastro.BIEN and r[12]["celdas"][0]["fuentes"] == ["SERCOP: MCO-GADMI-2026-001"]
     assert r[13]["veredicto"] == sin_rastro.REVISAR and "no está en la lista" in r[13]["motivos"][0]
     assert r[13]["celdas"][0]["fuentes"] == []
+
+
+# ------------------------------------------------------------------ 3.52: pedir al SERCOP solo lo que falta
+def test_busquedas_sercop_solo_de_lo_que_falta_y_de_su_anio():
+    """David 24/12: «x proyecto del 2026 falta, entonces solo buscar de esos años, y buscar palabras clave»."""
+    from app import buscar_sercop as BS
+    a = _obra("SAN FRANCISCO", 12, "BARRIO YACUCALLE", "Adecuación de aceras de la calle Obispo Mosquera", {2026: 10})
+    b = _obra("CARANQUI", 13, "Bellavista de Caranqui", "Arreglo de la casa barrial", {2024: 10, 2026: 0})
+    v = BS.busquedas([a, b], 2026, hoy=2026)
+    assert v[0] == (2026, "SAN FRANCISCO") and (2026, "YACUCALLE") in v and (2026, "MOSQUERA") in v
+    assert not any(x == "CARANQUI" or a_ != 2026 for a_, x in v)
+    v = BS.busquedas([a, b], None, hoy=2026)
+    assert {(2024, "CARANQUI"), (2025, "CARANQUI")} <= set(v) and not any("BELLAVISTA" in x for _a, x in v)
+    assert len(v) == len(set(v)) and max(a_ for a_, _x in v) == 2026
+
+
+def _portal(respuestas):
+    """Portal del SERCOP de mentira: {(año, texto): [procesos]}."""
+    import io
+    import json as _json
+    from urllib.parse import parse_qs, urlparse
+    pedidos = []
+
+    def abrir(req, timeout=0):
+        q = {k: v[0] for k, v in parse_qs(urlparse(req.full_url).query).items()}
+        pedidos.append((int(q["year"]), q["search"]))
+        r = respuestas.get(pedidos[-1], [])
+        if r is None:
+            raise OSError("no contesta")
+        return io.BytesIO(_json.dumps({"pages": 1, "data": r if q["page"] == "1" else []}).encode())
+    return abrir, pedidos
+
+
+def _proc(codigo, desc, monto=100):
+    return {"ocid": f"ocds-{codigo}", "title": codigo, "description": desc, "date": "2026-05-01", "amount": monto,
+            "buyerName": _P}
+
+
+def test_sercop_agrega_sin_borrar_lo_que_ya_habia_y_para_si_el_portal_cae(tmp_path, monkeypatch):
+    from app import sercop
+    monkeypatch.setattr(sercop, "ESPERA", 0)
+    monkeypatch.setattr(sercop.time, "sleep", lambda s: None)
+    abrir, pedidos = _portal({(2024, "OBRAS"): [_proc("MCO-GADMI-2024-001", "VIEJO")],
+                              (2026, "YACUCALLE"): [_proc("MCO-GADMI-2026-002", "NUEVO")]})
+    sercop.consultar(None, tmp_path, [(2024, "OBRAS")], abrir)
+    r = sercop.consultar(None, tmp_path, [(2026, "YACUCALLE")], abrir)
+    assert r["nuevos"] == 1 and r["procesos"] == 2
+    assert {f["titulo"] for f in sercop.leer_csv(r["ruta"])} == {"MCO-GADMI-2024-001", "MCO-GADMI-2026-002"}
+    n = len(pedidos)
+    assert sercop.consultar(None, tmp_path, [(2026, "YACUCALLE")], abrir)["nuevos"] == 0
+    assert len(pedidos) == n                                              # lo ya pedido hoy no se repite
+    abrir, pedidos = _portal({(2025, f"P{i}"): None for i in range(40)})
+    r = sercop.consultar(None, tmp_path, [(2025, f"P{i}") for i in range(40)], abrir)
+    assert r["caido"] and r["errores"] == 40 and r["procesos"] == 2
+    assert len({p for p in pedidos}) == sercop.SEGUIDAS_SIN_RESPUESTA
+
+
+def test_sercop_al_reves_dice_a_que_obra_se_parece_y_cambio_total_de_nombre(tmp_path):
+    from app import buscar_sercop as BS
+    from app import sin_rastro
+    a = _obra("SAN FRANCISCO", 12, "YACUCALLE", "Adecuación de aceras de la calle Obispo Mosquera", {2026: 10000})
+    p = _proy([a], {
+        "MCO-GADMI-2026-002": {"descripcion": "REGENERACION CALLE OBISPO MOSQUERA ACERAS PARROQUIA SAN FRANCISCO"},
+        "MCO-GADMI-2026-003": {"descripcion": "PARQUE INFANTIL PARROQUIA SAN FRANCISCO"},
+        "MCO-GADMI-2026-004": {"descripcion": "COMPRA DE LLANTAS"},
+        "MCO-GADMI-2019-005": {"descripcion": "PARQUE PARROQUIA SAN FRANCISCO"}})
+    res = sin_rastro.revisar(p, [])
+    v = {x["proceso"]: x for x in res["sercop_sin_obra"]}
+    assert set(v) == {"MCO-GADMI-2026-002", "MCO-GADMI-2026-003"}
+    assert v["MCO-GADMI-2026-002"]["obras"][0]["fila"] == 12 and not v["MCO-GADMI-2026-003"]["obras"]
+    wb = openpyxl.load_workbook(sin_rastro.excel(res, tmp_path))
+    textos = [str(c.value) for f in wb["SERCOP SIN OBRA"].iter_rows() for c in f]
+    assert any("fila 12" in t for t in textos) and "Ninguna se parece" in textos
+    # le cambiaron todo el nombre, pero es la misma parroquia, el mismo sector y casi el mismo monto
+    s = {"descripcion": "VEREDAS Y BORDILLOS AVENIDA PRINCIPAL PARROQUIA SAN FRANCISCO", "monto": "10400"}
+    b = _obra("SAN FRANCISCO", 14, "ROMERILLO", "Adoquinado pasaje dos", {2026: 10000})
+    con = BS.puntuar(b, "MCO-GADMI-2026-009", s, set(), ["SAN FRANCISCO"])
+    sin = BS.puntuar(b, "MCO-GADMI-2026-009", {**s, "monto": "90000"}, set(), ["SAN FRANCISCO"])
+    assert sin[0] == 0 and (con[0] >= BS.MINIMO) == (BS.sector(b.obra) in BS._sectores(s["descripcion"]))
+
+
+def test_ventana_busca_en_el_sercop_solo_las_que_faltan(datos, tmp_path, monkeypatch):
+    import os
+    import time
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from app import nucleo, sercop, ventana
+    monkeypatch.setattr(ventana.QTimer, "singleShot", lambda *a, **k: None)
+    monkeypatch.setattr(ventana.rutas, "carpeta_trabajo", lambda: tmp_path)
+    monkeypatch.setattr(sercop, "ESPERA", 0)
+    abrir, pedidos = _portal({})
+    real = sercop.consultar
+    monkeypatch.setattr(sercop, "consultar", lambda t, c, tareas, **k: real(t, c, tareas, abrir=abrir, **k))
+    elegido = []
+    monkeypatch.setattr(ventana.QInputDialog, "getItem",
+                        lambda *a: (elegido.append(a[3]), (a[3][0], True))[1])
+    w = ventana.Ventana()
+    avisos = []
+    monkeypatch.setattr(w, "aviso", lambda texto, *a: avisos.append(texto))
+    monkeypatch.setattr(w, "error", lambda texto, *a: avisos.append("ERROR " + texto))
+    monkeypatch.setattr(w, "pregunta", lambda *a: True)
+    monkeypatch.setattr(w, "_archivos_smartgob", lambda: [])
+    monkeypatch.setattr(w, "cargar", lambda *a: None)
+    try:
+        w.mostrar(nucleo.cargar(None, datos["parroquias"], None, datos["sercop"]))
+        w.campos["sercop"].setText(str(datos["sercop"]))
+        w.faltantes_sercop()
+        fin = time.time() + 30
+        while not avisos and time.time() < fin:
+            app.processEvents()
+            time.sleep(0.01)
+        assert avisos and "obras que faltaban" in avisos[0], avisos
+        assert elegido[0][-1] == "Todos los años" and pedidos
+        assert w.b_faltan_sercop.isEnabled()
+        assert len(sercop.leer_csv(tmp_path / "datos" / "sercop" / "procesos_sercop.csv")) >= 1    # no se perdió la lista
+    finally:
+        w.close()
