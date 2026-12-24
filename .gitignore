@@ -131,3 +131,7 @@ __pycache__/
 /monitor_arbitraje/datos/
 /monitor_arbitraje/config.json
 /monitor_arbitraje/.env
+!/archivador_cuadro/
+/archivador_cuadro/build*/
+/archivador_cuadro/dist*/
+/archivador_cuadro/logs/
