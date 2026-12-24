@@ -26,6 +26,7 @@ SI, NO, USAR = "si", "no", "usar"
 PARTE = "parte"           # otro archivo del MISMO documento (está partido; David 2026-12-23)
 PARTES = "partes"
 NO_APLICA = "no_aplica"   # el convenio no prevé ese documento (David 2026-12-22, acta del 013-PSM-2023)
+EXTRAS = "extras"         # filas que David agregó a mano en la revisión (David 2026-12-24, kardex 013-PSM-2023)
 TEMP_UNIR = "archivador_unir_"     # carpeta temporal de salida/entrega._unirHojas
 
 
@@ -74,6 +75,8 @@ class MemoriaEntrega:
         d = leer(self.ruta)
         self.datos["filas"] = dict(d.get("filas", {}) or {})
         self.datos["alias"] = dict(d.get("alias", {}) or {})
+        if d.get(EXTRAS):
+            self.datos[EXTRAS] = dict(d.get(EXTRAS) or {})
         self._indice: dict[str, list[str]] = {}    # convenio -> filas del índice de ahora
 
     def guardar(self) -> bool:
@@ -204,6 +207,20 @@ class MemoriaEntrega:
         for k in (NO, PARTES):
             if not f.get(k):
                 f.pop(k, None)
+
+    def filasAgregadas(self, convenio: str) -> list[dict]:
+        """[{"documento", "fecha", "agregada"}] filas que David agregó a mano para ese convenio."""
+        return list(self.datos.get(EXTRAS, {}).get(claveConvenio(convenio), []))
+
+    def agregarFila(self, convenio: str, documento: str, fecha: str, archivo: Path, huella: str) -> None:
+        """«Agregar documento»: una fila que el programa no detectó, con su archivo. Se conserva al
+        «Actualizar carpeta de entrega» (salida/entrega.crearEntrega la suma al índice)."""
+        documento = " ".join((documento or "").split())
+        lista = self.datos.setdefault(EXTRAS, {}).setdefault(claveConvenio(convenio), [])
+        if claveFila(documento) not in [claveFila(x.get("documento", "")) for x in lista]:
+            lista.append({"documento": documento, "fecha": (fecha or "").strip(),
+                          "agregada": date.today().isoformat()})
+        self.decidir(convenio, documento, USAR, archivo, huella)
 
     def noAplica(self, convenio: str, documento: str) -> dict | None:
         """{"fecha", "observacion"} si David marcó la fila «No aplica»; None si no."""

@@ -534,6 +534,9 @@ _NOMBRADOS = [
     (r"reportes?\s+(?:del\s+)?(?:BCE|del\s+Banco\s+Central)", lambda m: "Reporte BCE"),
     (r"credencial\s+de\s+la\s+junta\s+provincial\s+electoral", lambda m: "Credencial de la Junta Provincial Electoral"),
     (r"notificaci[oó]n\s+de\s+anticipo", lambda m: "Notificación de anticipo"),
+    # «kardex» y «cuentas por cobrar» son el mismo documento (David 2026-12-24, 013-PSM-2023)
+    (r"\bkardex(?:\s+de\s+(?:las\s+)?cuentas\s+por\s+cobrar)?\b|\bcuentas\s+por\s+cobrar\b",
+     lambda m: "Kardex de Cuentas por Cobrar"),
     (r"captura\s+de\s+(?:pantalla\s+del?\s+)?SERCOP|portal\s+(?:del?\s+)?SERCOP", lambda m: "Impresión del portal SERCOP"),
 ]
 _RE_NOMBRADOS = [(re.compile(e, re.IGNORECASE), f) for e, f in _NOMBRADOS]
@@ -723,6 +726,100 @@ def _tiposAfines(a: str, b: str) -> bool:
     """Un número abreviado con otro nombre del mismo papel: el «informe de fiscalización
     PCI-DGVI-SEI-2025-0055-O» es un oficio; en Conclusiones sale «Informe de fiscalización 0055-O»."""
     return a == b or (a in _AFINES and b in _AFINES)
+
+
+# ---- lista «documentación adjunta» del informe (David 2026-12-24)
+_RE_ADJUNTA = re.compile(r"(?i)documentaci[oó]n\s+(?:de\s+respaldo\s+)?adjunta|documentos\s+adjuntos|"
+                         r"\bse\s+adjunta|\banexos?\s*:")
+_RE_FIN_ADJUNTA = re.compile(r"(?i)^\s*(?:por\s+lo\s+expuesto|en\s+consecuencia|atentamente|elaborado\s+por|"
+                             r"revisado\s+por|aprobado\s+por)")
+# «X y certificación de…», «X; Y»: dos documentos en el mismo punto de la lista
+_RE_SEP_ADJUNTA = re.compile(r";|,?\s+y\s+(?=(?:(?:el|la|los|las|su|sus)\s+)?(?:" + "|".join(e for _, e in _TIPOS)
+                             + r"|kardex|cuentas\s+por\s+cobrar|registros?|estados?\s+de|extractos?|"
+                               r"certificad[oa]s?|constancias?|adendas?|copias?)\b)", re.IGNORECASE)
+_RE_FECHA_FINAL = re.compile(
+    r"[\s,]*(?:\(\s*)?(?:(?:al|del?|de\s+fecha|con\s+fecha|emitid[oa]\s+el)\s+)?"
+    r"(?:\d{1,2}/\d{1,2}/\d{4}|\d{1,2}\s+de\s+(?:" + _MES_RE + r")\s+(?:de|del)\s+\d{4})\s*\)?\s*$",
+    re.IGNORECASE)
+_RE_COLA_ADJUNTA = re.compile(r"(?i)[\s,]*(?:\((?:[^()]*)\)|(?:dos|tres|cuatro|\d+)\s+copias?|reverso|"
+                              r"original|copia\s+certificada)\s*$")
+
+
+def itemsAdjunta(parrafos: list[Parrafo]) -> list[Parrafo]:
+    """Los puntos de la lista de documentación adjunta: los párrafos cortos que siguen a «Como
+    documentación adjunta … se entrega:» (o todos los de un título «DOCUMENTACIÓN ADJUNTA»)."""
+    items: list[Parrafo] = []
+    dentro: str | None = None      # numeral del encabezado de la lista
+    for p in parrafos:
+        t = p.texto.strip()
+        if p.titulo and _RE_ADJUNTA.search(p.titulo) and not p.es_tabla:
+            if len(t) <= 250 and not _RE_FIN_ADJUNTA.match(t):
+                items.append(p)
+            continue
+        if dentro is not None:
+            if p.es_tabla or p.numeral != dentro or len(t) > 250 or _RE_FIN_ADJUNTA.match(t) \
+                    or _RE_ADJUNTA.search(t):
+                dentro = None
+            else:
+                items.append(p)
+                continue
+        if _RE_ADJUNTA.search(t) and len(t) < 200 and (t.endswith(":") or len(t) < 120) \
+                and not p.es_tabla:
+            dentro = p.numeral
+    return items
+
+
+def _limpiarNombreAdjunto(pieza: str) -> str:
+    """«Kardex de … al 14/12/2026.» -> «Kardex de …»; sin fecha, sin «(…)» ni «dos copias» al final."""
+    t = pieza.strip(" .,:;-–\t")
+    t = re.sub(r"^\s*(?:\d{1,2}[.)]|[a-z][.)]|[-•–])\s+", "", t)
+    while True:
+        t2 = _RE_FECHA_FINAL.sub("", _RE_COLA_ADJUNTA.sub("", t)).strip(" .,:;-–")
+        if t2 == t:
+            break
+        t = t2
+    t = re.sub(r"^(?:el|la|los|las|su|sus)\s+", "", t, flags=re.IGNORECASE)
+    return t[:1].upper() + t[1:]
+
+
+def _sinFilaEnAdjunta(parrafos: list[Parrafo], docs) -> list[tuple[Parrafo, int, int, str, _dt.date | None]]:
+    """[(párrafo, inicio, fin, nombre, fecha)] de lo que la lista de documentación adjunta nombra y
+    no quedó en ninguna fila (no tiene número ni un nombre conocido)."""
+    salida = []
+    docs = list(docs)
+    for p in itemsAdjunta(parrafos):
+        texto = _expandir(p.texto)
+        rangos = [(m.inicio, m.fin if m.fin > m.inicio else len(texto))
+                  for d in docs for m in d.menciones if m.texto == p.texto]
+        cortes = [0] + [x for m in _RE_SEP_ADJUNTA.finditer(texto) for x in (m.start(), m.end())] + [len(texto)]
+        for a, b in zip(cortes[::2], cortes[1::2]):
+            if b <= a or any(r0 < b and a < r1 for r0, r1 in rangos):
+                continue        # ya es (parte de) una fila
+            nombre = _limpiarNombreAdjunto(texto[a:b])
+            if len(re.findall(r"[A-Za-zÁÉÍÓÚÑáéíóúñ]{3,}", nombre)) < 2 or _RE_NO_DOC.search(nombre):
+                continue
+            # no repetir lo que ya tiene filas: «Copia del convenio…» (el convenio siempre es fila),
+            # grupos en plural («Contratos, actas de recepción…», «Informes de segundo y tercer
+            # desembolso»: cada uno ya es su fila) y la memoria fotográfica / visitas técnicas
+            base = re.sub(r"(?i)^(?:copias?|originales?)\s+(?:simples?\s+|certificadas?\s+)?(?:del?\s+)?"
+                          r"(?:(?:el|la|los|las)\s+)?", "", nombre)
+            primera = re.sub(r"\W", "", _sinTildes(base.split()[0]).lower()) if base.split() else ""
+            if primera.endswith("s") and primera not in ("analisis",) or primera == "convenio" or \
+                    re.search(r"(?i)fotogr[aá]fic|inspecci[oó]n\s+en\s+territorio|visitas?\s+t[eé]cnicas?", base):
+                continue
+            fechas = fechasDe(texto[a:b])
+            salida.append((p, a, b, nombre, fechas[0] if fechas else None))
+    return salida
+
+
+def _patronNombre(nombre: str) -> re.Pattern:
+    """El nombre tal cual, sin importar mayúsculas, tildes ni espacios («Certificación de Secretaría
+    General» = «certificacion de secretaria general»)."""
+    vocales = {"a": "[aá]", "e": "[eé]", "i": "[ií]", "o": "[oó]", "u": "[uúü]", "n": "[nñ]"}
+    partes = []
+    for palabra in _sinTildes(nombre).lower().split():
+        partes.append("".join(vocales.get(c, re.escape(c)) for c in palabra))
+    return re.compile(r"(?<!\w)" + r"\s+".join(partes) + r"(?!\w)", re.IGNORECASE)
 
 
 def detectarDocumentos(parrafos: list[Parrafo], datos: dict, reglas: dict | None = None) -> list[DocCitado]:
@@ -921,6 +1018,30 @@ def detectarDocumentos(parrafos: list[Parrafo], datos: dict, reglas: dict | None
         # el convenio se cita tambien por sus clausulas
         if convenio and re.search(r"(?i)cl[aá]usula", texto) and not re.search(r"(?i)modificatorio", texto):
             agregar("Convenio", convenio, "", p, 0, 0, None, "")
+    # «Como documentación adjunta … se entrega:» TODO lo de esa lista es una fila, tenga o no
+    # número (David 2026-12-24, 013-PSM-2023: «Kardex…», «certificación de Secretaría General…»)
+    for p, ini, fin, nombre, fecha in _sinFilaEnAdjunta(parrafos, docs.values()):
+        d = agregar("", "", nombre, p, ini, fin, fecha, "")
+        d.amparos.append(False)
+        d.negadas.append(False)
+        # el mismo documento citado en otras partes del informe: misma fila, más numerales
+        for p2 in parrafos:
+            if p2 is p or (_RE_NO_DOC.search(p2.texto) and len(p2.texto) < 200):
+                continue
+            t2 = _expandir(p2.texto)
+            for m2 in _patronNombre(nombre).finditer(t2):
+                agregar("", "", nombre, p2, m2.start(), m2.end(), None, "")
+                d.amparos.append(esAmparo(t2, m2.start(), m2.end()))
+                d.negadas.append(esNegado(t2, m2.start(), m2.end()))
+    # sin fecha en el resto del informe: la de su punto en la lista («Kardex … al 14/12/2026»)
+    items = {p.texto for p in itemsAdjunta(parrafos)}
+    for d in docs.values():
+        if d.nombre and not d.fechas:
+            for m in d.menciones:
+                f_item = fechasDe(m.texto) if m.texto in items else []
+                if len(f_item) == 1:
+                    d.fechas.append(f_item[0])
+                    break
     lista = [docs[k] for k in orden]
     # lo que el informe dice que no existe o falta, sin número y sin otra mención: no es fila
     lista = [d for d in lista if d.codigo or not any(d.negadas) or (d.fechas and not all(d.negadas))]
@@ -1309,6 +1430,14 @@ class Ubicador:
         if d.nombre and not d.codigo:
             b.codigos, b.numeros = [], []
         if not (b.codigos or b.numeros) and not (d.fecha and b.tipo):
+            # kardex = cuentas por cobrar: el archivo que nombra cualquiera de los dos (David 2026-12-24)
+            if ed.nombresDelMismo(texto):
+                for p in self.buscador.porDocumento(texto)[:1]:
+                    d.ubicaciones.append({"archivo": p.name, "ruta": p, "paginas": None,
+                                          "total": _paginas(p, self.buscador.npags), "seguro": False,
+                                          "nota": "el nombre del archivo nombra este documento"})
+                    d.revisar.append("ubicado por el nombre del archivo: confirme que sea el documento")
+                    return
             d.revisar.append("sin número ni fecha para buscarlo: escriba el archivo")
             return
         patrones = [re.compile(ed.patronNumero(n, b.tipo)) for n in b.numeros]

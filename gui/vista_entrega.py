@@ -119,6 +119,14 @@ class VistaEntrega(QDialog):
                        "Alt+U usar el parecido")
         ayuda.setStyleSheet("color:#666")
         arriba.addWidget(ayuda)
+        # «Agregar documento» (David 2026-12-24): una fila que el programa no detectó, con su archivo;
+        # se guarda en la memoria y sigue en la entrega al «Actualizar carpeta de entrega»
+        self.b_agregar = QPushButton("Agregar documento…")
+        self.b_agregar.setToolTip("Añade a mano un documento que el programa no detectó, con su archivo. "
+                                  "Se conserva al actualizar la carpeta de entrega.")
+        self.b_agregar.setEnabled(memoria is not None)
+        self.b_agregar.clicked.connect(self._agregarDocumento)
+        arriba.addWidget(self.b_agregar)
         self.b_aplicar = QPushButton("Aplicar mis decisiones")
         self.b_aplicar.setObjectName("principal")
         self.b_aplicar.setMinimumHeight(34)
@@ -527,6 +535,54 @@ class VistaEntrega(QDialog):
             "Documentos (*.pdf *.docx *.xlsx *.jpg *.png);;Todos (*.*)")
         if rutas:
             self._guardarPartes(x, [Path(r) for r in rutas])
+
+    def _agregarDocumento(self):
+        """Pide el documento, su fecha y su archivo, y lo guarda como fila agregada a mano."""
+        if self.memoria is None:
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Agregar documento")
+        dv = QVBoxLayout(dlg)
+        dv.addWidget(QLabel("Documento (como debe salir en la entrega):"))
+        e_doc = QLineEdit()
+        e_doc.setPlaceholderText("Ej.: Kardex de Cuentas por Cobrar del GAD Parroquial La Esperanza")
+        e_doc.setMinimumWidth(520)
+        dv.addWidget(e_doc)
+        dv.addWidget(QLabel("Fecha (opcional, dd/mm/aaaa):"))
+        e_fecha = QLineEdit()
+        e_fecha.setPlaceholderText("Ej.: 14/12/2026")
+        dv.addWidget(e_fecha)
+        fila_b = QHBoxLayout()
+        fila_b.addStretch()
+        b_ok, b_cancelar = QPushButton("Elegir archivo…"), QPushButton("Cancelar")
+        b_ok.setObjectName("principal")
+        b_ok.clicked.connect(lambda: dlg.accept() if e_doc.text().strip() else e_doc.setFocus())
+        b_cancelar.clicked.connect(dlg.reject)
+        fila_b.addWidget(b_ok)
+        fila_b.addWidget(b_cancelar)
+        dv.addLayout(fila_b)
+        if dlg.exec() != QDialog.Accepted or not e_doc.text().strip():
+            return
+        documento = e_doc.text().strip()
+        inicio = str(self.carpeta.parent) if self.carpeta else ""
+        ruta, _ = QFileDialog.getOpenFileName(self, f"Archivo para: {documento[:80]}", inicio,
+                                              "Documentos (*.pdf *.docx *.xlsx *.jpg *.png);;Todos (*.*)")
+        if not ruta:
+            return
+        from salida.entrega import _huella
+        try:
+            self.memoria.agregarFila(self.convenio, documento, e_fecha.text(), Path(ruta),
+                                     _huella(Path(ruta), {}))
+            ok = self.memoria.guardar()
+        except OSError as e:
+            self.lbl_decidido.setText(f"No se pudo guardar: {e}")
+            return
+        if not ok:
+            self.lbl_decidido.setText("No se pudo guardar (¿carpeta datos protegida?).")
+            return
+        self.lbl_decidido.setText(f"Agregado «{documento}» con «{Path(ruta).name}». Pulse «Aplicar mis "
+                                  "decisiones» para ponerlo en la carpeta de entrega.")
+        self.b_aplicar.setEnabled(True)
 
     def _guardarPartes(self, x, rutas: list[Path]) -> None:
         nuevas = list(rutas)

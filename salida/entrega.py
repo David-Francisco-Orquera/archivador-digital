@@ -513,6 +513,13 @@ class Buscador:
                     mejor, puntaje = [p], n
                 elif n == puntaje:
                     mejor.append(p)
+        if not mejor:
+            # kardex = cuentas por cobrar: vale el archivo que nombra cualquiera de los dos
+            from salida.extraer_documento import nombresDelMismo
+            grupo = nombresDelMismo(documento)
+            if grupo:
+                mejor = [p for lista in self.por_ext.values() for stem, p in lista
+                         if p not in self.vetados and any(f"_{x}_" in f"_{stem}_" for x in grupo)]
         unicos, vistos = [], set()
         for p in sorted(mejor, key=lambda x: self.orden[x]):
             h = _huella(p, self.huellas)
@@ -2069,6 +2076,24 @@ def _candidatosPorTitulo(resultados: list, buscador: "Buscador", lector: LectorG
                 + (", con " + " y ".join(x.apoyos) if x.apoyos else ", sin la fecha ni el convenio")]))
 
 
+def filasAgregadas(memoria, convenio: str, entradas: list[EntradaIndice]) -> list[EntradaIndice]:
+    """Las filas de «Agregar documento» (revisión con vista previa) que el índice no tiene ya. Su
+    archivo es el que David eligió (memoria «usar»), así que salen «Copiado» con ese archivo."""
+    from salida.memoria_entrega import claveFila
+    ya = {claveFila(e.documento) for e in entradas}
+    nums = [int(e.numero) for e in entradas if str(e.numero).isdigit()]
+    salida = []
+    for x in memoria.filasAgregadas(convenio):
+        doc = x.get("documento", "")
+        if not doc or claveFila(doc) in ya:
+            continue
+        ya.add(claveFila(doc))
+        salida.append(EntradaIndice(str(max(nums, default=0) + len(salida) + 1), doc, x.get("fecha", ""),
+                                    _fechaDe(x.get("fecha", "")), "Agregado a mano en la revisión",
+                                    [Pedido("", nota="agregado a mano")]))
+    return salida
+
+
 def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | Path,
                  incluir_indice: bool = False, avance=None,
                  incluir_escaneos_fisicos: bool = False, config: dict | None = None,
@@ -2095,6 +2120,8 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
     entradas, convenio = leerIndice(indice)
     if not entradas:
         raise ValueError("No se encontró en el índice ninguna tabla con una columna ARCHIVO.")
+    if memoria is not None:     # filas que David agregó a mano en la revisión («Agregar documento»)
+        entradas += filasAgregadas(memoria, convenio, entradas)
     # si la carpeta ya existe se ACTUALIZA (no se crea otra _2): se arma al lado y se pasa
     from salida.actualizar_carpeta import carpetaTemporal, sincronizar, textoResumen
     carpeta_final = Path(destino)
