@@ -774,6 +774,18 @@ EQUIVALENTES = (# el del 029 es el «Acta de Cierre y Fiel Cumplimiento» (acta_
                 ("fiel_cumplimiento", "recepcion_definitiva"))
 
 
+# el MISMO documento con dos nombres (David 2026-12-24: «reconocer "kardex" y "cuentas por cobrar"
+# como el mismo documento»): un archivo cuyo nombre trae cualquiera de ellos es candidato aunque su
+# nombre diga más cosas («cuentas por cobrar, comprobante de abono en el gab ibarra.pdf»)
+MISMO_DOCUMENTO = (("kardex", "cuentas_por_cobrar"),)
+
+
+def nombresDelMismo(documento: str) -> tuple[str, ...]:
+    """Los nombres (en forma textoNorm sin '_' extremos) con que se conoce ese documento; () si no."""
+    t = textoNorm(documento)
+    return next((g for g in MISMO_DOCUMENTO if any(f"_{x}_" in t for x in g)), ())
+
+
 def equivalentesDe(documento: str) -> list[tuple[str, str]]:
     """[(lo que dice el índice, el otro nombre que puede tener)] en forma textoNorm sin '_' extremos."""
     t = textoNorm(documento)
