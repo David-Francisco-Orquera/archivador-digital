@@ -170,8 +170,8 @@ class Ventana(vq.VentanaBase):
 
     def _hay_persona(self) -> bool:
         nombre = " ".join(self.c_persona.currentText().split())
-        if len(nombre) >= 3 and (self.proyecto is None or self.proyecto.persona != nombre):
-            self.usar_persona(silencioso=True)             # sin tener que pulsar «Usar esta persona»
+        if len(nombre) >= 3 and not self.ocupado():
+            self.usar_persona(silencioso=True)   # toma lo escrito en la pestaña 1 (persona, fecha, casilla) sin más clics
         if self.proyecto is None or self.proyecto.persona != nombre:
             self.aviso("Primero escriba el nombre de la persona en la pestaña 1.")
             self.tabs.setCurrentIndex(0)

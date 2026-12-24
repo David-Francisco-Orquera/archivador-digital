@@ -415,6 +415,21 @@ def test_nombres_largos_caben_en_windows(tmp_path):
     assert nucleo.nombre_corto("a" * 200 + ".pdf", 40) == "a" * 36 + ".pdf"
 
 
+def nucleo_desde():
+    from app import nucleo
+    return nucleo.Proyecto("Persona Uno").datos["desde"]
+
+
+def test_primero_pocos_dias_y_despues_todo():
+    from app import nucleo
+    from piezas import quipux as Q
+    p = nucleo.Proyecto("Persona Prueba", GOB, "", Q.URL, "2099-03-01")
+    q = nucleo.quipux_de(None, lambda: Q.Conexion(navegador=Nav(BandejaFalsa())))
+    assert p.leer_enviados(q, None, hasta=dt.date(2099, 3, 31))["total"] == 2
+    p.datos["desde"] = "2099-01-01"
+    assert p.leer_enviados(q, None, hasta=dt.date(2099, 3, 31))["total"] == 41
+
+
 def test_ventana_cambiar_de_persona_no_mezcla(tmp_path, monkeypatch):
     from PySide6.QtWidgets import QApplication
     QApplication.instance() or QApplication([])
@@ -432,6 +447,12 @@ def test_ventana_cambiar_de_persona_no_mezcla(tmp_path, monkeypatch):
     w.c_persona.setCurrentText("Persona Uno")
     assert w._hay_persona() and w.proyecto.datos["destino"] == str(tmp_path / "uno")
     assert w.tabs.count() == 6
+    # probar primero con pocos días y luego cambiar la fecha: vale sin volver a pulsar «Usar esta persona»
+    from PySide6.QtCore import QDate
+    w.f_desde.setDate(QDate(2026, 12, 1))
+    assert w._hay_persona() and nucleo_desde() == "2026-12-01"
+    w.f_desde.setDate(QDate(2020, 1, 1))
+    assert w._hay_persona() and nucleo_desde() == "2020-01-01" and w.proyecto.datos["desde"] == "2020-01-01"
     from piezas import quipux as Q
     perfiles = []
     monkeypatch.setattr(Q, "Conexion", lambda url, perfil=None: perfiles.append(perfil))
