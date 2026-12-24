@@ -439,6 +439,143 @@ def test_la_jefa_tambien_hizo_trabajos_de_participacion(tmp_path):
     assert sorted(a.actual.split(" / ")[0] for a in rev.archivos) == [GOB, "Unidad de Participación Ciudadana"]
 
 
+def _foto(raiz):
+    return {str(p.relative_to(raiz)): p.read_bytes() for p in Path(raiz).rglob("*.pdf")}
+
+
+def test_hacerlo_de_nuevo_con_la_carpeta_ya_armada(tmp_path):
+    """Otra computadora (o se perdió lo guardado): elige su carpeta y solo queda lo nuevo."""
+    import shutil
+    from app import nucleo
+    p, r, _ = _persona("Compañera Ficticia", BandejaFalsa())
+    mon = next(f.clave for f in nucleo.cargar_cuadro().de_unidad(GOB) if f.subserie == "Monitoreo normativo")
+    p.corregir("100", mon)
+    p.armar()
+    carpeta = tmp_path / "USB" / "lo de ella"
+    shutil.copytree(p.destino, carpeta)
+    shutil.rmtree(nucleo.carpeta_personas())
+    shutil.rmtree(nucleo.rutas.carpeta_trabajo() / "ARCHIVO")
+    antes = _foto(carpeta)
+    from piezas import quipux as Q
+    tab = BandejaFalsa()
+    tab.docs.append({"id": "900", "fecha": "2099-03-25", "asunto": "Informe del conflicto entre comunas nuevas",
+                     "tipo": "3", "numero": "IMI-GOB-2099-0900-M"})
+    n = nucleo.Proyecto("COMPAÑERA FICTICIA", GOB, "", Q.URL, "2099-01-01")
+    assert n.usar_carpeta(carpeta)["ya_estan"] == r["copiados"]       # antes de leer Quipux ya se sabe qué hay
+    q = nucleo.quipux_de(None, lambda: Q.Conexion(navegador=Nav(tab)))
+    n.leer_enviados(q, None, hasta=dt.date(2099, 3, 31))
+    n.aplicar_carpeta()
+    n.clasificar()
+    assert len(n.docs) == 42 and next(d for d in n.docs if d["id"] == "100")["clase"] == mon
+    faltan = {d["id"] for d in n.docs if nucleo.falta_revisar(d)}
+    assert "900" in faltan and not faltan & {d["id"] for d in n.docs if d.get("ya_esta")}
+    n.descargar(q)
+    pedidos = " ".join(u for u in tab.pedidos if "descargar_archivo" in u)
+    assert "radi_nume=900" in pedidos and "radi_nume=102" not in pedidos and "radi_nume=501" not in pedidos
+    r2 = n.armar()
+    assert n.destino == carpeta.resolve() and r2["copiados"] == r["copiados"] + 1 and r2["movidos"] == 0
+    despues = _foto(carpeta)
+    assert {k: despues[k] for k in antes} == antes and len(despues) == len(antes) + 1
+    assert len(nucleo.leer_datos_archivo(carpeta)["docs"]) == r["copiados"] + 1
+    assert n.usar_carpeta(carpeta)["faltan"] == 0 and _foto(carpeta) == despues      # otra vez: nada cambia
+    # corregir uno que ya estaba: su carpeta pasa a la nueva subserie, sin quedar dos veces
+    est = next(f.clave for f in nucleo.cargar_cuadro().de_unidad(GOB) if f.subserie == "Estrategias de gobernabilidad")
+    n.corregir("102", est)
+    assert n.armar()["movidos"] == 1 and len(list(carpeta.rglob("IMI-GOB-2099-0003-O.pdf"))) == 1
+
+
+def test_hacerlo_de_nuevo_con_una_carpeta_hecha_a_mano(tmp_path):
+    import openpyxl
+    from app import nucleo
+    from piezas import quipux as Q
+    raiz = tmp_path / "Mis memos"
+    mon = raiz / "05 Monitoreo normativo"
+    varios = raiz / "varios" / "IMI-GOB-2099-0003-O informe del conflicto"
+    for d in (mon, varios):
+        d.mkdir(parents=True)
+    (mon / "informe ordenanza.pdf").write_bytes(_pdf("Memorando Nro. IMI-GOB-2099-0004-M"))      # por el encabezado
+    (mon / "Respuesta a IMI-GOB-2099-0001-M.pdf").write_bytes(_pdf("Oficio Nro. OTRA-DIR-2099-0077-O"))   # no es él
+    (mon / "cita.pdf").write_bytes(_pdf("En respuesta al documento IMI-GOB-2099-0005-O se informa"))      # solo lo cita
+    (varios / "IMI-GOB-2099-0003-O.pdf").write_bytes(_pdf("escaneado"))
+    (varios / "foto.jpg").write_bytes(b"x")
+    (raiz / "copia IMI-GOB-2099-0004-M.pdf").write_bytes(_pdf("escaneado"))
+    antes = _foto(raiz)
+    q = nucleo.quipux_de(None, lambda: Q.Conexion(navegador=Nav(BandejaFalsa())))
+    p = nucleo.Proyecto("Persona Manual", GOB, "", Q.URL, "2099-01-01")
+    p.leer_enviados(q, None, hasta=dt.date(2099, 3, 31))
+    p.clasificar()
+    r = p.usar_carpeta(raiz)
+    por = {d["numero"]: d for d in p.docs}
+    assert {n for n, d in por.items() if d.get("ya_esta")} == {"IMI-GOB-2099-0004-M", "IMI-GOB-2099-0003-O"}
+    assert r["ya_estan"] == 2 and r["repetidos"] == 1
+    p.descargar(q)
+    ra = p.armar()
+    assert ra["ya_estaban"] == 2 and not por["IMI-GOB-2099-0003-O"].get("bajado")
+    despues = _foto(raiz)
+    assert {k: despues[k] for k in antes} == antes                    # lo suyo queda como estaba
+    assert len(list(raiz.rglob("*0003-O*.pdf"))) == 1
+    wb = openpyxl.load_workbook(ra["excel"])
+    assert any("0004-M" in str(f[0]) for f in wb["PENDIENTES"].iter_rows(values_only=True))
+    # la responsable también recibe los que estaban a mano, con sus anexos y sin los archivos de al lado
+    p.corregir(por["IMI-GOB-2099-0003-O"]["id"], por["IMI-GOB-2099-0004-M"]["clase"])
+    p.armar()
+    j = nucleo.juntar(None, [raiz], "Jefa Ficticia")
+    assert not j["perdidos"] and j["copiados"] == ra["copiados"] + 2
+    (foto,) = j["destino"].rglob("foto.jpg")
+    assert "0003-O" in foto.parent.name and not list(j["destino"].rglob("cita.pdf"))
+    # si después elige otro sitio para armar, lo marcado deja de valer
+    p.datos["destino"] = str(tmp_path / "otro sitio")
+    p.comprobar_carpeta()
+    assert not any(d.get("ya_esta") or d.get("archivos_en") for d in p.docs)
+
+
+def test_ventana_elegir_la_carpeta_que_ya_tiene(tmp_path, monkeypatch):
+    import shutil
+    from PySide6.QtWidgets import QApplication, QFileDialog
+    from app import nucleo, ventana
+    app = QApplication.instance() or QApplication([])
+    a, r, _ = _persona("Compañera Ficticia", BandejaFalsa())
+    usb = tmp_path / "USB"
+    shutil.copytree(a.destino, usb)
+    w = ventana.Ventana()
+    avisos = []
+    monkeypatch.setattr(w, "aviso", avisos.append)
+    monkeypatch.setattr(w, "error", lambda m: avisos.append("ERROR " + m))
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *x, **k: str(usb))
+    monkeypatch.setattr(w, "en_segundo_plano", lambda f, *x, al_terminar=None, al_fallar=None: al_terminar(f(None, *x)))
+    w.elegir_previa()
+    assert avisos and f"reconocieron {r['copiados']} Quipux" in avisos[0]
+    assert w.c_filtro.currentIndex() == ventana.F_FALTA and w.vista == []       # nada que revisar
+    assert w._hay_persona() and w.proyecto.destino == usb.resolve()              # no se pierde al seguir
+    assert sum(1 for d in w.proyecto.docs if d.get("ya_esta")) == r["copiados"]
+    w.e_destino.setText(str(tmp_path / "otro"))
+    assert w._hay_persona() and not any(d.get("ya_esta") for d in w.proyecto.docs)
+    assert len(w.proyecto.docs) == 41 and not nucleo.Proyecto("Compañera Ficticia").datos.get("carpeta_previa")
+    w.close()
+    app.processEvents()
+
+
+def test_carpeta_equivocada_no_se_mezcla(tmp_path):
+    from app import nucleo
+    from piezas import quipux as Q
+    a, _, q = _persona("Compañera Ficticia", BandejaFalsa())
+    otra = nucleo.Proyecto("Otra Persona", GOB, "", Q.URL, "2099-01-01")
+    otra.guardar()
+    j = nucleo.juntar(None, [a.destino], "Jefa Ficticia")
+    for mala in (a.destino, a.destino.parent, nucleo.rutas.carpeta_trabajo(), a.dir, j["destino"]):
+        with pytest.raises(Q.QuipuxError):
+            otra.usar_carpeta(mala)
+    assert not otra.docs and not otra.datos.get("carpeta_previa")
+    import shutil
+    usb = tmp_path / "USB"
+    shutil.copytree(a.destino, usb)
+    a.usar_carpeta(usb)
+    usb.rename(tmp_path / "desconectada")
+    with pytest.raises(Q.QuipuxError, match="conéctela"):
+        a.descargar(q)
+    assert any(d.get("ya_esta") for d in a.docs)
+
+
 def test_nombres_largos_caben_en_windows(tmp_path):
     from app import nucleo
     c = nucleo.cargar_cuadro()

@@ -31,7 +31,9 @@ PASOS = ("<b>Cómo se usa (una persona a la vez):</b> 1) Escriba el nombre de la
 
 COLS = [("Fecha", 85), ("Número", 190), ("Asunto", 430), ("Para", 210), ("Va en", 300), ("Confianza", 75),
         ("Por qué", 260), ("Bajado", 60)]
-FILTROS = ["Todos", "Para revisar (amarillo)", "Los que corresponden", "No corresponden", "Sin bajar"]
+FILTROS = ["Todos", "Para revisar (amarillo)", "Los que corresponden", "No corresponden", "Sin bajar",
+           "Lo que falta (no está en su carpeta)"]
+F_FALTA = 5
 
 
 class Ventana(vq.VentanaBase):
@@ -99,6 +101,12 @@ class Ventana(vq.VentanaBase):
         self.boton("Elegir...", self._elegir_destino, fila)
         f.addRow("Armar el archivo en:", fila)
         fila = QHBoxLayout()
+        self.b_previa = self.boton("Ya tiene una carpeta archivada: elegirla...", self.elegir_previa, fila,
+                                   "El programa mira qué Quipux ya están ahí, no los repite y deja para revisar solo "
+                                   "los que faltan. No mueve ni borra nada de esa carpeta.")
+        fila.addStretch(1)
+        f.addRow("¿Lo está haciendo de nuevo?", fila)
+        fila = QHBoxLayout()
         self.boton("Usar esta persona", self.usar_persona, fila,
                    "Crea la persona o abre lo que ya se hizo con ella (nada se pierde al cerrar).")
         self.boton("Cargar otro cuadro (Excel)...", self.otro_cuadro, fila,
@@ -121,6 +129,31 @@ class Ventana(vq.VentanaBase):
         d = QFileDialog.getExistingDirectory(self, "Dónde armar el archivo", str(rutas.documentos()))
         if d:
             self.e_destino.setText(d)
+
+    def elegir_previa(self):
+        if self.ocupado() or not self._hay_persona():
+            return
+        d = QFileDialog.getExistingDirectory(self, f"Carpeta donde ya está lo de {self.proyecto.persona}",
+                                             str(rutas.documentos()))
+        if not d:
+            return
+        self._ocupar(True)
+        self.l_persona.setText("Mirando lo que ya tiene en esa carpeta…")
+        self.en_segundo_plano(nucleo.trabajo_carpeta, self.proyecto, d, al_terminar=self._previa_lista,
+                              al_fallar=self._fallo)
+
+    def _previa_lista(self, r: dict):
+        self._ocupar(False)
+        self.e_destino.setText(self.proyecto.datos["destino"])
+        self.c_filtro.setCurrentIndex(F_FALTA)
+        self._refrescar()
+        msg = f"En esa carpeta se reconocieron {r['en_carpeta']} Quipux."
+        if r["repetidos"]:
+            msg += f"\n{r['repetidos']} están más de una vez (salen en la hoja PENDIENTES del Excel; no se borró nada)."
+        if r["leidos"]:
+            msg += f"\nFaltan por revisar: {r['faltan']} (pestaña 3)."
+        self.aviso(msg + "\n\nAhora lea los enviados (pestaña 2): en la pestaña 3 quedarán solo los que faltan, y se "
+                         "armarán en esa misma carpeta.")
 
     def otro_cuadro(self):
         ruta, _ = QFileDialog.getOpenFileName(self, "Excel del cuadro", str(rutas.documentos()), "Excel (*.xlsx)")
@@ -155,6 +188,8 @@ class Ventana(vq.VentanaBase):
             p.guardar()
             if p.docs and p.ambito(self.cuadro) != antes:  # cambió dónde se puede ubicar: se vuelve a ver cada uno
                 p.clasificar(p.clasificador(self.cuadro))
+        if p.datos.get("carpeta_previa") and p.destino != Path(p.datos["carpeta_previa"]):
+            p.comprobar_carpeta()                          # eligió otro sitio: se olvida lo de la carpeta anterior
         self.proyecto = p
         self.ch_otras.setChecked(bool(p.datos.get("otras_unidades")))
         self.c_unidad.setCurrentIndex(max(0, self.c_unidad.findText(p.unidad)))
@@ -221,7 +256,8 @@ class Ventana(vq.VentanaBase):
         return obtener
 
     def _ocupar(self, si: bool):
-        for b in (self.b_abrir, self.b_leer, self.b_bajar, self.b_armar, self.b_revisar, self.b_juntar):
+        for b in (self.b_abrir, self.b_leer, self.b_bajar, self.b_armar, self.b_revisar, self.b_juntar,
+                  self.b_previa):
             b.setEnabled(not si)
         self.b_parar.setEnabled(si)
 
@@ -255,6 +291,10 @@ class Ventana(vq.VentanaBase):
         if r["incompletos"]:
             msg += (f"\n\nOjo: {len(r['incompletos'])} día(s) tenían demasiados documentos para leerlos todos (salen "
                     "en la hoja PENDIENTES del Excel).")
+        if self.proyecto.datos.get("carpeta_previa"):
+            x = self.proyecto.resumen_carpeta()
+            msg += f"\nYa están en su carpeta: {x['ya_estan']}.  Faltan por revisar: {x['faltan']}."
+            self.c_filtro.setCurrentIndex(F_FALTA)
         self.l_quipux.setText(msg)
         self._refrescar()
         self.aviso(msg + "\n\nRevise en la pestaña 3 dónde quedó cada uno (amarillo = dudoso).")
@@ -339,7 +379,9 @@ class Ventana(vq.VentanaBase):
                 continue
             if filtro == 3 and c != NO_CORRESPONDE:
                 continue
-            if filtro == 4 and (d.get("bajado") or c == NO_CORRESPONDE):
+            if filtro == 4 and (d.get("bajado") or d.get("ya_esta") or c == NO_CORRESPONDE):
+                continue
+            if filtro == F_FALTA and not nucleo.falta_revisar(d):
                 continue
             if palabras:
                 t = Q.norm(" ".join(str(d.get(k, "")) for k in ("numero", "asunto", "para")))
@@ -351,7 +393,7 @@ class Ventana(vq.VentanaBase):
         for i, d in enumerate(vista):
             valores = [d.get("fecha", ""), d.get("numero", ""), d.get("asunto", ""), d.get("para", ""),
                        self._nombre_clase(d.get("clase", "")), d.get("confianza", ""), d.get("motivo", ""),
-                       "Sí" if d.get("bajado") else ("Error" if d.get("error") else "")]
+                       "Ya está" if d.get("ya_esta") else "Sí" if d.get("bajado") else ("Error" if d.get("error") else "")]
             for j, x in enumerate(valores):
                 it = QTableWidgetItem(str(x))
                 it.setToolTip(str(x))
@@ -434,6 +476,8 @@ class Ventana(vq.VentanaBase):
     def _armado(self, r: dict):
         self._ocupar(False)
         msg = f"Listo: {r['copiados']} documentos en {r['destino']}."
+        if r["ya_estaban"]:
+            msg += f"\n{r['ya_estaban']} ya estaban en esa carpeta y se dejaron donde estaban."
         if r["sin_bajar"]:
             msg += f"\n{r['sin_bajar']} corresponden pero todavía no se bajaron (pulse «Descargar documentos»)."
         if r["movidos"]:

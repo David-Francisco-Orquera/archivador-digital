@@ -200,7 +200,7 @@ class Proyecto:
         """A cada documento su subserie (o «No corresponde»). Lo corregido a mano no se toca."""
         clf = clf or self.clasificador()
         for d in self.docs:
-            if d.get("corregido") and not todos:
+            if (d.get("corregido") or d.get("clase_fija")) and not todos:
                 continue
             r = clf.clasificar(d.get("asunto", ""), self.texto(d))
             d.update(clase=r.clave, confianza=r.confianza, motivo=r.motivo, puntos=r.puntos, segunda=r.segunda)
@@ -214,6 +214,7 @@ class Proyecto:
         for d in self.docs:
             if d["id"] == ident:
                 d.update(clase=clave, confianza="alta", motivo="corregido a mano", corregido=True)
+                d.pop("clase_fija", None)
                 clf.aprender(d.get("asunto", ""), clave)
                 break
         self.guardar()
@@ -230,7 +231,8 @@ class Proyecto:
         """Baja (documento + anexos) los que corresponden y, si se pide, los «No corresponde» dudosos para leer su
         texto. Lo ya bajado no se vuelve a pedir."""
         clf = self.clasificador()
-        pend = [d for d in self.docs if (not d.get("bajado") or d.get("anexos_faltan")) and
+        self.comprobar_carpeta()
+        pend = [d for d in self.docs if not d.get("ya_esta") and (not d.get("bajado") or d.get("anexos_faltan")) and
                 (d.get("clase") not in (NO_CORRESPONDE, "", None) or
                  (incluir_dudosos and d.get("clase") == NO_CORRESPONDE and d.get("confianza") == "baja"
                   and not d.get("corregido")))]
@@ -289,14 +291,146 @@ class Proyecto:
         Si un documento cambió de subserie, su carpeta (la hizo el programa) se pasa a la nueva; no se borra nada."""
         cuadro = cuadro or cargar_cuadro()
         destino = Path(destino or self.destino)
+        self.comprobar_carpeta()
         r = armar_archivo(self.docs, destino, cuadro, lambda d: self.carpeta_bajados(d))
         self.guardar()
         for d in self.docs:
             d.setdefault("enviado_por", self.persona)
         guardar_datos_archivo(destino, self.persona, self.ambito(cuadro), self.docs)
         r["excel"] = hacer_excel(cuadro, self.ambito(cuadro), self.docs, destino / f"INDICE - {self.dir.name}.xlsx",
-                                 self.persona, self.datos.get("leido", ""), self.datos.get("incompletos") or [])
+                                 self.persona, self.datos.get("leido", ""), self.datos.get("incompletos") or [],
+                                 self.datos.get("repetidos_carpeta"))
         return r
+
+    # ---------------------------------------------------------------- la carpeta que ya tenía
+    def usar_carpeta(self, raiz: str | Path, t=None) -> dict:
+        """La persona ya tiene una carpeta archivada: se mira qué Quipux hay ahí (no se repiten ni se bajan) y lo que
+        falte se arma en esa misma carpeta. No mueve, cambia ni borra nada de lo que hay."""
+        from piezas.quipux import QuipuxError
+
+        from .previa import buscar_quipux, clave_num
+        from .revisar import Revision
+        raiz = Path(raiz).resolve()
+        self._carpeta_valida(raiz)
+        datos = leer_datos_archivo(raiz) if (raiz / DATOS_ARCHIVO).exists() else {"docs": []}
+        quienes = {q for d in datos["docs"] for q in (d.get("enviado_por") or "").split(" y ") if q}
+        if (raiz / "INDICE DE LA UNIDAD.xlsx").exists() or any(not _misma_persona(q, datos["persona"]) for q in quienes):
+            raise QuipuxError("Esa carpeta tiene lo de varias personas juntas. Elija la carpeta de una sola persona.")
+        if datos.get("persona") and not _misma_persona(datos["persona"], self.persona):
+            raise QuipuxError(f"Esa carpeta es de {datos['persona']}, no de {self.persona}.")
+        hallados, otros = buscar_quipux(raiz, t, saltar=(YA_NO,))
+        cuadro = cargar_cuadro()
+        rev = Revision(cuadro, self.ambito(cuadro), raiz, self.clasificador(cuadro))
+        indice = {}
+        for num, x in hallados.items():
+            k = rev.ubicacion(Path(x["ubicacion"])) if x["ubicacion"] != "." else ""
+            indice[num] = {**x, "clase": k if k in cuadro.por_clave else ""}
+        self._soltar_carpeta()
+        # lo que armó este programa: se recupera todo (subserie, corrección), aunque sea otra computadora
+        por_id = {d["id"]: d for d in self.docs}
+        for x in datos["docs"]:
+            rel = x.get("ubicacion") or ""
+            if not rel or not os.path.isdir(largo(raiz / rel)):
+                continue
+            archivos = [a for a in x.get("archivos_en") or sorted(os.listdir(largo(raiz / rel)))
+                        if os.path.isfile(largo(raiz / rel / a))]
+            if not archivos:
+                continue
+            d = por_id.get(x["id"])
+            if d is None:
+                d = {k: v for k, v in x.items() if k not in ("ubicacion", "archivos_en")}
+                self.docs.append(d)
+                por_id[d["id"]] = d
+            if not d.get("bajado") and not d.get("corregido"):
+                d.update({k: x[k] for k in ("clase", "confianza", "motivo", "corregido") if k in x}, clase_fija=True)
+            if x.get("archivos_en"):
+                d["archivos_en"] = archivos
+            elif not d.get("bajado"):
+                d["bajado"], d["recuperado"] = archivos, True
+            d["ubicacion"] = d["ya_esta"] = rel
+            d["enviado_por"] = self.persona              # el mismo nombre aunque ahora lo escriba distinto
+            indice.pop(clave_num(d.get("numero")), None)
+        self.docs.sort(key=lambda d: (d.get("fecha", ""), d.get("hora", ""), d.get("numero", "")), reverse=True)
+        self.datos.update(destino=str(raiz), carpeta_previa=str(raiz), en_carpeta=indice,
+                          repetidos_carpeta=[[n, hallados[n]["ubicacion"], v] for n, v in sorted(otros.items())])
+        self.aplicar_carpeta()
+        self.clasificar()
+        return self.resumen_carpeta()
+
+    def aplicar_carpeta(self) -> None:
+        """Marca los enviados que ya están en la carpeta de la persona (también los que se leen después)."""
+        from .previa import clave_num
+        indice = self.datos.get("en_carpeta") or {}
+        for d in self.docs:
+            x = indice.get(clave_num(d.get("numero"))) if not d.get("ya_esta") else None
+            if x is None:
+                continue
+            d.update(ubicacion=x["ubicacion"], ya_esta=x["ubicacion"], archivos_en=list(x["archivos_en"]))
+            if x.get("clase") and not d.get("corregido"):
+                d.update(clase=x["clase"], confianza="media", motivo="ya estaba en esa carpeta", clase_fija=True)
+        self.guardar()
+
+    def comprobar_carpeta(self) -> None:
+        """Antes de bajar o armar: que la carpeta siga ahí (una USB sin conectar no es «falta todo»)."""
+        previa = self.datos.get("carpeta_previa")
+        if not previa:
+            return
+        if Path(previa) != self.destino:                  # se eligió otro sitio para armar: ya no vale lo marcado
+            self._soltar_carpeta()
+            self.guardar()
+            return
+        if not Path(previa).is_dir():
+            from piezas.quipux import QuipuxError
+            raise QuipuxError(f"No se encuentra la carpeta {previa}. Si está en una USB, conéctela y vuelva a intentar.")
+
+    def resumen_carpeta(self) -> dict:
+        return {"carpeta": self.datos.get("carpeta_previa", ""), "leidos": len(self.docs),
+                "ya_estan": sum(1 for d in self.docs if d.get("ya_esta")),
+                "en_carpeta": len({d["id"] for d in self.docs if d.get("ya_esta") and not d.get("archivos_en")})
+                + len(self.datos.get("en_carpeta") or {}),
+                "faltan": sum(1 for d in self.docs if falta_revisar(d)),
+                "repetidos": len(self.datos.get("repetidos_carpeta") or [])}
+
+    def _soltar_carpeta(self) -> None:
+        for d in self.docs:
+            if d.pop("ya_esta", None) is None:
+                continue
+            if d.pop("recuperado", None):
+                d.pop("bajado", None)
+                d.pop("ubicacion", None)
+            if d.pop("archivos_en", None):
+                d.pop("ubicacion", None)
+            d.pop("clase_fija", None)
+        for k in ("carpeta_previa", "en_carpeta", "repetidos_carpeta"):
+            self.datos.pop(k, None)
+
+    def _carpeta_valida(self, raiz: Path) -> None:
+        from piezas.quipux import QuipuxError
+        if not raiz.is_dir():
+            raise QuipuxError("No se encuentra esa carpeta.")
+        interna = carpeta_personas().resolve()
+        if interna.is_relative_to(raiz) or raiz.is_relative_to(interna):
+            raise QuipuxError("Esa carpeta es la de trabajo del programa. Elija la carpeta donde están archivados los "
+                              "documentos de la persona.")
+        for n in personas():
+            if n != self.dir.name:
+                otra = Proyecto(n).destino.resolve()
+                if otra.is_relative_to(raiz) or raiz.is_relative_to(otra):
+                    raise QuipuxError(f"En esa carpeta está lo de {n}. Elija una que sea solo de {self.persona}.")
+
+
+def _misma_persona(a: str, b: str) -> bool:
+    """«Persona Uno» y «PERSONA UNO PÉREZ» son la misma."""
+    from .cuadro import norm
+    x, y = set(norm(a).split()), set(norm(b).split())
+    return x <= y or y <= x
+
+
+def falta_revisar(d: dict) -> bool:
+    """Lo que queda por ver: no está en la carpeta de la persona y corresponde (o hay duda)."""
+    if d.get("ya_esta"):
+        return False
+    return d.get("clase") != NO_CORRESPONDE or (d.get("confianza") == "baja" and not d.get("corregido"))
 
 
 # ------------------------------------------------------------------ el archivo armado
@@ -343,8 +477,11 @@ def armar_archivo(docs: list[dict], destino: Path, cuadro: Cuadro, origen, con_p
     """Pone en su carpeta cada documento bajado. `origen(d)` = la carpeta donde están sus archivos."""
     destino = Path(destino)
     destino.mkdir(parents=True, exist_ok=True)
-    copiados, faltan, movidos = 0, 0, 0
+    copiados, faltan, movidos, ya = 0, 0, 0, 0
     for d in docs:
+        if d.get("archivos_en"):             # ya estaba en la carpeta de la persona: se queda donde ella lo puso
+            ya += 1
+            continue
         clave, antes = d.get("clase"), d.get("ubicacion")
         if not clave or clave not in cuadro.por_clave:
             if antes and clave == NO_CORRESPONDE:
@@ -370,17 +507,19 @@ def armar_archivo(docs: list[dict], destino: Path, cuadro: Cuadro, origen, con_p
                 shutil.copy2(largo(o), largo(carpeta / nom))
         d["ubicacion"] = nueva
         copiados += 1
-    return {"copiados": copiados, "sin_bajar": faltan, "movidos": movidos, "destino": destino}
+    return {"copiados": copiados, "sin_bajar": faltan, "movidos": movidos, "ya_estaban": ya,
+            "destino": destino}
 
 
 CAMPOS_ARCHIVO = ("id", "numero", "fecha", "hora", "asunto", "para", "tipo_doc", "referencia", "clase", "confianza",
-                  "motivo", "corregido", "ubicacion", "enviado_por")
+                  "motivo", "corregido", "ubicacion", "archivos_en", "enviado_por")
 
 
 def guardar_datos_archivo(destino: Path, persona: str, unidad: str, docs: list[dict]) -> Path:
     p = Path(destino) / DATOS_ARCHIVO
     p.write_text(json.dumps({"persona": persona, "unidad": unidad, "docs": [
-        {k: d[k] for k in CAMPOS_ARCHIVO if k in d} for d in docs if d.get("ubicacion")]},
+        {k: d[k] for k in CAMPOS_ARCHIVO if k in d} for d in docs if d.get("ubicacion")
+        and not (d.get("archivos_en") and d.get("clase") in (NO_CORRESPONDE, "", None))]},
         ensure_ascii=False, indent=0), encoding="utf-8")
     return p
 
@@ -438,8 +577,9 @@ def juntar(t, carpetas: list, responsable: str, destino: Path | None = None) -> 
         k = _num(d)
         d["ubicacion"] = (antes.get(k) or {}).get("ubicacion", "")
         origen = largo(fuente[k])
-        d["bajado"] = sorted(x for x in os.listdir(origen)
-                             if os.path.isfile(os.path.join(origen, x))) if os.path.isdir(origen) else []
+        solo = d.pop("archivos_en", None)                # carpeta hecha a mano: solo los archivos de ese Quipux
+        d["bajado"] = sorted(x for x in os.listdir(origen) if os.path.isfile(os.path.join(origen, x))
+                             and (not solo or x in solo)) if os.path.isdir(origen) else []
         if not d["bajado"]:
             perdidos.append(d.get("numero") or d["id"])
         if t is not None:
@@ -466,7 +606,7 @@ def _num(d: dict) -> str:
 
 # ------------------------------------------------------------------ el Excel índice
 def hacer_excel(cuadro: Cuadro, unidad: str, docs: list[dict], ruta: Path, persona: str, leido: str = "",
-                incompletos: list | None = None) -> Path:
+                incompletos: list | None = None, repetidos: list | None = None) -> Path:
     ind = excel.Hoja("INDICE", [("N.º", 6), ("Fecha", 11), ("Número", 26), ("Asunto", 60), ("Para", 34),
                                 ("Enviado por", 28), ("Unidad", 28), ("Serie", 26), ("Subserie", 30), ("Confianza", 10),
                                 ("Por qué", 40), ("Carpeta", 60), ("Archivos", 8)])
@@ -486,8 +626,8 @@ def hacer_excel(cuadro: Cuadro, unidad: str, docs: list[dict], ruta: Path, perso
         ind.filas.append([n, d.get("fecha"), d.get("numero"), d.get("asunto"), d.get("para"),
                           d.get("enviado_por") or persona, f.subseccion if f else "", f.serie if f else "", f.subserie if f else clave,
                           d.get("confianza", ""), d.get("motivo", ""), d.get("ubicacion") or "(sin bajar)",
-                          len(d.get("bajado") or [])])
-        if d.get("confianza") == "baja" or not d.get("bajado"):
+                          len(d.get("archivos_en") or d.get("bajado") or [])])
+        if d.get("confianza") == "baja" or not (d.get("bajado") or d.get("ya_esta")):
             ind.amarillas.update({(len(ind.filas) - 1, j) for j in range(13)})
         elif d.get("corregido"):
             ind.azules.update({(len(ind.filas) - 1, j) for j in (7, 8)})
@@ -510,6 +650,8 @@ def hacer_excel(cuadro: Cuadro, unidad: str, docs: list[dict], ruta: Path, perso
             pen.filas.append([f"No se bajó {d.get('numero') or d['id']}", d["error"]])
         if d.get("anexos_faltan"):
             pen.filas.append([f"Faltan anexos de {d.get('numero') or d['id']}", ", ".join(d["anexos_faltan"])])
+    for num, sitio, otros in repetidos or []:
+        pen.filas.append([f"Repetido en la carpeta: {num}", f"{sitio}  y también en  {'; '.join(otros)}"])
     info = excel.Hoja("DATOS", [("Dato", 26), ("Valor", 70)], filas=[
         ["Persona", persona], ["Unidad", unidad], ["Leído hasta", leido], ["Documentos", len(docs)],
         ["Corresponden a la unidad", n], ["Hecho", dt.datetime.now().strftime("%Y-%m-%d %H:%M")]])
@@ -581,8 +723,13 @@ def quipux_de(t, con):
 def trabajo_leer(t, proyecto: Proyecto, con) -> dict:
     q = quipux_de(t, con)
     r = proyecto.leer_enviados(q, t)
+    proyecto.aplicar_carpeta()
     r["clases"] = proyecto.clasificar()
     return r
+
+
+def trabajo_carpeta(t, proyecto: Proyecto, raiz: str) -> dict:
+    return proyecto.usar_carpeta(raiz, t)
 
 
 def trabajo_descargar(t, proyecto: Proyecto, con, incluir_dudosos: bool = True) -> dict:
