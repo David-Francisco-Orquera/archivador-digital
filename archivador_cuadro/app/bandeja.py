@@ -51,22 +51,58 @@ JS_FETCH = r"""
 })(%s, %s, %s, %s)
 """
 
-# Lee los datos de la bandeja abierta (en el marco «mainFrame» de Quipux, o en la página si no hay marcos).
+# Lee los datos de la bandeja abierta. Busca en todos los marcos de la ventana (Quipux la muestra en «mainFrame»).
+# Si no está el letrero «Bandeja: …», se compara el código de la bandeja abierta con el del menú de la izquierda.
 JS_BANDEJA = r"""
 (() => {
   const ids = %s; const r = {};
-  let w = window;
-  try {
-    const f = document.querySelector('frame[name=mainFrame], iframe[name=mainFrame], #mainFrame');
-    if (f && f.contentWindow && f.contentWindow.document) w = f.contentWindow;
-  } catch (e) {}
+  const marcos = [];
+  const juntar = (w, n) => {
+    try { if (w.document) marcos.push(w); } catch (e) { return; }
+    if (n > 5) return;
+    for (let i = 0; i < w.frames.length; i++) { try { juntar(w.frames[i], n + 1); } catch (e) {} }
+  };
+  juntar(window, 0);
+  const texto = w => { try { return w.document.body ? (w.document.body.innerText || w.document.body.textContent || '')
+                                                    : ''; } catch (e) { return ''; } };
+  const nombre = w => { try { return w.name || ''; } catch (e) { return ''; } };
+  const puntos = w => {
+    let p = 0;
+    try {
+      if (/Bandeja:\s*\S/.test(texto(w))) p += 8;
+      if (typeof w.paginador_reload_obtener_dato === 'function') p += 4;
+      if (w.document.getElementById('carpeta')) p += 2;
+      if (nombre(w) === 'mainFrame') p += 1;
+    } catch (e) {}
+    return p;
+  };
+  let w = window, mejor = 0;
+  for (const m of marcos) { const p = puntos(m); if (p > mejor) { mejor = p; w = m; } }
   const d = w.document;
-  const c = d.getElementById('carpeta'); r['carpeta'] = c ? c.value : '';
+  const c = d.getElementById('carpeta'); r['carpeta'] = c ? String(c.value || '') : '';
   for (const id of ids) {
     try { r[id] = String(w.paginador_reload_obtener_dato(id)); }
     catch (e) { const el = d.getElementById(id); r[id] = el ? (el.value || '') : ''; }
   }
-  r['__texto'] = d.body ? d.body.innerText.slice(0, 4000) : '';
+  if (!r['carpeta']) {
+    const m = String(w.location.href).match(/[?&]carpeta=(\d+)/); if (m) r['carpeta'] = m[1];
+  }
+  const t = texto(w), pos = t.search(/Bandeja:\s*\S/);
+  r['__texto'] = pos >= 0 ? t.slice(pos, pos + 200) : '';
+  r['__menu'] = [];
+  for (const m of marcos) {
+    if (m === w) continue;
+    let as = []; try { as = m.document.querySelectorAll('a, [onclick]'); } catch (e) {}
+    for (const a of as) {
+      const n = (a.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!n || n.length > 40 || r['__menu'].length > 200) continue;
+      const cerca = a.closest('[onclick]');
+      r['__menu'].push([n, (a.getAttribute('href') || '') + ' ' + (cerca ? cerca.getAttribute('onclick') : '')]);
+    }
+  }
+  r['__puntos'] = mejor;
+  r['__marcos'] = marcos.map(m => { try { return nombre(m) + ' ' + m.location.pathname + ' ' + puntos(m); }
+                                    catch (e) { return '?'; } });
   r['__html'] = d.documentElement ? d.documentElement.outerHTML : '';
   r['__url'] = String(w.location.href); r['__top'] = String(window.location.href);
   return r;
@@ -74,15 +110,29 @@ JS_BANDEJA = r"""
 """
 
 
+def bandeja_del_menu(menu: list, carpeta: str) -> str:
+    """Nombre de la bandeja abierta según el menú: la opción cuyo enlace lleva el mismo código de carpeta.
+    '' si ninguna o si varias distintas lo llevan (mejor no adivinar)."""
+    if not carpeta:
+        return ""
+    con_nombre = re.compile(rf"carpeta\s*=\s*['\"]?{re.escape(carpeta)}(?!\d)", re.I)
+    halladas = {norm(re.sub(r"\s*\(\s*\d+\s*\)\s*$", "", n)): n for n, enlace in menu or []
+                if con_nombre.search(H.unescape(str(enlace)))}
+    return next(iter(halladas.values())) if len(halladas) == 1 else ""
+
+
 class Quipux:
     """Pide páginas y archivos a Quipux con la sesión abierta en el navegador. `tab` tiene
     evaluar(js, espera, promesa=True) (cdp.Pestana o firefox.PestanaFirefox)."""
 
-    def __init__(self, tab, base: str, dormir=time.sleep, parado=lambda: False, pausa: float | None = None):
+    def __init__(self, tab, base: str, dormir=time.sleep, parado=lambda: False, pausa: float | None = None,
+                 pestanas=None):
         self.tab, self.base = tab, base.rstrip("/") + "/"
         self._dormir, self.parado = dormir, parado
         self.pausa = PAUSA if pausa is None else pausa
         self.pedidos = 0
+        self._pestanas = pestanas                 # función que da todas las ventanas de Quipux abiertas
+        self.visto: list[dict] = []               # lo que se encontró en cada ventana (para el diagnóstico)
 
     def url(self, ruta: str) -> str:
         return ruta if ruta.startswith("http") else self.base + ruta.lstrip("./")
@@ -119,13 +169,13 @@ class Quipux:
     # ------------------------------------------------------------------ la bandeja
     def datos_bandeja(self) -> dict:
         """Datos de la bandeja que la persona tiene abierta: {'nombre', 'carpeta', 'params', 'es_enviados'}."""
-        r = self.tab.evaluar(JS_BANDEJA % json.dumps(list(PARAMS_PAGINADOR)), 30) or {}
+        r = self._ventana_con_bandeja()
         texto = str(r.pop("__texto", "") or "")
         pantalla = leer_filas(str(r.pop("__html", "") or ""))[0]
-        r.pop("__url", None)
         top = str(r.pop("__top", "") or "")
         m = re.search(r"Bandeja:\s*([^\n(<]+)", texto)
         nombre = " ".join(m.group(1).split()) if m else ""
+        nombre = nombre or bandeja_del_menu(r.get("__menu") or [], str(r.get("carpeta") or ""))
         if top.startswith("http"):
             p = urlparse(top)
             self.base = f"{p.scheme}://{p.netloc}/"
@@ -136,6 +186,48 @@ class Quipux:
             params["radi_tipo"] = "0"
         return {"nombre": nombre, "carpeta": r.get("carpeta", ""), "params": params, "pantalla": pantalla,
                 "es_enviados": bool(re.match(r"(DOCUMENTOS )?ENVIAD", norm(nombre)))}
+
+    def _ventana_con_bandeja(self) -> dict:
+        """Al entrar, Quipux abre OTRA ventana (index_frames.php) y la primera se queda en la entrada, con la misma
+        sesión: se miran todas y se trabaja con la que tiene la bandeja (la 1.4 miraba solo la primera: «está abierta
+        la bandeja desconocida», David 24/12)."""
+        tabs = [self.tab]
+        if self._pestanas is not None:
+            try:
+                tabs = list(self._pestanas()) or tabs
+            except Exception:  # noqa: BLE001  (el navegador cambiando de página)
+                pass
+        js = JS_BANDEJA % json.dumps(list(PARAMS_PAGINADOR))
+        self.visto, mejor, mejor_tab, mejor_p = [], {}, None, -1
+        for tab in tabs:
+            try:
+                r = tab.evaluar(js, 30) or {}
+            except Exception:  # noqa: BLE001  (una ventana que se cerró)
+                r = {}
+            if r:
+                self.visto.append(r)
+            p = int(r.get("__puntos") or 0) if r else -1
+            if p > mejor_p:
+                mejor, mejor_tab, mejor_p = r, tab, p
+        for tab in tabs:
+            if tab is not mejor_tab and tab is not self.tab and hasattr(tab, "cerrar"):
+                tab.cerrar()                      # solo se suelta la conexión; la ventana sigue abierta
+        if mejor_tab is not None:
+            self.tab = mejor_tab
+        return dict(mejor)
+
+    def guardar_diagnostico(self, carpeta) -> str:
+        """Lo que se vio en cada ventana, en la PC de la persona, para poder corregir si no se reconoce la bandeja."""
+        ruta = carpeta / "bandeja_no_reconocida.txt"
+        partes = [f"{dt.datetime.now():%Y-%m-%d %H:%M}  ventanas de Quipux: {len(self.visto)}"]
+        for r in self.visto:
+            partes.append("\n".join(["=" * 80, f"ventana: {str(r.get('__top', '')).split('?')[0]}",
+                                     f"marcos: {r.get('__marcos')}", f"carpeta: {r.get('carpeta')!r}",
+                                     f"letrero: {r.get('__texto')!r}", f"menu: {r.get('__menu')}",
+                                     "página:", str(r.get("__html") or "")[:60000]]))
+        carpeta.mkdir(parents=True, exist_ok=True)
+        ruta.write_text("\n".join(partes), encoding="utf-8")
+        return str(ruta)
 
     def sesion_viva(self) -> bool:
         h = self.texto("busqueda/busqueda.php")

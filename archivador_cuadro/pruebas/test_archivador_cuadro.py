@@ -69,7 +69,7 @@ class BandejaFalsa:
                     "estado": "", "busqRadicados": "", "tipoLectura": "", "slc_tarea_estado": "", "radi_tipo": "",
                     "tipoanio": "", "__texto": f"Bandeja: {self.bandeja} (12)",
                     "__html": _lista(self.docs[:3], 1, 3), "__url": "https://docs3.ibarra.gob.ec:8056/cuerpo.php",
-                    "__top": "https://docs3.ibarra.gob.ec:8056/index_frames.php"}
+                    "__top": "https://docs3.ibarra.gob.ec:8056/index_frames.php", "__puntos": 15}
         m = re.search(r"\)\((\".*?\"),\s*(\".*?\"),\s*(null|\".*?\"),\s*(true|false)\)\s*$", expr.strip(), re.S)
         if not m:
             return self.q.evaluar(expr, espera, promesa)        # entrar (Búsqueda Avanzada) = QuipuxFalso
@@ -273,6 +273,41 @@ def test_otra_bandeja_abierta_avisa():
     p = nucleo.Proyecto("Otra Persona", GOB)
     with pytest.raises(Q.QuipuxError, match="Enviados"):
         p.leer_enviados(nucleo.quipux_de(None, lambda: con), None, hasta=dt.date(2099, 3, 31))
+
+
+class VentanaDeEntrada(BandejaFalsa):
+    """La primera ventana de Quipux: tiene la misma sesión, pero no la bandeja (esa se abre en otra ventana)."""
+
+    def evaluar(self, expr, espera=20, promesa=False):
+        if "paginador_reload_obtener_dato" in expr:
+            return {"carpeta": "", "__texto": "", "__html": "<form></form>", "__puntos": 0, "__menu": [],
+                    "__top": "https://docs3.ibarra.gob.ec:8056/"}
+        return super().evaluar(expr, espera, promesa)
+
+
+def test_la_bandeja_esta_en_la_segunda_ventana():
+    from app import nucleo
+    from piezas import rutas
+    from piezas import quipux as Q
+    nav = Nav(VentanaDeEntrada())
+    una = nav.pestanas()
+    nav.pestanas = lambda: una + Nav(BandejaFalsa()).pestanas()
+    p = nucleo.Proyecto("Persona Ventanas", GOB, "", Q.URL, "2099-01-01")
+    q = nucleo.quipux_de(None, lambda: Q.Conexion(navegador=nav))
+    assert p.leer_enviados(q, None, hasta=dt.date(2099, 3, 31))["total"] == 41
+    nav.pestanas = lambda: una                      # sin la bandeja: se avisa y queda el diagnóstico
+    with pytest.raises(Q.QuipuxError, match="No se encontró la bandeja"):
+        p.leer_enviados(nucleo.quipux_de(None, lambda: Q.Conexion(navegador=nav)), None)
+    assert (rutas.carpeta_trabajo() / "diagnostico" / "bandeja_no_reconocida.txt").is_file()
+
+
+def test_bandeja_segun_el_menu():
+    from app.bandeja import bandeja_del_menu
+    menu = [["Recibidos", "cuerpo.php?carpeta=2&x=1"], ["Enviados (3)", "cuerpo.php?carpeta=81&amp;x=1"],
+            ["No Enviados", "cuerpo.php?carpeta=8"]]
+    assert bandeja_del_menu(menu, "81") == "Enviados (3)"
+    assert bandeja_del_menu(menu, "8") == "No Enviados"
+    assert bandeja_del_menu(menu, "") == "" and bandeja_del_menu(menu, "5") == ""
 
 
 def test_dia_demasiado_lleno_queda_pendiente():

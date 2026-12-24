@@ -139,7 +139,15 @@ class Proyecto:
         info = q.datos_bandeja()
         if not info["es_enviados"]:
             from piezas.quipux import QuipuxError
-            raise QuipuxError(f"En Quipux está abierta la bandeja «{info['nombre'] or 'desconocida'}». Abra la "
+            if not info["nombre"]:
+                try:
+                    ruta = q.guardar_diagnostico(rutas.carpeta_trabajo() / "diagnostico")
+                except OSError:
+                    ruta = ""
+                raise QuipuxError("No se encontró la bandeja «Enviados» en Quipux. Ábrala en el menú de la izquierda, "
+                                  "espere a que salga la lista y vuelva a presionar «Leer enviados»."
+                                  + (f" Si ya estaba abierta, mande este archivo a David: {ruta}" if ruta else ""))
+            raise QuipuxError(f"En Quipux está abierta la bandeja «{info['nombre']}». Abra la "
                               "bandeja «Enviados» (menú de la izquierda) y vuelva a presionar «Leer enviados».")
         otra = self._es_de_otra(info.get("pantalla") or [])
         if otra:
@@ -566,7 +574,8 @@ def conectar(t, con):
 def quipux_de(t, con):
     from .bandeja import Quipux
     con = conectar(t, con)
-    return Quipux(con.sesion.tab, con.url, parado=lambda: bool(t is not None and getattr(t, "parar", False)))
+    return Quipux(con.sesion.tab, con.url, parado=lambda: bool(t is not None and getattr(t, "parar", False)),
+                  pestanas=con.pestanas)
 
 
 def trabajo_leer(t, proyecto: Proyecto, con) -> dict:

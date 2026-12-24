@@ -1,4 +1,4 @@
 NOMBRE = "Archivador por cuadro"   # nombre para la gente (también el de Documentos\<NOMBRE>)
 EXE = "ArchivadorCuadro"            # nombre del .exe, sin espacios
-VERSION = "1.4"
+VERSION = "1.5"
 ULTIMO_DIA = "2026-12-30"           # último día que el programa SÍ funciona (después ya no abre)
