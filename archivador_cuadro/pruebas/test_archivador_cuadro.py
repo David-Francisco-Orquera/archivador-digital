@@ -355,6 +355,55 @@ def test_juntar_en_el_archivo_de_la_responsable():
         otra.leer_enviados(qa, None, hasta=dt.date(2099, 3, 31))
 
 
+def test_la_jefa_tambien_hizo_trabajos_de_participacion(tmp_path):
+    import openpyxl
+    from app import nucleo
+    from app.clasificar import NO_CORRESPONDE
+    from app.revisar import Revision
+    asuntos = {"1": "Informe de rendición de cuentas 2098", "2": "Convenio de cogestión barrio Ficticio",
+               "3": "Informe sobre el conflicto entre la comuna y la hacienda", "4": "Solicitud de vacaciones",
+               "5": "Registro de actores sociales", "6": "Seguimiento del presupuesto participativo"}
+    def docs():
+        return [{"id": k, "numero": f"IMI-J-2099-{k}-M", "fecha": "2099-01-0" + k, "asunto": a}
+                for k, a in asuntos.items()]
+    karina = nucleo.Proyecto("Compañera Ficticia", GOB)
+    karina.agregar(docs())
+    karina.clasificar()
+    k = {d["id"]: d["clase"] for d in karina.docs}
+    assert k["1"] == k["2"] == k["4"] == k["6"] == NO_CORRESPONDE
+    karina.corregir("1", NO_CORRESPONDE)                  # para ella no; para la jefa sí puede ser
+    jefa = nucleo.Proyecto("Jefa Ficticia", GOB)
+    jefa.datos["otras_unidades"] = True
+    jefa.agregar(docs())
+    jefa.clasificar()
+    j = {d["id"]: d for d in jefa.docs}
+    par = "Unidad de Participación Ciudadana / "
+    assert j["1"]["clase"].startswith(par + "Rendición") and j["2"]["clase"].startswith(par + "Gestión de Convenios")
+    assert j["6"]["clase"].startswith(par + "Presupuesto") and j["4"]["clase"] == NO_CORRESPONDE
+    assert j["3"]["clase"].startswith(GOB)
+    # la misma subserie está en las dos unidades: gana la suya y queda para revisar
+    assert j["5"]["clase"].startswith(GOB) and j["5"]["confianza"] == "baja"
+    for d in jefa.docs:
+        c = jefa.carpeta_bajados(d)
+        c.mkdir(parents=True)
+        (c / "a.pdf").write_bytes(_pdf(d["asunto"]))
+        d["bajado"] = ["a.pdf"]
+    r = jefa.armar()
+    assert sorted(x.name for x in r["destino"].iterdir() if x.is_dir()) == [GOB, "Unidad de Participación Ciudadana"]
+    wb = openpyxl.load_workbook(r["excel"])
+    assert {f[6] for f in wb["INDICE"].iter_rows(min_row=2, values_only=True)} == {
+        GOB, "Unidad de Participación Ciudadana"}
+    assert wb["RESUMEN"].max_row == 1 + 18 + 1
+    # revisar una carpeta con las dos unidades: el mismo nombre de subserie se distingue por la unidad de arriba
+    for u in ("Gobernabilidad", "Participación Ciudadana"):
+        (tmp_path / "suyo" / u / "Registro de actores sociales").mkdir(parents=True)
+        (tmp_path / "suyo" / u / "Registro de actores sociales" / "x.txt").write_text(u, encoding="utf-8")
+    clf = jefa.clasificador()
+    rev = Revision(clf.cuadro, clf.unidad, tmp_path / "suyo", clf)
+    rev.revisar()
+    assert sorted(a.actual.split(" / ")[0] for a in rev.archivos) == [GOB, "Unidad de Participación Ciudadana"]
+
+
 def test_nombres_largos_caben_en_windows(tmp_path):
     from app import nucleo
     c = nucleo.cargar_cuadro()

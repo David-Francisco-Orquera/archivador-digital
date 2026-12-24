@@ -77,6 +77,9 @@ class Ventana(vq.VentanaBase):
         self.c_unidad = QComboBox()
         self._llenar_unidades()
         f.addRow("Su unidad en el cuadro:", self.c_unidad)
+        self.ch_otras = QCheckBox("También hizo trabajos de la otra unidad de su dirección (p. ej. Participación "
+                                  "Ciudadana): se archivan aparte, en la carpeta de esa unidad")
+        f.addRow("", self.ch_otras)
         fila = QHBoxLayout()
         self.f_desde = QDateEdit(QDate(2019, 1, 1))
         self.f_desde.setCalendarPopup(True)
@@ -141,14 +144,19 @@ class Ventana(vq.VentanaBase):
         cambia = self.proyecto is None or self.proyecto.persona != nombre
         if cambia and self.proyecto is not None:
             self._cerrar_navegador()
+            self.ch_otras.setChecked(False)
             if self.e_destino.text().strip() == self.proyecto.datos.get("destino", ""):
                 self.e_destino.clear()                     # la carpeta de la anterior no es la de esta
         p = nucleo.Proyecto(nombre)
+        antes = p.ambito(self.cuadro) if p.unidad else ""
         if not (cambia and p.unidad):                      # nueva, o la misma con cambios en la pantalla
             p.datos.update(unidad=self.c_unidad.currentText(), destino=self.e_destino.text().strip(),
-                           url=self.c_quipux.currentData(), desde=self.f_desde.date().toString("yyyy-MM-dd"))
+                           otras_unidades=self.ch_otras.isChecked(), url=self.c_quipux.currentData(), desde=self.f_desde.date().toString("yyyy-MM-dd"))
             p.guardar()
+            if p.docs and p.ambito(self.cuadro) != antes:  # cambió dónde se puede ubicar: se vuelve a ver cada uno
+                p.clasificar(p.clasificador(self.cuadro))
         self.proyecto = p
+        self.ch_otras.setChecked(bool(p.datos.get("otras_unidades")))
         self.c_unidad.setCurrentIndex(max(0, self.c_unidad.findText(p.unidad)))
         self.e_destino.setText(p.datos.get("destino", ""))
         self.f_desde.setDate(QDate.fromString(p.datos["desde"], "yyyy-MM-dd"))
@@ -303,8 +311,8 @@ class Ventana(vq.VentanaBase):
         self.c_mover.clear()
         if self.proyecto is None:
             return
-        for f in self.cuadro.de_unidad(self.proyecto.unidad):
-            self.c_mover.addItem(f"{f.serie} › {f.subserie}", f.clave)
+        for f in self.cuadro.de_unidad(self.proyecto.ambito(self.cuadro)):
+            self.c_mover.addItem(self._nombre_clase(f.clave), f.clave)
         self.c_mover.addItem("No corresponde (no es de la unidad)", NO_CORRESPONDE)
 
     def _nombre_clase(self, clave: str) -> str:
@@ -313,7 +321,10 @@ class Ventana(vq.VentanaBase):
         if clave == NO_CORRESPONDE:
             return NO_CORRESPONDE
         f = self.cuadro.por_clave.get(clave)
-        return f"{f.serie} › {f.subserie}" if f else clave
+        if f is None:
+            return clave
+        otra = self.proyecto is not None and f.subseccion != self.proyecto.unidad      # se nota si es de la otra
+        return (f"[{f.subseccion.replace('Unidad de ', '')}] " if otra else "") + f"{f.serie} › {f.subserie}"
 
     def mostrar(self, *_):
         docs = self.proyecto.docs if self.proyecto else []
@@ -601,15 +612,16 @@ class Ventana(vq.VentanaBase):
         if self.proyecto is None:
             return
         p = self.proyecto
-        self.l_quien.setText(f"TRABAJANDO CON: {p.persona.upper()}   ·   {p.unidad}")
+        self.l_quien.setText(f"TRABAJANDO CON: {p.persona.upper()}   ·   {p.unidad}"
+                             + ("  (y la otra unidad de su dirección)" if p.datos.get("otras_unidades") else ""))
         c = sum(1 for d in p.docs if d.get("clase") and d["clase"] != NO_CORRESPONDE)
         b = sum(1 for d in p.docs if d.get("bajado"))
         self.l_persona.setText(f"<b>{p.persona}</b> · {p.unidad} · {len(p.docs)} enviados leídos"
                                + (f" (hasta {p.datos['leido']})" if p.datos.get("leido") else "")
                                + f" · {c} corresponden · {b} bajados · archivo en: {p.destino}")
-        if self.c_mover.count() == 0 or self.c_mover.property("unidad") != p.unidad:
+        if self.c_mover.count() == 0 or self.c_mover.property("unidad") != p.ambito(self.cuadro):
             self._llenar_mover()
-            self.c_mover.setProperty("unidad", p.unidad)
+            self.c_mover.setProperty("unidad", p.ambito(self.cuadro))
         self.mostrar()
 
     def _cerrar_navegador(self):

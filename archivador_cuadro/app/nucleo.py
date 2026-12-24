@@ -94,6 +94,13 @@ class Proyecto:
     def unidad(self) -> str:
         return self.datos.get("unidad", "")
 
+    def ambito(self, cuadro: Cuadro | None = None) -> str:
+        """Dónde se pueden ubicar sus documentos: su unidad, o toda su dirección si también hizo trabajos de las
+        otras unidades (David 24/12/2026: la jefa de Gobernabilidad hizo trámites de Participación Ciudadana)."""
+        if not self.datos.get("otras_unidades"):
+            return self.unidad
+        return (cuadro or cargar_cuadro()).direccion_de(self.unidad)
+
     @property
     def destino(self) -> Path:
         d = self.datos.get("destino") or str(rutas.carpeta_trabajo() / "ARCHIVO" / self.dir.name)
@@ -106,7 +113,8 @@ class Proyecto:
         tmp.replace(self.dir / ESTADO)
 
     def clasificador(self, cuadro: Cuadro | None = None) -> Clasificador:
-        return Clasificador(cuadro or cargar_cuadro(), self.unidad, ruta_aprendido())
+        cuadro = cuadro or cargar_cuadro()
+        return Clasificador(cuadro, self.ambito(cuadro), ruta_aprendido(), principal=self.unidad)
 
     # ---------------------------------------------------------------- 1. enviados de Quipux
     def agregar(self, nuevos: list[dict]) -> int:
@@ -277,8 +285,8 @@ class Proyecto:
         self.guardar()
         for d in self.docs:
             d.setdefault("enviado_por", self.persona)
-        guardar_datos_archivo(destino, self.persona, self.unidad, self.docs)
-        r["excel"] = hacer_excel(cuadro, self.unidad, self.docs, destino / f"INDICE - {self.dir.name}.xlsx",
+        guardar_datos_archivo(destino, self.persona, self.ambito(cuadro), self.docs)
+        r["excel"] = hacer_excel(cuadro, self.ambito(cuadro), self.docs, destino / f"INDICE - {self.dir.name}.xlsx",
                                  self.persona, self.datos.get("leido", ""), self.datos.get("incompletos") or [])
         return r
 
@@ -430,7 +438,13 @@ def juntar(t, carpetas: list, responsable: str, destino: Path | None = None) -> 
             t.avisar(i, len(docs), f"Juntando {d.get('numero') or d['id']}")
     r = armar_archivo(docs, destino, cuadro, lambda d: fuente[_num(d)], con_persona=True)
     docs.sort(key=lambda d: (d.get("fecha", ""), d.get("numero", "")))
+    # si alguna archivó también lo de la otra unidad, el resumen es de toda la dirección
+    if (destino / DATOS_ARCHIVO).exists():
+        unidades.append(leer_datos_archivo(destino).get("unidad") or "")
+    unidades = [u for u in dict.fromkeys(unidades) if u]
     unidad = unidades[0] if unidades else ""
+    if len(unidades) > 1:
+        unidad = cuadro.direccion_de(unidad)
     guardar_datos_archivo(destino, responsable, unidad, docs)
     r["excel"] = hacer_excel(cuadro, unidad, docs, destino / "INDICE DE LA UNIDAD.xlsx", responsable)
     r.update(repetidos=repetidos, perdidos=perdidos,
@@ -446,7 +460,7 @@ def _num(d: dict) -> str:
 def hacer_excel(cuadro: Cuadro, unidad: str, docs: list[dict], ruta: Path, persona: str, leido: str = "",
                 incompletos: list | None = None) -> Path:
     ind = excel.Hoja("INDICE", [("N.º", 6), ("Fecha", 11), ("Número", 26), ("Asunto", 60), ("Para", 34),
-                                ("Enviado por", 28), ("Serie", 26), ("Subserie", 30), ("Confianza", 10),
+                                ("Enviado por", 28), ("Unidad", 28), ("Serie", 26), ("Subserie", 30), ("Confianza", 10),
                                 ("Por qué", 40), ("Carpeta", 60), ("Archivos", 8)])
     noc = excel.Hoja("NO_CORRESPONDE", [("Fecha", 11), ("Número", 26), ("Asunto", 70), ("Para", 34),
                                         ("Por qué", 50), ("Confianza", 10)])
@@ -462,21 +476,23 @@ def hacer_excel(cuadro: Cuadro, unidad: str, docs: list[dict], ruta: Path, perso
         f = cuadro.por_clave.get(clave)
         n += 1
         ind.filas.append([n, d.get("fecha"), d.get("numero"), d.get("asunto"), d.get("para"),
-                          d.get("enviado_por") or persona, f.serie if f else "", f.subserie if f else clave,
+                          d.get("enviado_por") or persona, f.subseccion if f else "", f.serie if f else "", f.subserie if f else clave,
                           d.get("confianza", ""), d.get("motivo", ""), d.get("ubicacion") or "(sin bajar)",
                           len(d.get("bajado") or [])])
         if d.get("confianza") == "baja" or not d.get("bajado"):
-            ind.amarillas.update({(len(ind.filas) - 1, j) for j in range(12)})
+            ind.amarillas.update({(len(ind.filas) - 1, j) for j in range(13)})
         elif d.get("corregido"):
-            ind.azules.update({(len(ind.filas) - 1, j) for j in (6, 7)})
-    res = excel.Hoja("RESUMEN", [("Serie", 34), ("Subserie", 40), ("Documentos", 12), ("Desde", 11), ("Hasta", 11)])
+            ind.azules.update({(len(ind.filas) - 1, j) for j in (7, 8)})
+    res = excel.Hoja("RESUMEN", [("Serie", 34), ("Subserie", 40), ("Documentos", 12), ("Desde", 11), ("Hasta", 11),
+                                 ("Unidad", 34)])
     for f in cuadro.de_unidad(unidad) if unidad else []:
         ds = [d for d in docs if d.get("clase") == f.clave]
         fechas = sorted(d["fecha"] for d in ds if d.get("fecha"))
-        res.filas.append([f.serie, f.subserie, len(ds), fechas[0] if fechas else "", fechas[-1] if fechas else ""])
+        res.filas.append([f.serie, f.subserie, len(ds), fechas[0] if fechas else "", fechas[-1] if fechas else "",
+                          f.subseccion])
         if not ds:
             res.amarillas.update({(len(res.filas) - 1, j) for j in range(5)})
-    res.filas.append(["", NO_CORRESPONDE, len(noc.filas), "", ""])
+    res.filas.append(["", NO_CORRESPONDE, len(noc.filas), "", "", ""])
     pen = excel.Hoja("PENDIENTES", [("Qué", 34), ("Detalle", 80)])
     for x in incompletos or []:
         pen.filas.append(["Puede faltar algún enviado", f"{x['dia']} · {x['tipo']}: se tomaron {x['tomados']} de "
@@ -492,9 +508,9 @@ def hacer_excel(cuadro: Cuadro, unidad: str, docs: list[dict], ruta: Path, perso
     hojas = [res, ind, noc, pen, info]
     quienes = sorted({x for d in docs for x in (d.get("enviado_por") or "").split(" y ") if x})
     if len(quienes) > 1:                          # archivo de la unidad: cuánto es de cada una
-        por = excel.Hoja("POR PERSONA", [("Serie", 34), ("Subserie", 40)] + [(q, 22) for q in quienes])
+        por = excel.Hoja("POR PERSONA", [("Unidad y serie", 60), ("Subserie", 40)] + [(q, 22) for q in quienes])
         for f in cuadro.de_unidad(unidad) if unidad else []:
-            por.filas.append([f.serie, f.subserie] + [
+            por.filas.append([f"{f.subseccion} · {f.serie}", f.subserie] + [
                 sum(1 for d in docs if d.get("clase") == f.clave and q in (d.get("enviado_por") or "").split(" y "))
                 for q in quienes])
         por.filas.append(["", "TOTAL"] + [sum(f[i + 2] for f in por.filas) for i in range(len(quienes))])
@@ -574,9 +590,11 @@ def trabajo_armar(t, proyecto: Proyecto) -> dict:
 def trabajo_revisar(t, raiz: str, unidad: str, persona: str = "") -> dict:
     from .revisar import Revision
     cuadro = cargar_cuadro()
-    rev = Revision(cuadro, unidad, Path(raiz), Clasificador(cuadro, unidad, ruta_aprendido()))
+    p = Proyecto(persona) if persona and (carpeta_personas() / rutas.nombre_archivo_seguro(persona, 60)).exists() else None
+    clf = p.clasificador(cuadro) if p else Clasificador(cuadro, unidad, ruta_aprendido())
+    rev = Revision(cuadro, clf.unidad, Path(raiz), clf)
     rev.revisar(t)
-    docs = Proyecto(persona).docs if persona and persona in personas() else None
+    docs = p.docs if p else None
     nombre = rutas.nombre_archivo_seguro(f"REVISION CARPETAS - {persona or Path(raiz).name}", 80)
     ruta = rutas.carpeta_trabajo() / "revisiones" / f"{nombre} {dt.datetime.now():%Y-%m-%d %H%M}.xlsx"
     xlsx = rev.excel(ruta, docs)

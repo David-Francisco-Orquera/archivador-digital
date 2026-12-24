@@ -82,11 +82,22 @@ class Revision:
         self.carpetas: dict[str, str] = {}       # carpeta relativa -> clave del cuadro ('' si no es del cuadro)
 
     # ---------------------------------------------------------------- carpeta -> cuadro
-    def _clave_de_nombre(self, nombre: str) -> str:
+    def _unidad_de_nombre(self, nombre: str) -> str:
+        n = re.sub(r"^\W*\d+[\W_]*", "", nombre)
+        for u in dict.fromkeys(f.subseccion for f in self.mias.values()):
+            corto = norm(u).replace("UNIDAD DE ", "")
+            if u and (parecido(n, u) >= 0.85 or parecido(n, corto) >= 0.85):
+                return u
+        return ""
+
+    def _clave_de_nombre(self, nombre: str, unidad: str = "") -> str:
         """«03 Monitoreo normativo» -> la subserie (o la serie si tiene una sola subserie en la unidad)."""
         n = re.sub(r"^\W*\d+[\W_]*", "", nombre)
         mejor, clave = 0.0, ""
-        for f in self.mias.values():
+        filas = [f for f in self.mias.values() if not unidad or f.subseccion == unidad]
+        if not unidad:                                       # la unidad de la persona primero (empates)
+            filas.sort(key=lambda f: f.clave not in self.clf.principal)
+        for f in filas:
             for cand, peso in ((f.subserie, 1.0), (f.serie, 0.97)):
                 if not cand:
                     continue
@@ -99,17 +110,23 @@ class Revision:
             return ""
         if clave.startswith("SERIE:"):
             serie = clave[6:]
-            subs = [f for f in self.mias.values() if f.serie == serie]
+            subs = [f for f in filas if f.serie == serie]
             return subs[0].clave if len(subs) == 1 else clave
         return clave
 
     def ubicacion(self, rel_carpeta: Path) -> str:
         """La clave de la carpeta más profunda que se parece al cuadro."""
-        actual = ""
+        actual, unidad = "", ""
+        varias = len({f.subseccion for f in self.mias.values()}) > 1
         for i in range(1, len(rel_carpeta.parts) + 1):
             sub = str(Path(*rel_carpeta.parts[:i]))
+            u = self._unidad_de_nombre(rel_carpeta.parts[i - 1]) if varias and not actual else ""
+            if u:
+                unidad = u
+                self.carpetas.setdefault(sub, "UNIDAD:" + u)
+                continue
             if sub not in self.carpetas:
-                self.carpetas[sub] = self._clave_de_nombre(rel_carpeta.parts[i - 1])
+                self.carpetas[sub] = self._clave_de_nombre(rel_carpeta.parts[i - 1], unidad)
             k = self.carpetas[sub]
             if k and not (k.startswith("SERIE:") and actual and not actual.startswith("SERIE:")):
                 actual = k
@@ -156,6 +173,8 @@ class Revision:
             return "No es de la unidad" if a.confianza != "baja" else "Revisar: no se sabe de qué trata"
         destino = self.mias.get(a.sugerida)
         n = destino.subserie if destino else a.sugerida
+        if destino and len({f.subseccion for f in self.mias.values()}) > 1:
+            n += f" ({destino.subseccion})"
         if act:
             return f"Revisar: parece de «{n}»"
         return f"Fuera del cuadro: iría en «{n}»"
@@ -187,6 +206,8 @@ class Revision:
         def nombre(k):
             if k.startswith("SERIE:"):
                 return f"Serie {k[6:]}"
+            if k.startswith("UNIDAD:"):
+                return k[7:]
             f = self.cuadro.por_clave.get(k)
             return f"{f.serie} › {f.subserie}" if f else (k or "—")
         cont = defaultdict(int)

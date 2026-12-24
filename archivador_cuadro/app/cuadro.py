@@ -178,6 +178,11 @@ class Cuadro:
         n = norm(unidad)
         return [f for f in self.filas if norm(f.subseccion or f.seccion) == n]
 
+    def direccion_de(self, unidad: str) -> str:
+        """«Toda la <dirección>» de esa unidad (sus unidades hermanas incluidas)."""
+        fs = self.de_unidad(unidad)
+        return unidad if unidad.startswith(TODA) or not fs else TODA + fs[0].seccion
+
     def unidad_parecida(self, texto: str) -> str:
         """«gobernabilidad» -> «Unidad de Gobernabilidad»."""
         n = norm(texto)

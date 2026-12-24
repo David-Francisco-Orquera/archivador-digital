@@ -22,6 +22,7 @@ LEEME = rf"""{NOMBRE.upper()} {VERSION} (portable)
 USO
 1. Doble clic en {EXE}.exe (no instala nada). Necesita Firefox (o Brave, Chrome o Edge).
 2. Pestaña 1: nombre de la persona y su unidad en el cuadro (p. ej. Unidad de Gobernabilidad).
+   Si también hizo trabajos de la otra unidad de su dirección, marque la casilla: van en la carpeta de esa unidad.
 3. Pestaña 2: «Abrir Quipux». En la ventana del navegador la persona entra con SU usuario (el programa no
    ve ni guarda la clave) y abre la bandeja «Enviados». Luego «Leer enviados» (mes por mes hasta hoy).
 4. Pestaña 3: dónde quedó cada documento según el cuadro. Amarillo = dudoso. Corrija los que haga falta

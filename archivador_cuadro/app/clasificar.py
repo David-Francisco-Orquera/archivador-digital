@@ -70,8 +70,11 @@ class Resultado:
 
 class Clasificador:
     def __init__(self, cuadro: Cuadro, unidad: str, aprendido: Path | None = None,
-                 palabras: Path | None = PALABRAS):
+                 palabras: Path | None = PALABRAS, principal: str = ""):
+        """`unidad` = dónde se puede ubicar (una unidad o «Toda la dirección»); `principal` = la unidad de la
+        persona: si un documento puede ir en dos unidades, gana la suya y queda dudoso."""
         self.cuadro, self.unidad = cuadro, unidad
+        self.principal = {f.clave for f in cuadro.de_unidad(principal)} if principal else set()
         self.mias = {f.clave for f in cuadro.de_unidad(unidad)}
         self.ruta_aprendido = Path(aprendido) if aprendido else None
         self.frases: dict[str, list[str]] = {}
@@ -143,14 +146,22 @@ class Clasificador:
         return out
 
     def clasificar(self, asunto: str, texto: str = "") -> Resultado:
-        exacto = self.aprendido.get("exactos", {}).get(norm(asunto))
-        if exacto and (exacto == NO_CORRESPONDE or exacto in self.cuadro.por_clave):
+        exactos = self.aprendido.get("exactos", {})
+        exacto = exactos.get(self._clave_no(asunto)) or exactos.get(norm(asunto))
+        if exacto == NO_CORRESPONDE or exacto in self.mias:
             return Resultado(exacto, "alta", 99, "corregido antes (mismo asunto)")
         fa = frase(asunto)
         general = next((g.strip().lower() for g in self.generales if g in fa), "")
         pts = self._puntos(asunto, texto)
         mias = sorted(((v[0], k) for k, v in pts.items() if k in self.mias), reverse=True)
         otras = sorted(((v[0], k) for k, v in pts.items() if k not in self.mias), reverse=True)
+        empate = False
+        if mias and self.principal and mias[0][1] not in self.principal:
+            suya = next((x for x in mias if x[1] in self.principal), None)
+            if suya and suya[0] >= mias[0][0] * 0.85:       # casi igual en las dos unidades: la suya primero
+                mias.remove(suya)
+                mias.insert(0, suya)
+                empate = True
         mejor, clave = mias[0] if mias else (0.0, "")
         seg = mias[1] if len(mias) > 1 else (0.0, "")
         otra = otras[0] if otras else (0.0, "")
@@ -168,7 +179,9 @@ class Clasificador:
                              "el asunto no dice de qué trata" if not texto else "no se parece a nada de la unidad",
                              clave)
         por = ", ".join(pts[clave][1]) or "descripción del cuadro"
-        if mejor >= UMBRAL * 2 and mejor >= seg[0] * 1.5:
+        if empate:
+            conf = "baja"
+        elif mejor >= UMBRAL * 2 and mejor >= seg[0] * 1.5:
             conf = "alta"
         elif mejor >= seg[0] * 1.2:
             conf = "media"
@@ -177,9 +190,15 @@ class Clasificador:
         return Resultado(clave, conf, round(mejor, 1), f"por: {por}", seg[1])
 
     # ------------------------------------------------------------------ aprender
+    def _clave_no(self, asunto: str) -> str:
+        """«No corresponde» vale solo para ese ámbito: lo que no es de una unidad puede ser de la otra."""
+        return f"{norm(asunto)} @ {norm(self.unidad)}"
+
     def aprender(self, asunto: str, clave: str) -> None:
         """La persona corrigió: el mismo asunto va directo ahí, y sus palabras empujan hacia esa subserie."""
-        self.aprendido.setdefault("exactos", {})[norm(asunto)] = clave
+        ex = self.aprendido.setdefault("exactos", {})
+        ex.pop(self._clave_no(asunto), None)
+        ex[self._clave_no(asunto) if clave == NO_CORRESPONDE else norm(asunto)] = clave
         if clave != NO_CORRESPONDE:
             r = self.aprendido.setdefault("raices", {})
             for x in set(raices(asunto)):
