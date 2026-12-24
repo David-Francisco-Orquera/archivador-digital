@@ -12,6 +12,7 @@ leyeron sus enviados de Quipux, cuáles de esos NO están en sus carpetas (por e
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import shutil
 from collections import defaultdict
@@ -21,7 +22,7 @@ from pathlib import Path
 from piezas import excel, rutas
 from piezas.textos import parecido
 
-from .clasificar import NO_CORRESPONDE, Clasificador, raices
+from .clasificar import NO_CORRESPONDE, Clasificador
 from .cuadro import Cuadro, Fila, norm
 
 LEER = {".pdf", ".docx", ".docm", ".txt"}
@@ -117,11 +118,13 @@ class Revision:
     # ---------------------------------------------------------------- revisar
     def revisar(self, t=None) -> list[Archivo]:
         todos = [p for p in self.raiz.rglob("*") if p.is_file() and p.name.lower() not in SALTAR
-                 and not p.name.startswith("~$")]
+                 and not p.name.startswith(("~$", "_datos_archivo"))
+                 and not (p.name.startswith("INDICE ") and p.suffix.lower() == ".xlsx")]
         for i, p in enumerate(todos):
             if t is not None:
                 if getattr(t, "parar", False):
-                    break
+                    from piezas.quipux import QuipuxError
+                    raise QuipuxError("Se detuvo.")
                 t.avisar(i, len(todos), f"Revisando {p.name[:60]} ({i + 1} de {len(todos)})")
             rel = p.relative_to(self.raiz)
             a = Archivo(ruta=p, relativa=str(rel))
@@ -228,6 +231,7 @@ class Revision:
         """Copia (no mueve) cada archivo a Subsección\\Serie\\Subserie\\ según el veredicto. Lo que no es de la unidad
         o no se sabe va a «_REVISAR». Los originales no se tocan."""
         destino = Path(destino)
+        from .nucleo import largo, nombre_corto
         n, revisar = 0, 0
         for i, a in enumerate(self.archivos):
             if t is not None:
@@ -239,18 +243,18 @@ class Revision:
                 revisar += 1
             else:
                 carpeta = destino.joinpath(*[rutas.nombre_archivo_seguro(p, 60) for p in f.carpetas()])
-            carpeta.mkdir(parents=True, exist_ok=True)
-            final = carpeta / a.ruta.name
-            j = 2
+            os.makedirs(largo(carpeta), exist_ok=True)
+            nombre = nombre_corto(a.ruta.name, max(40, 250 - len(os.path.abspath(str(carpeta)))))
+            final, j = Path(largo(carpeta / nombre)), 2
             while final.exists():
-                if a.huella and final.stat().st_size == a.ruta.stat().st_size and _huella(final) == a.huella:
+                if a.huella and _huella(final) == a.huella:
                     break                                   # el mismo archivo ya está: no se repite
-                final = carpeta / f"{a.ruta.stem} ({j}){a.ruta.suffix}"
+                final = Path(largo(carpeta / f"{Path(nombre).stem} ({j}){Path(nombre).suffix}"))
                 j += 1
             if not final.exists():
-                shutil.copy2(a.ruta, final)
+                shutil.copy2(largo(a.ruta), final)
             n += 1
         return {"copiados": n, "revisar": revisar, "destino": destino}
 
 
-__all__ = ["Revision", "numeros_quipux", "raices"]
+__all__ = ["Revision", "numeros_quipux"]

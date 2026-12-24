@@ -163,8 +163,10 @@ class Clasificador:
             return Resultado(NO_CORRESPONDE, conf, round(otra[0], 1),
                              f"parece de {f.subseccion or f.seccion}: {f.subserie}", clave)
         if mejor < UMBRAL:
-            return Resultado(NO_CORRESPONDE, "baja" if mejor > UMBRAL / 2 else "media", round(mejor, 1),
-                             "no se parece a nada de la unidad", clave)
+            # asunto que no dice nada («Entrega de documentos»): dudoso, para que se lea el texto y se revise
+            return Resultado(NO_CORRESPONDE, "baja", round(mejor, 1),
+                             "el asunto no dice de qué trata" if not texto else "no se parece a nada de la unidad",
+                             clave)
         por = ", ".join(pts[clave][1]) or "descripción del cuadro"
         if mejor >= UMBRAL * 2 and mejor >= seg[0] * 1.5:
             conf = "alta"

@@ -2,14 +2,13 @@
 se cierra también el navegador que abrió el programa."""
 from __future__ import annotations
 
-import datetime as dt
 import tempfile
 from pathlib import Path
 
-from PySide6.QtCore import QDate
+from PySide6.QtCore import QDate, Qt
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDateEdit, QFileDialog, QFormLayout,
-                               QHBoxLayout, QHeaderView, QLabel, QLineEdit, QTableWidget, QTableWidgetItem,
-                               QTabWidget, QVBoxLayout, QWidget)
+                               QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QTableWidget,
+                               QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from piezas import cierre, rutas
 from piezas import quipux as Q
@@ -28,7 +27,7 @@ PASOS = ("<b>Cómo se usa (una persona a la vez):</b> 1) Escriba el nombre de la
          "la clave) y abre la bandeja <b>Enviados</b>; luego «Leer enviados». 3) Revise en la pestaña 3 dónde quedó "
          "cada documento (amarillo = dudoso) y corrija lo que haga falta: el programa aprende. 4) «Descargar» y "
          "«Armar carpetas»: queda todo ordenado como el cuadro, con un Excel índice. 5) En la pestaña 5 puede revisar "
-         "las carpetas que la persona ya tenía. Solo lee Quipux: no envía, no archiva ni cambia nada.")
+         "las carpetas que la persona ya tenía. 6) En la pestaña 6 se junta lo de todas para la responsable. Solo lee Quipux: no envía, no archiva ni cambia nada.")
 
 COLS = [("Fecha", 85), ("Número", 190), ("Asunto", 430), ("Para", 210), ("Va en", 300), ("Confianza", 75),
         ("Por qué", 260), ("Bajado", 60)]
@@ -56,6 +55,7 @@ class Ventana(vq.VentanaBase):
         self._tab_clasificar()
         self._tab_armar()
         self._tab_revisar()
+        self._tab_juntar()
         self.tabs.currentChanged.connect(lambda _i: self._refrescar())
         if nucleo.personas():
             self.c_persona.setCurrentText(nucleo.personas()[0])
@@ -127,40 +127,42 @@ class Ventana(vq.VentanaBase):
         self._llenar_unidades()
         self.aviso(f"Cuadro cargado: {len(self.cuadro.filas)} subseries.")
 
-    def usar_persona(self, silencioso: bool = False, cambiar_pestana: bool = True):
-        nombre = self.c_persona.currentText().strip()
+    def usar_persona(self, silencioso: bool = False):
+        """Abre la persona escrita. Si es otra, trae SUS datos guardados (unidad, carpeta) y cierra el navegador,
+        para que no se lea el Quipux de la anterior."""
+        nombre = " ".join(self.c_persona.currentText().split())
         if len(nombre) < 3:
             return None if silencioso else self.aviso("Escriba el nombre de la persona.")
-        existe = nombre in nucleo.personas()
+        if self.ocupado():
+            return self.aviso("Espere a que termine lo que está haciendo (o pulse «Detener»).")
+        cambia = self.proyecto is None or self.proyecto.persona != nombre
+        if cambia and self.proyecto is not None:
+            self._cerrar_navegador()
+            if self.e_destino.text().strip() == self.proyecto.datos.get("destino", ""):
+                self.e_destino.clear()                     # la carpeta de la anterior no es la de esta
         p = nucleo.Proyecto(nombre)
-        if existe and silencioso and cambiar_pestana:
-            unidad, destino, url, desde = p.unidad, p.datos.get("destino", ""), p.datos.get("url", ""), \
-                p.datos.get("desde", "")
-        else:
-            unidad, destino = self.c_unidad.currentText(), self.e_destino.text().strip()
-            url, desde = self.c_quipux.currentData(), self.f_desde.date().toString("yyyy-MM-dd")
-        p = nucleo.Proyecto(nombre, unidad, destino, url, desde)
-        p.guardar()
+        if not (cambia and p.unidad):                      # nueva, o la misma con cambios en la pantalla
+            p.datos.update(unidad=self.c_unidad.currentText(), destino=self.e_destino.text().strip(),
+                           url=self.c_quipux.currentData(), desde=self.f_desde.date().toString("yyyy-MM-dd"))
+            p.guardar()
         self.proyecto = p
         self.c_unidad.setCurrentIndex(max(0, self.c_unidad.findText(p.unidad)))
         self.e_destino.setText(p.datos.get("destino", ""))
-        if p.datos.get("desde"):
-            self.f_desde.setDate(QDate.fromString(p.datos["desde"], "yyyy-MM-dd"))
-        i = self.c_quipux.findData(p.datos.get("url"))
-        if i >= 0:
-            self.c_quipux.setCurrentIndex(i)
+        self.f_desde.setDate(QDate.fromString(p.datos["desde"], "yyyy-MM-dd"))
+        self.c_quipux.setCurrentIndex(max(0, self.c_quipux.findData(p.datos.get("url"))))
         if self.c_persona.findText(nombre) < 0:
             self.c_persona.addItem(nombre)
+        self.c_persona.setCurrentText(nombre)
         self._refrescar()
-        if not silencioso and cambiar_pestana:
+        if not silencioso:
             self.tabs.setCurrentIndex(1)
 
     def _hay_persona(self) -> bool:
-        nombre = self.c_persona.currentText().strip()
-        if len(nombre) >= 3 and (self.proyecto is None or self.proyecto.persona != " ".join(nombre.split())):
-            self.usar_persona(silencioso=True, cambiar_pestana=False)   # sin tener que pulsar «Usar esta persona»
-        if self.proyecto is None:
-            self.aviso("Primero elija la persona en la pestaña 1 y pulse «Usar esta persona».")
+        nombre = " ".join(self.c_persona.currentText().split())
+        if len(nombre) >= 3 and (self.proyecto is None or self.proyecto.persona != nombre):
+            self.usar_persona(silencioso=True)             # sin tener que pulsar «Usar esta persona»
+        if self.proyecto is None or self.proyecto.persona != nombre:
+            self.aviso("Primero escriba el nombre de la persona en la pestaña 1.")
             self.tabs.setCurrentIndex(0)
             return False
         return True
@@ -192,11 +194,13 @@ class Ventana(vq.VentanaBase):
         url = (self.proyecto.datos.get("url") if self.proyecto else "") or self.c_quipux.currentData() or Q.URL
         if self.con is not None and (self.con.url != url.rstrip("/") + "/" or not self.con.abierto()):
             self._cerrar_navegador()
+        # un perfil de navegador por persona: en la misma computadora no queda abierta la sesión de la anterior
+        perfil = rutas.carpeta_local() / "navegador" / nucleo.clave_perfil(self.proyecto.persona if self.proyecto else "")
 
         def obtener():
             if self.con is None:
                 try:
-                    self.con = Q.Conexion(url)
+                    self.con = Q.Conexion(url, perfil=perfil)
                 except Q.QuipuxError:
                     raise
                 except Exception as e:  # noqa: BLE001
@@ -206,7 +210,7 @@ class Ventana(vq.VentanaBase):
         return obtener
 
     def _ocupar(self, si: bool):
-        for b in (self.b_abrir, self.b_leer, self.b_bajar, self.b_armar, self.b_revisar):
+        for b in (self.b_abrir, self.b_leer, self.b_bajar, self.b_armar, self.b_revisar, self.b_juntar):
             b.setEnabled(not si)
         self.b_parar.setEnabled(si)
 
@@ -220,7 +224,8 @@ class Ventana(vq.VentanaBase):
 
     def _conectado(self, _con):
         self._ocupar(False)
-        self.l_quipux.setText("Ya entró a Quipux. Abra la bandeja «Enviados» y pulse «Leer enviados».")
+        self.l_quipux.setText(f"Ya entró a Quipux. Revise que sea el usuario de {self.proyecto.persona}, abra la bandeja "
+                              "«Enviados» (sin filtros) y pulse «Leer enviados».")
 
     def leer_enviados(self):
         if self.ocupado() or not self._hay_persona():
@@ -339,7 +344,7 @@ class Ventana(vq.VentanaBase):
                 if d.get("confianza") == "baja":
                     it.setBackground(vq.AMARILLO)
                 elif d.get("corregido") and j == 4:
-                    it.setBackground(vq.AZUL if hasattr(vq, "AZUL") else vq.AMARILLO)
+                    it.setBackground(vq.AZUL)
                 self.tabla.setItem(i, j, it)
         self.l_cuantos.setText(f"{len(vista)} de {len(docs)}")
 
@@ -418,8 +423,7 @@ class Ventana(vq.VentanaBase):
         if r["sin_bajar"]:
             msg += f"\n{r['sin_bajar']} corresponden pero todavía no se bajaron (pulse «Descargar documentos»)."
         if r["movidos"]:
-            msg += (f"\n{len(r['movidos'])} cambiaron de subserie: la copia vieja quedó en su carpeta anterior; "
-                    "bórrela a mano si ya no la quiere.")
+            msg += f"\n{r['movidos']} cambiaron de lugar desde la última vez y se pasaron a su carpeta nueva."
         self.l_armar.setText(msg)
         self.abrir(r["excel"])
 
@@ -502,8 +506,8 @@ class Ventana(vq.VentanaBase):
         d = QFileDialog.getExistingDirectory(self, "Carpeta NUEVA para la copia ordenada", str(rutas.documentos()))
         if not d:
             return
-        if Path(d).resolve() == self.rev.raiz.resolve():
-            return self.aviso("Elija otra carpeta (la copia no puede ir dentro de la misma).")
+        if Path(d).resolve().is_relative_to(self.rev.raiz.resolve()):
+            return self.aviso("Elija otra carpeta (la copia no puede ir dentro de la misma que se revisó).")
         self._ocupar(True)
         self.en_segundo_plano(nucleo.trabajo_copia, self.rev, d, al_terminar=self._copiado, al_fallar=self._fallo)
 
@@ -513,8 +517,84 @@ class Ventana(vq.VentanaBase):
                    "tocaron.")
         self.abrir(r["destino"])
 
+    # ================================================================== 6. juntar para la responsable
+    def _tab_juntar(self):
+        w = QWidget()
+        v = QVBoxLayout(w)
+        txt = QLabel("La responsable debe tener TODO lo de su unidad. Aquí se junta en un solo archivo lo suyo y lo de "
+                     "sus compañeras, con el mismo orden del cuadro y la columna «Enviado por». Un Quipux que está en "
+                     "las dos queda una sola vez. Lo de cada persona se queda también en su carpeta.\n"
+                     "Lo más fácil: hacer a todas en la MISMA computadora (la de la responsable), una después de otra; "
+                     "aquí salen solas y no hay que pasar archivos.\n"
+                     "Si la compañera trabajó en OTRA computadora: copie a una USB su carpeta del archivo (pestaña 4, "
+                     "«Abrir la carpeta del archivo») y aquí pulse «Agregar carpeta de otra computadora».")
+        txt.setWordWrap(True)
+        v.addWidget(txt)
+        fila = QHBoxLayout()
+        fila.addWidget(QLabel("Responsable:"))
+        self.e_responsable = QLineEdit()
+        self.e_responsable.setPlaceholderText("Nombre de la responsable de la unidad")
+        fila.addWidget(self.e_responsable, 1)
+        v.addLayout(fila)
+        self.lista = QListWidget()
+        v.addWidget(self.lista, 1)
+        fila = QHBoxLayout()
+        self.boton("Agregar carpeta de otra computadora...", self._agregar_archivo, fila)
+        self.b_juntar = self.boton("Juntar en el archivo de la responsable", self.juntar, fila)
+        fila.addStretch(1)
+        v.addLayout(fila)
+        self.l_juntar = QLabel("")
+        self.l_juntar.setWordWrap(True)
+        v.addWidget(self.l_juntar)
+        self.tabs.addTab(w, "6. Juntar para la responsable")
+
+    def _poner_archivo(self, carpeta: Path):
+        ruta = str(carpeta)
+        if any(self.lista.item(i).data(Qt.ItemDataRole.UserRole) == ruta for i in range(self.lista.count())):
+            return
+        d = nucleo.leer_datos_archivo(carpeta)
+        it = QListWidgetItem(f"{d['persona']} · {len(d['docs'])} documentos · {ruta}")
+        it.setData(Qt.ItemDataRole.UserRole, ruta)
+        it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+        it.setCheckState(Qt.CheckState.Checked)
+        self.lista.addItem(it)
+
+    def _agregar_archivo(self):
+        d = QFileDialog.getExistingDirectory(self, "Carpeta del archivo de la otra persona", str(rutas.documentos()))
+        if d:
+            try:
+                self._poner_archivo(Path(d))
+            except ValueError as e:
+                self.aviso(str(e))
+
+    def juntar(self):
+        if self.ocupado():
+            return
+        quien = " ".join(self.e_responsable.text().split())
+        if len(quien) < 3:
+            return self.aviso("Escriba el nombre de la responsable.")
+        elegidas = [self.lista.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.lista.count())
+                    if self.lista.item(i).checkState() == Qt.CheckState.Checked]
+        if not elegidas:
+            return self.aviso("Todavía no hay archivos armados. Primero «Armar carpetas y Excel» (pestaña 4) con cada "
+                              "persona, o agregue la carpeta de otra computadora.")
+        self._ocupar(True)
+        self.en_segundo_plano(nucleo.juntar, elegidas, quien, al_terminar=self._juntado, al_fallar=self._fallo)
+
+    def _juntado(self, r: dict):
+        self._ocupar(False)
+        msg = f"Listo: {r['copiados']} documentos de {', '.join(r['personas'])} en {r['destino']}."
+        if r["repetidos"]:
+            msg += f"\n{r['repetidos']} estaban en más de una persona y quedaron una sola vez."
+        if r["perdidos"]:
+            msg += f"\nOjo: no se encontraron los archivos de {len(r['perdidos'])}: {', '.join(r['perdidos'][:8])}."
+        self.l_juntar.setText(msg)
+        self.abrir(r["excel"])
+
     # ================================================================== varios
     def _refrescar(self):
+        for c in nucleo.archivos_en_esta_pc():
+            self._poner_archivo(c)
         if self.proyecto is None:
             return
         p = self.proyecto
@@ -553,8 +633,7 @@ def diagnostico(silencioso: bool) -> int:
             "<td>PRUEBA-2099-0001-M</td></tr></table>")
     docs = dg.prueba("Leer la bandeja", lambda: leer_filas(html)[0])
     dg.prueba("Número leído", lambda: bool(docs) and docs[0]["numero"] == "PRUEBA-2099-0001-M")
-    dg.prueba("Excel", lambda: nucleo.Proyecto("Diagnostico " + tmp.name, UNIDAD_INICIAL).excel(
-        cuadro, tmp / "p.xlsx").exists())
+    dg.prueba("Excel", lambda: nucleo.hacer_excel(cuadro, UNIDAD_INICIAL, [], tmp / "p.xlsx", "Prueba").exists())
     dg.prueba("Carpeta de trabajo", lambda: str(rutas.carpeta_trabajo()))
     dg.prueba("Fecha de caducidad", lambda: ULTIMO_DIA)
     return dg.terminar(silencioso)
@@ -564,5 +643,3 @@ def main() -> int:
     return vq.arrancar(Ventana, diagnostico=diagnostico, nombre=NOMBRE,
                        caducidad=Caducidad(NOMBRE, ULTIMO_DIA))
 
-
-__all__ = ["Ventana", "diagnostico", "main", "dt"]

@@ -30,6 +30,8 @@ USO
    Excel»: Unidad \ Serie \ Subserie \ Año \ <fecha - número - asunto>, con el Excel índice.
 6. Pestaña 5: revisar las carpetas que la persona ya tenía (qué está bien, qué va en otra subserie, qué no
    es de la unidad, repetidos y qué enviados faltan). Solo lee; «Armar copia ordenada» copia sin mover.
+7. Pestaña 6: la responsable junta en un solo archivo lo suyo y lo de sus compañeras (columna «Enviado por»;
+   un Quipux que está en las dos queda una vez). De otra computadora: traer en USB la carpeta del archivo.
 
 Solo lee Quipux: no envía, no archiva, no reasigna ni cambia nada. Todo queda en Documentos\{NOMBRE}.
 

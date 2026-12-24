@@ -14,7 +14,9 @@ Pasos de cada persona (todo se guarda en Documentos\\Archivador por cuadro\\pers
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
+import os
 import shutil
 from collections import Counter
 from pathlib import Path
@@ -28,6 +30,8 @@ from .cuadro import Cuadro
 rutas.NOMBRE = NOMBRE
 
 ESTADO = "estado.json"
+DATOS_ARCHIVO = "_datos_archivo.json"      # va dentro del archivo armado: sirve para juntarlo con el de otra persona
+YA_NO = "_YA NO CORRESPONDE"
 
 
 # ------------------------------------------------------------------ carpetas
@@ -35,6 +39,11 @@ def carpeta_personas() -> Path:
     d = rutas.carpeta_trabajo() / "personas"
     d.mkdir(parents=True, exist_ok=True)
     return d
+
+
+def clave_perfil(persona: str) -> str:
+    """Nombre corto y sin tildes para la carpeta del navegador de cada persona."""
+    return hashlib.sha1(" ".join(persona.upper().split()).encode("utf-8")).hexdigest()[:10]
 
 
 def ruta_aprendido() -> Path:
@@ -124,23 +133,51 @@ class Proyecto:
             from piezas.quipux import QuipuxError
             raise QuipuxError(f"En Quipux está abierta la bandeja «{info['nombre'] or 'desconocida'}». Abra la "
                               "bandeja «Enviados» (menú de la izquierda) y vuelva a presionar «Leer enviados».")
+        otra = self._es_de_otra(info.get("pantalla") or [])
+        if otra:
+            from piezas.quipux import QuipuxError
+            raise QuipuxError(f"En el navegador parece estar abierto el Quipux de {otra}, no el de {self.persona}. "
+                              "Cierre la sesión en Quipux, entre con el usuario correcto y abra «Enviados».")
         hasta = hasta or dt.date.today()
-        desde = dt.date.fromisoformat(self.datos.get("desde") or "2019-01-01")
-        if self.datos.get("leido"):                     # ya se leyó antes: desde un mes antes de lo último
-            ultimo = dt.date.fromisoformat(self.datos["leido"])
+        inicio = desde = dt.date.fromisoformat(self.datos.get("desde") or "2019-01-01")
+        if self.datos.get("leido") and self.datos.get("leido_desde", "9999") <= desde.isoformat():
+            ultimo = dt.date.fromisoformat(self.datos["leido"])      # ya se leyó antes: desde un mes antes
             desde = max(desde, ultimo - dt.timedelta(days=31))
+        else:
+            self.datos["leido"] = ""
         bloques = bloques_mensuales(desde, hasta)
-        nuevos, incompletos = 0, []
+        nuevos = 0
+        incompletos = [x for x in self.datos.get("incompletos") or [] if x["dia"] < desde.isoformat()]
         for i, (a, b) in enumerate(bloques):
             if t is not None:
-                t.avisar(i, len(bloques), f"Leyendo enviados de {a:%B %Y}… ({len(self.docs)} documentos)")
-            docs = q.recorrer(info["params"], a, b, incompletos=incompletos)
-            nuevos += self.agregar(docs)
-            self.datos["leido"] = b.isoformat()
+                t.avisar(i, len(bloques), f"Leyendo enviados de {MESES[a.month - 1]} de {a.year}… "
+                                          f"({len(self.docs)} documentos)")
+            nuevos += self.agregar(q.recorrer(info["params"], a, b, incompletos=incompletos))
+            self.datos.update(leido=b.isoformat(), leido_desde=inicio.isoformat(), incompletos=incompletos)
             self.guardar()
+        # los que se ven en la pantalla tienen que estar en lo leído; si falta alguno se agrega y se avisa
+        ids = {d["id"] for d in self.docs}
+        faltan = [d for d in info.get("pantalla") or [] if d["id"] not in ids
+                  and inicio.isoformat() <= d.get("fecha", "") <= hasta.isoformat()]
+        if faltan:
+            nuevos += self.agregar(faltan)
+            incompletos.append({"dia": hasta.isoformat(), "tipo": "documentos que solo salieron en la pantalla",
+                                "total": len(faltan), "tomados": len(faltan)})
         self.datos["incompletos"] = incompletos
         self.guardar()
         return {"nuevos": nuevos, "total": len(self.docs), "incompletos": incompletos, "bandeja": info["nombre"]}
+
+    def _es_de_otra(self, pantalla: list[dict]) -> str:
+        """Si lo que se ve en Quipux ya se había leído como enviado de OTRA persona, su nombre."""
+        ids = {d["id"] for d in pantalla}
+        if len(ids) < 3 or ids & {d["id"] for d in self.docs}:
+            return ""
+        for n in personas():
+            if n != self.dir.name:
+                suyos = {d["id"] for d in Proyecto(n).docs}
+                if len(ids & suyos) * 2 > len(ids):
+                    return n
+        return ""
 
     # ---------------------------------------------------------------- 2. clasificar
     def clasificar(self, clf: Clasificador | None = None, todos: bool = False) -> Counter:
@@ -177,15 +214,13 @@ class Proyecto:
         """Baja (documento + anexos) los que corresponden y, si se pide, los «No corresponde» dudosos para leer su
         texto. Lo ya bajado no se vuelve a pedir."""
         clf = self.clasificador()
-        pend = [d for d in self.docs if not d.get("bajado") and
+        pend = [d for d in self.docs if (not d.get("bajado") or d.get("anexos_faltan")) and
                 (d.get("clase") not in (NO_CORRESPONDE, "", None) or
                  (incluir_dudosos and d.get("clase") == NO_CORRESPONDE and d.get("confianza") == "baja"
                   and not d.get("corregido")))]
         hechos, errores = 0, []
         for i, d in enumerate(pend):
             if t is not None:
-                if getattr(t, "parar", False):
-                    break
                 t.avisar(i, len(pend), f"Bajando {d.get('numero') or d['id']} ({i + 1} de {len(pend)})")
             carpeta = self.carpeta_bajados(d)
             try:
@@ -193,20 +228,25 @@ class Proyecto:
                 datos, _ = q.descargar(d)
                 principal = rutas.nombre_archivo_seguro(d.get("numero") or str(d["id"]), 80) + ".pdf"
                 (carpeta / principal).write_bytes(datos)
-                archivos = [principal]
+                archivos, sin = [principal], []
                 for a in q.anexos(d):
                     try:
                         b, nombre = q.descargar(d, a["codigo"], a.get("arch_tipo", "0"))
                     except Exception as e:  # noqa: BLE001
-                        errores.append({"numero": d.get("numero"), "error": f"anexo {a.get('nombre')}: {e}"})
+                        if _hay_que_parar(e):
+                            raise
+                        sin.append(a.get("nombre") or a["codigo"])
+                        errores.append({"numero": d.get("numero"), "error": f"anexo {sin[-1]}: {e}"})
                         continue
-                    nom = rutas.nombre_archivo_seguro(a.get("nombre") or nombre or f"anexo_{a['codigo']}", 100)
-                    if nom in archivos:
+                    nom = nombre_corto(a.get("nombre") or nombre or f"anexo_{a['codigo']}", 90)
+                    if not Path(nom).suffix and Path(nombre).suffix:
+                        nom += Path(nombre).suffix
+                    if nom.lower() in {x.lower() for x in archivos}:
                         nom = f"{a['codigo']}_{nom}"
                     (carpeta / nom).write_bytes(b)
                     archivos.append(nom)
                 (carpeta / "_texto.txt").write_text(texto_pdf(carpeta / principal), encoding="utf-8")
-                d["bajado"] = archivos
+                d["bajado"], d["anexos_faltan"] = archivos, sin
                 d.pop("error", None)
                 hechos += 1
                 if not d.get("corregido"):           # con el texto se ubica mejor
@@ -214,104 +254,247 @@ class Proyecto:
                     d.update(clase=r.clave, confianza=r.confianza, motivo=r.motivo, puntos=r.puntos,
                              segunda=r.segunda)
             except Exception as e:  # noqa: BLE001
-                from piezas.quipux import QuipuxError
-                d["error"] = str(e)
-                errores.append({"numero": d.get("numero"), "error": str(e)})
-                if isinstance(e, QuipuxError) and ("sesión" in str(e) or "detuvo" in str(e)):
+                if _hay_que_parar(e):
                     self.guardar()
                     raise
+                if not q.sesion_viva():
+                    from piezas.quipux import QuipuxError
+                    self.guardar()
+                    raise QuipuxError("Se cerró la sesión de Quipux. Vuelva a entrar en la ventana del navegador y "
+                                      "pulse «Descargar documentos» (sigue desde donde quedó).") from e
+                d["error"] = str(e)
+                errores.append({"numero": d.get("numero"), "error": str(e)})
             self.guardar()
         return {"bajados": hechos, "errores": errores, "pendientes": len(pend) - hechos}
 
     # ---------------------------------------------------------------- 4. armar carpetas
     def armar(self, cuadro: Cuadro | None = None, destino: Path | None = None) -> dict:
         """Copia lo bajado a Subsección\\Serie\\Subserie\\Año\\<fecha - número - asunto> y hace el Excel índice.
-        No borra nada: si un documento cambió de subserie, se avisa para que la copia vieja se quite a mano."""
+        Si un documento cambió de subserie, su carpeta (la hizo el programa) se pasa a la nueva; no se borra nada."""
         cuadro = cuadro or cargar_cuadro()
         destino = Path(destino or self.destino)
-        destino.mkdir(parents=True, exist_ok=True)
-        copiados, faltan, movidos = 0, 0, []
-        for d in self.docs:
-            clave = d.get("clase")
-            if not clave or clave == NO_CORRESPONDE:
-                continue
-            f = cuadro.por_clave.get(clave)
-            if f is None:
-                continue
-            if not d.get("bajado"):
-                faltan += 1
-                continue
-            anio = (d.get("fecha") or "sin fecha")[:4]
-            nombre = rutas.nombre_archivo_seguro(
-                f"{d.get('fecha', '')} - {d.get('numero', '')} - {d.get('asunto', '')}", 110)
-            partes = [rutas.nombre_archivo_seguro(p, 60) for p in f.carpetas()]
-            carpeta = destino.joinpath(*partes, anio, nombre)
-            if d.get("ubicacion") and d["ubicacion"] != str(carpeta.relative_to(destino)):
-                movidos.append(d["ubicacion"])
-            carpeta.mkdir(parents=True, exist_ok=True)
-            for a in d["bajado"]:
-                o = self.carpeta_bajados(d) / a
-                if o.exists() and not (carpeta / a).exists():
-                    shutil.copy2(o, carpeta / a)
-            d["ubicacion"] = str(carpeta.relative_to(destino))
-            copiados += 1
+        r = armar_archivo(self.docs, destino, cuadro, lambda d: self.carpeta_bajados(d))
         self.guardar()
-        xlsx = self.excel(cuadro, destino / f"INDICE - {rutas.nombre_archivo_seguro(self.persona, 60)}.xlsx")
-        return {"copiados": copiados, "sin_bajar": faltan, "movidos": movidos, "excel": xlsx, "destino": destino}
-
-    def excel(self, cuadro: Cuadro, ruta: Path) -> Path:
-        def fila_cuadro(clave):
-            return cuadro.por_clave.get(clave)
-        ind = excel.Hoja("INDICE", [("N.º", 6), ("Fecha", 11), ("Número", 26), ("Tipo", 12), ("Asunto", 60),
-                                    ("Para", 34), ("Serie", 26), ("Subserie", 30), ("Confianza", 10),
-                                    ("Por qué", 40), ("Carpeta", 60), ("Archivos", 8)])
-        noc = excel.Hoja("NO_CORRESPONDE", [("Fecha", 11), ("Número", 26), ("Asunto", 70), ("Para", 34),
-                                            ("Por qué", 50), ("Confianza", 10)])
-        n = 0
-        for d in sorted(self.docs, key=lambda d: (d.get("fecha", ""), d.get("numero", ""))):
-            clave = d.get("clase") or ""
-            if clave == NO_CORRESPONDE or not clave:
-                noc.filas.append([d.get("fecha"), d.get("numero"), d.get("asunto"), d.get("para"),
-                                  d.get("motivo", "sin clasificar"), d.get("confianza", "")])
-                if d.get("confianza") == "baja" or not clave:
-                    noc.amarillas.update({(len(noc.filas) - 1, j) for j in range(6)})
-                continue
-            f = fila_cuadro(clave)
-            n += 1
-            ind.filas.append([n, d.get("fecha"), d.get("numero"), d.get("tipo_doc"), d.get("asunto"),
-                              d.get("para"), f.serie if f else "", f.subserie if f else clave,
-                              d.get("confianza", ""), d.get("motivo", ""), d.get("ubicacion", "(sin bajar)"),
-                              len(d.get("bajado") or [])])
-            if d.get("confianza") == "baja" or not d.get("bajado"):
-                ind.amarillas.update({(len(ind.filas) - 1, j) for j in range(12)})
-            elif d.get("corregido"):
-                ind.azules.update({(len(ind.filas) - 1, j) for j in (6, 7)})
-        res = excel.Hoja("RESUMEN", [("Serie", 34), ("Subserie", 40), ("Documentos", 12), ("Desde", 11),
-                                     ("Hasta", 11)])
-        clf_mias = [f for f in cuadro.de_unidad(self.unidad)] if self.unidad else []
-        for f in clf_mias:
-            ds = [d for d in self.docs if d.get("clase") == f.clave]
-            fechas = sorted(d.get("fecha", "") for d in ds if d.get("fecha"))
-            res.filas.append([f.serie, f.subserie, len(ds), fechas[0] if fechas else "", fechas[-1] if fechas else ""])
-            if not ds:
-                res.amarillas.update({(len(res.filas) - 1, j) for j in range(5)})
-        res.filas.append(["", NO_CORRESPONDE, sum(1 for d in self.docs if d.get("clase") == NO_CORRESPONDE), "", ""])
-        pen = excel.Hoja("PENDIENTES", [("Qué", 30), ("Detalle", 80)])
-        for x in self.datos.get("incompletos") or []:
-            pen.filas.append(["Día con más de una página",
-                              f"{x['dia']} {x['tipo']}: se tomaron {x['tomados']} de {x['total']}. En Quipux ponga ese "
-                              "día en Desde y Hasta y vuelva a leer."])
         for d in self.docs:
-            if d.get("error"):
-                pen.filas.append([f"No se bajó {d.get('numero') or d['id']}", d["error"]])
-        info = excel.Hoja("DATOS", [("Dato", 26), ("Valor", 70)], filas=[
-            ["Persona", self.persona], ["Unidad", self.unidad], ["Leído hasta", self.datos.get("leido", "")],
-            ["Enviados leídos", len(self.docs)], ["Corresponden a la unidad", n],
-            ["Hecho", dt.datetime.now().strftime("%Y-%m-%d %H:%M")]])
-        return excel.guardar([res, ind, noc, pen, info], ruta)
+            d.setdefault("enviado_por", self.persona)
+        guardar_datos_archivo(destino, self.persona, self.unidad, self.docs)
+        r["excel"] = hacer_excel(cuadro, self.unidad, self.docs, destino / f"INDICE - {self.dir.name}.xlsx",
+                                 self.persona, self.datos.get("leido", ""), self.datos.get("incompletos") or [])
+        return r
+
+
+# ------------------------------------------------------------------ el archivo armado
+def largo(p: Path) -> str:
+    """Windows no deja rutas de más de 260 letras salvo con este prefijo."""
+    p = os.path.abspath(str(p))
+    return "\\\\?\\" + p if os.name == "nt" and not p.startswith("\\\\") else p
+
+
+def nombre_corto(nombre: str, maximo: int) -> str:
+    """Nombre válido en Windows, cortado sin perder la extensión."""
+    n = rutas.nombre_archivo_seguro(nombre, 400)
+    base, ext = os.path.splitext(n)
+    if len(ext) > 6 or " " in ext:
+        base, ext = n, ""
+    return (base[:max(8, maximo - len(ext))].rstrip(" .") or "archivo") + ext
+
+
+def carpeta_de(d: dict, destino: Path, cuadro: Cuadro) -> Path:
+    """Unidad \\ Serie \\ Subserie \\ Año \\ <fecha - número - asunto>, sin pasarse de lo que Windows admite."""
+    partes = [nombre_corto(p, 60) for p in cuadro.por_clave[d["clase"]].carpetas()]
+    base = Path(destino).joinpath(*partes, (d.get("fecha") or "sin fecha")[:4].strip())
+    nombre = f"{d.get('fecha', '')} - {d.get('numero') or d['id']} - {d.get('asunto', '')}"
+    espacio = 245 - len(os.path.abspath(str(base))) - 45                  # 45 para el nombre del archivo
+    return base / rutas.nombre_archivo_seguro(nombre, 400)[:min(110, max(45, espacio))].rstrip(" .-")
+
+
+def _mover(viejo: Path, nuevo: Path) -> bool:
+    if not os.path.isdir(largo(viejo)) or os.path.exists(largo(nuevo)):
+        return False
+    os.makedirs(largo(nuevo.parent), exist_ok=True)
+    shutil.move(largo(viejo), largo(nuevo))
+    return True
+
+
+def armar_archivo(docs: list[dict], destino: Path, cuadro: Cuadro, origen) -> dict:
+    """Pone en su carpeta cada documento bajado. `origen(d)` = la carpeta donde están sus archivos."""
+    destino = Path(destino)
+    destino.mkdir(parents=True, exist_ok=True)
+    copiados, faltan, movidos = 0, 0, 0
+    for d in docs:
+        clave, antes = d.get("clase"), d.get("ubicacion")
+        if not clave or clave not in cuadro.por_clave:
+            if antes and clave == NO_CORRESPONDE:
+                movidos += _mover(destino / antes, destino / YA_NO / Path(antes).name)
+                d.pop("ubicacion", None)
+            continue
+        if not d.get("bajado"):
+            faltan += 1
+            continue
+        carpeta = carpeta_de(d, destino, cuadro)
+        nueva = carpeta.relative_to(destino).as_posix()
+        if antes and antes != nueva:
+            movidos += _mover(destino / antes, carpeta)
+        os.makedirs(largo(carpeta), exist_ok=True)
+        puestos = []
+        for a in d["bajado"]:
+            o = Path(origen(d)) / a
+            nom = nombre_corto(a, max(24, 250 - len(os.path.abspath(str(carpeta)))))
+            if nom.lower() in puestos:
+                nom = f"{len(puestos) + 1}_{nom}"
+            puestos.append(nom.lower())
+            if os.path.exists(largo(o)) and not os.path.exists(largo(carpeta / nom)):
+                shutil.copy2(largo(o), largo(carpeta / nom))
+        d["ubicacion"] = nueva
+        copiados += 1
+    return {"copiados": copiados, "sin_bajar": faltan, "movidos": movidos, "destino": destino}
+
+
+CAMPOS_ARCHIVO = ("id", "numero", "fecha", "hora", "asunto", "para", "tipo_doc", "referencia", "clase", "confianza",
+                  "motivo", "corregido", "ubicacion", "enviado_por")
+
+
+def guardar_datos_archivo(destino: Path, persona: str, unidad: str, docs: list[dict]) -> Path:
+    p = Path(destino) / DATOS_ARCHIVO
+    p.write_text(json.dumps({"persona": persona, "unidad": unidad, "docs": [
+        {k: d[k] for k in CAMPOS_ARCHIVO if k in d} for d in docs if d.get("ubicacion")]},
+        ensure_ascii=False, indent=0), encoding="utf-8")
+    return p
+
+
+def leer_datos_archivo(carpeta: str | Path) -> dict:
+    p = Path(carpeta) / DATOS_ARCHIVO
+    if not p.exists():
+        raise ValueError(f"«{Path(carpeta).name}» no es un archivo armado con este programa. Elija la carpeta que hizo "
+                         "«Armar carpetas y Excel» (adentro está el Excel INDICE).")
+    return json.loads(p.read_text(encoding="utf-8"))
+
+
+# ------------------------------------------------------------------ 6. juntar para la responsable
+def carpeta_unidad(responsable: str) -> Path:
+    return rutas.carpeta_trabajo() / "ARCHIVO" / f"UNIDAD - {rutas.nombre_archivo_seguro(responsable, 50)}"
+
+
+def archivos_en_esta_pc() -> list[Path]:
+    out = [Proyecto(n).destino for n in personas()]
+    return [p for p in out if (p / DATOS_ARCHIVO).exists()]
+
+
+def juntar(t, carpetas: list, responsable: str, destino: Path | None = None) -> dict:
+    """La responsable debe tener TODO lo de su unidad (David 24/12/2026): junta los archivos ya armados de cada
+    persona (de esta PC o traídos en una USB) en uno solo. Un Quipux que está en los dos queda una vez, con los
+    dos nombres en «Enviado por». Los archivos de cada persona quedan como están."""
+    cuadro = cargar_cuadro()
+    destino = Path(destino or carpeta_unidad(responsable))
+    unidades, por_num, repetidos, fuente = [], {}, 0, {}
+    antes = {}
+    if (destino / DATOS_ARCHIVO).exists():
+        antes = {_num(d): d for d in leer_datos_archivo(destino)["docs"]}
+    for c in carpetas:
+        c = Path(c)
+        if c.resolve() == destino.resolve():
+            continue
+        datos = leer_datos_archivo(c)
+        if datos.get("unidad") and datos["unidad"] not in unidades:
+            unidades.append(datos["unidad"])
+        for d in datos["docs"]:
+            quien, k = d.get("enviado_por") or datos["persona"], _num(d)
+            if k in por_num:
+                repetidos += 1
+                if quien not in por_num[k]["enviado_por"].split(" y "):
+                    por_num[k]["enviado_por"] += f" y {quien}"
+                continue
+            fuente[k] = c / d["ubicacion"]
+            por_num[k] = {**d, "enviado_por": quien}
+    # lo juntado otras veces se conserva aunque hoy no se elija esa carpeta
+    for k, d in antes.items():
+        if k not in por_num:
+            por_num[k], fuente[k] = d, destino / d["ubicacion"]
+    docs, perdidos = list(por_num.values()), []
+    for i, d in enumerate(docs):
+        k = _num(d)
+        d["ubicacion"] = (antes.get(k) or {}).get("ubicacion", "")
+        origen = largo(fuente[k])
+        d["bajado"] = sorted(x for x in os.listdir(origen)
+                             if os.path.isfile(os.path.join(origen, x))) if os.path.isdir(origen) else []
+        if not d["bajado"]:
+            perdidos.append(d.get("numero") or d["id"])
+        if t is not None:
+            t.avisar(i, len(docs), f"Juntando {d.get('numero') or d['id']}")
+    r = armar_archivo(docs, destino, cuadro, lambda d: fuente[_num(d)])
+    docs.sort(key=lambda d: (d.get("fecha", ""), d.get("numero", "")))
+    unidad = unidades[0] if unidades else ""
+    guardar_datos_archivo(destino, responsable, unidad, docs)
+    r["excel"] = hacer_excel(cuadro, unidad, docs, destino / "INDICE DE LA UNIDAD.xlsx", responsable)
+    r.update(repetidos=repetidos, perdidos=perdidos,
+             personas=sorted({x for d in docs for x in d["enviado_por"].split(" y ")}))
+    return r
+
+
+def _num(d: dict) -> str:
+    return "".join(str(d.get("numero") or d["id"]).split()).upper()
+
+
+# ------------------------------------------------------------------ el Excel índice
+def hacer_excel(cuadro: Cuadro, unidad: str, docs: list[dict], ruta: Path, persona: str, leido: str = "",
+                incompletos: list | None = None) -> Path:
+    ind = excel.Hoja("INDICE", [("N.º", 6), ("Fecha", 11), ("Número", 26), ("Asunto", 60), ("Para", 34),
+                                ("Enviado por", 28), ("Serie", 26), ("Subserie", 30), ("Confianza", 10),
+                                ("Por qué", 40), ("Carpeta", 60), ("Archivos", 8)])
+    noc = excel.Hoja("NO_CORRESPONDE", [("Fecha", 11), ("Número", 26), ("Asunto", 70), ("Para", 34),
+                                        ("Por qué", 50), ("Confianza", 10)])
+    n = 0
+    for d in sorted(docs, key=lambda d: (d.get("fecha", ""), d.get("numero", ""))):
+        clave = d.get("clase") or ""
+        if clave == NO_CORRESPONDE or not clave:
+            noc.filas.append([d.get("fecha"), d.get("numero"), d.get("asunto"), d.get("para"),
+                              d.get("motivo", "sin clasificar"), d.get("confianza", "")])
+            if d.get("confianza") == "baja" or not clave:
+                noc.amarillas.update({(len(noc.filas) - 1, j) for j in range(6)})
+            continue
+        f = cuadro.por_clave.get(clave)
+        n += 1
+        ind.filas.append([n, d.get("fecha"), d.get("numero"), d.get("asunto"), d.get("para"),
+                          d.get("enviado_por") or persona, f.serie if f else "", f.subserie if f else clave,
+                          d.get("confianza", ""), d.get("motivo", ""), d.get("ubicacion") or "(sin bajar)",
+                          len(d.get("bajado") or [])])
+        if d.get("confianza") == "baja" or not d.get("bajado"):
+            ind.amarillas.update({(len(ind.filas) - 1, j) for j in range(12)})
+        elif d.get("corregido"):
+            ind.azules.update({(len(ind.filas) - 1, j) for j in (6, 7)})
+    res = excel.Hoja("RESUMEN", [("Serie", 34), ("Subserie", 40), ("Documentos", 12), ("Desde", 11), ("Hasta", 11)])
+    for f in cuadro.de_unidad(unidad) if unidad else []:
+        ds = [d for d in docs if d.get("clase") == f.clave]
+        fechas = sorted(d["fecha"] for d in ds if d.get("fecha"))
+        res.filas.append([f.serie, f.subserie, len(ds), fechas[0] if fechas else "", fechas[-1] if fechas else ""])
+        if not ds:
+            res.amarillas.update({(len(res.filas) - 1, j) for j in range(5)})
+    res.filas.append(["", NO_CORRESPONDE, len(noc.filas), "", ""])
+    pen = excel.Hoja("PENDIENTES", [("Qué", 34), ("Detalle", 80)])
+    for x in incompletos or []:
+        pen.filas.append(["Puede faltar algún enviado", f"{x['dia']} · {x['tipo']}: se tomaron {x['tomados']} de "
+                                                        f"{x['total']}. Revise ese día en Quipux."])
+    for d in docs:
+        if d.get("error") and not d.get("bajado"):
+            pen.filas.append([f"No se bajó {d.get('numero') or d['id']}", d["error"]])
+        if d.get("anexos_faltan"):
+            pen.filas.append([f"Faltan anexos de {d.get('numero') or d['id']}", ", ".join(d["anexos_faltan"])])
+    info = excel.Hoja("DATOS", [("Dato", 26), ("Valor", 70)], filas=[
+        ["Persona", persona], ["Unidad", unidad], ["Leído hasta", leido], ["Documentos", len(docs)],
+        ["Corresponden a la unidad", n], ["Hecho", dt.datetime.now().strftime("%Y-%m-%d %H:%M")]])
+    return excel.guardar([res, ind, noc, pen, info], ruta)
 
 
 # ------------------------------------------------------------------ ayudas
+MESES = ("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre",
+         "noviembre", "diciembre")
+
+
+def _hay_que_parar(e: Exception) -> bool:
+    """Lo que no se arregla pasando al siguiente documento: se pulsó Detener o Quipux está saturado."""
+    return any(x in str(e) for x in ("Se detuvo", "más despacio"))
+
+
 def bloques_mensuales(desde: dt.date, hasta: dt.date) -> list[tuple[dt.date, dt.date]]:
     """Del más viejo al más nuevo, un mes calendario por bloque (así «leído hasta» sirve para seguir otro día)."""
     out = []

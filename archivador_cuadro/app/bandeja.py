@@ -17,7 +17,7 @@ import html as H
 import json
 import re
 import time
-from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 from piezas.quipux import QuipuxError, _celdas, _txt, norm
 
@@ -57,7 +57,7 @@ JS_BANDEJA = r"""
   const ids = %s; const r = {};
   let w = window;
   try {
-    const f = document.querySelector('frame[name=mainFrame], iframe[name=mainFrame]');
+    const f = document.querySelector('frame[name=mainFrame], iframe[name=mainFrame], #mainFrame');
     if (f && f.contentWindow && f.contentWindow.document) w = f.contentWindow;
   } catch (e) {}
   const d = w.document;
@@ -67,6 +67,7 @@ JS_BANDEJA = r"""
     catch (e) { const el = d.getElementById(id); r[id] = el ? (el.value || '') : ''; }
   }
   r['__texto'] = d.body ? d.body.innerText.slice(0, 4000) : '';
+  r['__html'] = d.documentElement ? d.documentElement.outerHTML : '';
   r['__url'] = String(w.location.href); r['__top'] = String(window.location.href);
   return r;
 })()
@@ -120,18 +121,25 @@ class Quipux:
         """Datos de la bandeja que la persona tiene abierta: {'nombre', 'carpeta', 'params', 'es_enviados'}."""
         r = self.tab.evaluar(JS_BANDEJA % json.dumps(list(PARAMS_PAGINADOR)), 30) or {}
         texto = str(r.pop("__texto", "") or "")
+        pantalla = leer_filas(str(r.pop("__html", "") or ""))[0]
         r.pop("__url", None)
         top = str(r.pop("__top", "") or "")
         m = re.search(r"Bandeja:\s*([^\n(<]+)", texto)
         nombre = " ".join(m.group(1).split()) if m else ""
         if top.startswith("http"):
             p = urlparse(top)
-            ruta = p.path.rsplit("/", 1)[0] + "/"
-            self.base = f"{p.scheme}://{p.netloc}{ruta}"
+            self.base = f"{p.scheme}://{p.netloc}/"
         params = {k: v for k, v in r.items() if k in PARAMS_PAGINADOR}
         params["carpeta"] = r.get("carpeta", "")
-        return {"nombre": nombre, "carpeta": r.get("carpeta", ""), "params": params,
-                "es_enviados": "ENVIAD" in norm(nombre) and "NO ENVIAD" not in norm(nombre)}
+        params["busqRadicados"] = ""              # sin filtros que hayan quedado escritos en la pantalla
+        if params.get("radi_tipo") in {c for c, _ in TIPOS_DOC}:
+            params["radi_tipo"] = "0"
+        return {"nombre": nombre, "carpeta": r.get("carpeta", ""), "params": params, "pantalla": pantalla,
+                "es_enviados": bool(re.match(r"(DOCUMENTOS )?ENVIAD", norm(nombre)))}
+
+    def sesion_viva(self) -> bool:
+        h = self.texto("busqueda/busqueda.php")
+        return "txt_texto" in h or "busqueda_paginador" in h
 
     def lista(self, params: dict, desde: dt.date, hasta: dt.date, radi_tipo: str | None = None
               ) -> tuple[list[dict], int, int | None]:
@@ -139,7 +147,14 @@ class Quipux:
         p["txt_fecha_desde"], p["txt_fecha_hasta"] = desde.strftime("%Y-%m-%d"), hasta.strftime("%Y-%m-%d")
         if radi_tipo:
             p["radi_tipo"] = radi_tipo
-        return leer_filas(self.texto("cuerpo_paginador.php?" + urlencode(p)))
+        docs, paginas, total = leer_filas(self.texto("cuerpo_paginador.php?" + urlencode(p, quote_via=quote)))
+        # Quipux con la sesión cerrada contesta la pantalla de entrada (sin error): no confundirla con «0 documentos»
+        if not docs and total is None and not self.sesion_viva():
+            raise QuipuxError("Se cerró la sesión de Quipux. Vuelva a entrar en la ventana del navegador, abra "
+                              "«Enviados» y pulse «Leer enviados» (sigue desde donde quedó).")
+        if total is not None and total > len(docs):
+            paginas = max(paginas, 2)
+        return docs, paginas, total
 
     def recorrer(self, params: dict, desde: dt.date, hasta: dt.date, aviso=lambda t: None,
                  incompletos: list | None = None) -> list[dict]:
@@ -167,6 +182,9 @@ class Quipux:
             if d["id"] not in vistos:
                 vistos.add(d["id"])
                 todos.append(d)
+        if total is not None and len(todos) < total and not any(x["dia"] == f"{desde:%Y-%m-%d}" for x in incompletos):
+            incompletos.append({"dia": f"{desde:%Y-%m-%d}", "tipo": "todos los tipos", "total": total,
+                                "tomados": len(todos)})
         return todos
 
     # ------------------------------------------------------------------ cada documento
@@ -204,7 +222,7 @@ def es_pdf(datos: bytes) -> bool:
 
 # ------------------------------------------------------------------ leer el HTML
 def _filas_tr(html: str) -> list[str]:
-    return re.findall(r"<tr\b[^>]*>(.*?)</tr>", html or "", re.S | re.I)
+    return re.findall(r"<tr\b[^>]*>((?:(?!<tr\b).)*?)</tr>", html or "", re.S | re.I)   # las de más adentro
 
 
 def leer_filas(html: str) -> tuple[list[dict], int, int | None]:
@@ -237,7 +255,9 @@ def leer_filas(html: str) -> tuple[list[dict], int, int | None]:
         ident = chk.group(1) if chk else (q.get("verrad") or [""])[0]
         if not ident:
             continue
-        mf = re.search(r"(\d{4}-\d{2}-\d{2})(?:\s+(\d{2}:\d{2}(?::\d{2})?))?", " ".join(celdas))
+        patron = r"(\d{4}-\d{2}-\d{2})(?:\s+(\d{2}:\d{2}(?::\d{2})?))?"
+        a = re.search(r"<a\b[^>]*verradicado\.php[^>]*>(.*?)</a>", tr, re.S | re.I)
+        mf = re.search(patron, _txt(a.group(1)) if a else "") or re.search(patron, " ".join(celdas))
         docs.append({"id": ident, "carpeta": (q.get("carpeta") or [""])[0],
                      "para": col("PARA", "DESTINATARIO"), "de": col("DE", "REMITENTE"),
                      "asunto": col("ASUNTO"), "fecha": mf.group(1) if mf else "",

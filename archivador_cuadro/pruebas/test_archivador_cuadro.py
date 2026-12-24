@@ -59,7 +59,7 @@ class BandejaFalsa:
         # un día con 35 memorandos: el rango tiene que partirse hasta el día y luego por tipo
         self.docs += [{"id": str(500 + i), "fecha": "2099-01-20", "asunto": f"Mesa de trabajo con dirigentes {i}",
                        "tipo": "3" if i < 25 else "1", "numero": f"IMI-GOB-2099-{100 + i:04d}-M"} for i in range(35)]
-        self.pedidos = []
+        self.pedidos, self.viva = [], True
         from test_navegadores import QuipuxFalso
         self.q = QuipuxFalso()
 
@@ -68,7 +68,7 @@ class BandejaFalsa:
             return {"carpeta": "81", "txt_fecha_desde": "2099-03-01", "txt_fecha_hasta": "2099-03-31",
                     "estado": "", "busqRadicados": "", "tipoLectura": "", "slc_tarea_estado": "", "radi_tipo": "",
                     "tipoanio": "", "__texto": f"Bandeja: {self.bandeja} (12)",
-                    "__url": "https://docs3.ibarra.gob.ec:8056/cuerpo.php",
+                    "__html": _lista(self.docs[:3], 1, 3), "__url": "https://docs3.ibarra.gob.ec:8056/cuerpo.php",
                     "__top": "https://docs3.ibarra.gob.ec:8056/index_frames.php"}
         m = re.search(r"\)\((\".*?\"),\s*(\".*?\"),\s*(null|\".*?\"),\s*(true|false)\)\s*$", expr.strip(), re.S)
         if not m:
@@ -78,11 +78,15 @@ class BandejaFalsa:
         self.pedidos.append(url)
         assert url.startswith("https://docs3.ibarra.gob.ec:8056/")
         if "cuerpo_paginador.php" in url:
+            if not self.viva:
+                return {"ok": True, "status": 200, "data": "<form>usuario y clave</form>"}
             q = dict(re.findall(r"[?&](\w+)=([^&]*)", url))
             assert q["carpeta"] == "81"
             sel = [d for d in self.docs if q["txt_fecha_desde"] <= d["fecha"] <= q["txt_fecha_hasta"]
                    and (not q.get("radi_tipo") or d["tipo"] == q["radi_tipo"])]
             return {"ok": True, "status": 200, "data": _lista(sel[:30], 2 if len(sel) > 30 else 1, len(sel))}
+        if url.endswith("busqueda/busqueda.php"):
+            return {"ok": True, "status": 200, "data": "txt_texto" if self.viva else "login"}
         if "anexos_lista.php" in url:
             assert metodo == "POST" and cuerpo.startswith("radi_nume=")
             ident = cuerpo.split("=")[1].split("&")[0]
@@ -218,7 +222,7 @@ def test_enviados_clasificar_bajar_y_armar(tmp_path):
     r = p.leer_enviados(q, t, hasta=dt.date(2099, 3, 31))
     assert r["total"] == 41 and r["nuevos"] == 41 and r["bandeja"] == "Enviados"
     assert len(r["incompletos"]) == 0              # 35 en un día: por tipo (25 + 10) entra todo
-    assert any("marzo" in a.lower() or "march" in a.lower() for a in t.avisos)
+    assert any("marzo de 2099" in a for a in t.avisos)
     assert nucleo.personas() == ["Compañera Ficticia"] and p.datos["leido"] == "2099-03-31"
     # leer otra vez no repite
     assert p.leer_enviados(q, t, hasta=dt.date(2099, 3, 31))["nuevos"] == 0
@@ -230,7 +234,7 @@ def test_enviados_clasificar_bajar_y_armar(tmp_path):
     varios = next(d for d in p.docs if d["asunto"] == "Entrega de documentos varios")
     mon = next(f.clave for f in nucleo.cargar_cuadro().de_unidad(GOB) if f.subserie == "Monitoreo normativo")
     p.corregir(varios["id"], mon)
-    assert nucleo.Proyecto("Compañera Ficticia").docs[-1]["corregido"] is True
+    assert next(d for d in nucleo.Proyecto("Compañera Ficticia").docs if d["id"] == varios["id"])["corregido"] is True
     # bajar: solo lo que corresponde (los «No corresponde» seguros no)
     r = p.descargar(q, t)
     assert r["errores"] == [] and r["bajados"] >= 39
@@ -243,14 +247,22 @@ def test_enviados_clasificar_bajar_y_armar(tmp_path):
     r = p.armar()
     dest = tmp_path / "ARCHIVO"
     carpeta = dest / GOB / "Gestión de Gobernabilidad" / "Resolución de conflictos sociales" / "2099"
-    assert [x.name for x in carpeta.iterdir()] == [
-        "2099-02-10 - IMI-GOB-2099-0003-O - Informe sobre el conflicto entre la comuna Ficticia y la hacienda"]
+    (una,) = carpeta.iterdir()
+    assert una.name.startswith("2099-02-10 - IMI-GOB-2099-0003-O - Inf") and len(list(una.iterdir())) == 2
     assert (dest / GOB / "Control y Seguimiento Institucional" / "Monitoreo normativo" / "2099").is_dir()
     assert not any("vacaciones" in str(x).lower() for x in dest.rglob("*"))
     wb = openpyxl.load_workbook(r["excel"])
     assert wb.sheetnames == ["RESUMEN", "INDICE", "NO_CORRESPONDE", "PENDIENTES", "DATOS"]
     assert wb["INDICE"].max_row - 1 == r["copiados"]
     assert any(c.value == "Solicitud de vacaciones" for c in wb["NO_CORRESPONDE"]["C"])
+    # si se corrige, la carpeta se pasa a la nueva subserie (no quedan dos copias)
+    p.corregir("102", mon)
+    r = p.armar()
+    assert r["movidos"] == 1 and not una.exists()
+    assert len(list(dest.rglob("IMI-GOB-2099-0003-O.pdf"))) == 1
+    p.corregir("102", NO_CORRESPONDE)
+    p.armar()
+    assert len(list((dest / nucleo.YA_NO).rglob("IMI-GOB-2099-0003-O.pdf"))) == 1
     assert [c.value for c in wb["RESUMEN"]["B"]][1:8][0] == "Resolución de conflictos sociales"
 
 
@@ -277,6 +289,102 @@ def test_dia_demasiado_lleno_queda_pendiente():
     docs = q.recorrer(info["params"], dt.date(2099, 1, 1), dt.date(2099, 1, 31), incompletos=inc)
     assert inc == [{"dia": "2099-01-20", "tipo": "Memorando", "total": 35, "tomados": 30}]
     assert len(docs) == 2 + 30 + 10            # 2 del mes + 30 memorandos (de 35) + 10 oficios
+
+
+def test_sesion_cerrada_no_se_toma_como_cero_documentos():
+    from app import nucleo
+    from piezas import quipux as Q
+    tab = BandejaFalsa()
+    p = nucleo.Proyecto("Persona Sesion", GOB, "", Q.URL, "2099-01-01")
+    q = nucleo.quipux_de(None, lambda: Q.Conexion(navegador=Nav(tab)))
+    tab.viva = False
+    with pytest.raises(Q.QuipuxError, match="sesión"):
+        p.leer_enviados(q, None, hasta=dt.date(2099, 3, 31))
+    assert not p.datos["leido"]
+    tab.viva = True
+    assert p.leer_enviados(q, None, hasta=dt.date(2099, 3, 31))["total"] == 41
+
+
+def _persona(nombre, tab, docs_extra=()):
+    from app import nucleo
+    from piezas import quipux as Q
+    tab.docs += list(docs_extra)
+    p = nucleo.Proyecto(nombre, GOB, "", Q.URL, "2099-01-01")
+    q = nucleo.quipux_de(None, lambda: Q.Conexion(navegador=Nav(tab)))
+    p.leer_enviados(q, None, hasta=dt.date(2099, 3, 31))
+    p.clasificar()
+    p.descargar(q)
+    return p, p.armar(), q
+
+
+def test_juntar_en_el_archivo_de_la_responsable():
+    import openpyxl
+    from app import nucleo
+    from piezas import quipux as Q
+    a, ra, qa = _persona("Compañera Ficticia", BandejaFalsa())
+    tab = BandejaFalsa()                                  # la jefa: uno en común (con otro id) y uno propio
+    comun = dict(tab.docs[2], id="7002")
+    tab.docs = [comun, {"id": "7001", "fecha": "2099-03-01", "asunto": "Plan de acción de gobernabilidad",
+                        "tipo": "3", "numero": "IMI-JEFA-2099-0001-M"}]
+    b, rb, _ = _persona("Jefa Ficticia", tab)
+    assert ra["copiados"] >= 39 and rb["copiados"] == 2
+    r = nucleo.juntar(None, [b.destino, a.destino], "Jefa Ficticia")
+    assert r["copiados"] == ra["copiados"] + 1 and r["repetidos"] == 1 and not r["perdidos"]
+    assert r["personas"] == ["Compañera Ficticia", "Jefa Ficticia"]
+    ws = openpyxl.load_workbook(r["excel"])["INDICE"]
+    por = {f[2]: f[5] for f in ws.iter_rows(min_row=2, values_only=True)}
+    assert por["IMI-GOB-2099-0003-O"] == "Jefa Ficticia y Compañera Ficticia"
+    assert por["IMI-GOB-2099-0001-M"] == "Compañera Ficticia"
+    assert len(list(r["destino"].rglob("IMI-GOB-2099-0003-O.pdf"))) == 1
+    # otra vez solo con una: no se pierde ni se duplica nada; los archivos de cada una siguen
+    r2 = nucleo.juntar(None, [b.destino], "Jefa Ficticia")
+    assert r2["copiados"] == r["copiados"] and not r2["perdidos"]
+    assert len(list(r2["destino"].rglob("*.pdf"))) == len(list(r["destino"].rglob("*.pdf")))
+    assert list(a.destino.rglob("IMI-GOB-2099-0003-O.pdf"))
+    with pytest.raises(ValueError, match="no es un archivo armado"):
+        nucleo.leer_datos_archivo(a.dir)
+    # Quipux de la compañera abierto cuando toca otra persona: no se mezcla
+    otra = nucleo.Proyecto("Otra Persona", GOB, "", Q.URL, "2099-01-01")
+    with pytest.raises(Q.QuipuxError, match="Compañera Ficticia"):
+        otra.leer_enviados(qa, None, hasta=dt.date(2099, 3, 31))
+
+
+def test_nombres_largos_caben_en_windows(tmp_path):
+    from app import nucleo
+    c = nucleo.cargar_cuadro()
+    base = Path("/" + "x" * 75)
+    for f in c.de_unidad(GOB):
+        d = {"id": "1", "fecha": "2099-01-01", "numero": "IMI-DPCG-UGOB-2099-00001-M", "asunto": "a b " * 80,
+             "clase": f.clave}
+        assert len(str(nucleo.carpeta_de(d, base, c))) <= 215
+    assert nucleo.nombre_corto("a" * 200 + ".pdf", 40) == "a" * 36 + ".pdf"
+
+
+def test_ventana_cambiar_de_persona_no_mezcla(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    from app import ventana
+    w = ventana.Ventana()
+    monkeypatch.setattr(w, "aviso", lambda *a, **k: None)
+    w.c_persona.setCurrentText("Persona Uno")
+    w.e_destino.setText(str(tmp_path / "uno"))
+    assert w._hay_persona() and w.proyecto.datos["destino"] == str(tmp_path / "uno")
+    cerrados = []
+    monkeypatch.setattr(w, "_cerrar_navegador", lambda: cerrados.append(1))
+    w.c_persona.setCurrentText("Persona Dos")
+    assert w._hay_persona() and w.proyecto.persona == "Persona Dos"
+    assert w.proyecto.datos["destino"] == "" and cerrados            # ni su carpeta ni su Quipux
+    w.c_persona.setCurrentText("Persona Uno")
+    assert w._hay_persona() and w.proyecto.datos["destino"] == str(tmp_path / "uno")
+    assert w.tabs.count() == 6
+    from piezas import quipux as Q
+    perfiles = []
+    monkeypatch.setattr(Q, "Conexion", lambda url, perfil=None: perfiles.append(perfil))
+    for n in ("Persona Uno", "Persona Dos"):
+        w.c_persona.setCurrentText(n)
+        assert w._hay_persona()
+        w._conexion()()
+    assert len(set(perfiles)) == 2                                   # cada una con su propia ventana de Quipux
 
 
 def test_bloques_mensuales():
