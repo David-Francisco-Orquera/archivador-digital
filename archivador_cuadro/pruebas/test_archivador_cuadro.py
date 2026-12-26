@@ -692,3 +692,15 @@ def test_revisar_carpetas_y_copia_ordenada(tmp_path):
 def test_diagnostico():
     from app.ventana import diagnostico
     assert diagnostico(True) == 0
+
+
+def test_funciona_hasta_el_30_de_abril_de_2027(tmp_path):
+    """David 2026-12-26: «dejémoslo por el momento q funcione hasta abril»."""
+    from app import NOMBRE, ULTIMO_DIA
+    from piezas.caducidad import Caducidad
+    cad = Caducidad(NOMBRE, ULTIMO_DIA, sitios=[tmp_path / "estado.dat"])
+    assert cad.estado(dt.date(2026, 12, 31))["vigente"]
+    assert cad.estado(dt.date(2027, 4, 30))["vigente"]
+    vencido = cad.estado(dt.date(2027, 5, 1))
+    assert not vencido["vigente"] and vencido["motivo"] == "fecha"
+    assert "30/04/2027" in cad.mensaje(vencido)
