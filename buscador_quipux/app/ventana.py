@@ -7,8 +7,9 @@ import tempfile
 from pathlib import Path
 
 from PySide6.QtCore import QDate, Qt, QTimer
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDateEdit, QFormLayout, QGroupBox, QHBoxLayout,
-                               QHeaderView, QLabel, QLineEdit, QMenu, QPlainTextEdit, QSplitter, QTableWidget,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDateEdit, QDialog, QDialogButtonBox,
+                               QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu,
+                               QPlainTextEdit, QSplitter, QTableWidget,
                                QTableWidgetItem, QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
 
 from piezas import cierre, rutas
@@ -17,7 +18,7 @@ from piezas import ventana_qt as vq
 from piezas.caducidad import Caducidad
 from piezas.diagnostico import Diagnostico
 
-from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, historia, nucleo  # noqa: F401
+from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, historia, nucleo, temas  # noqa: F401
 
 rutas.NOMBRE = NOMBRE
 COLS = [("Fecha", "fecha"), ("Número", "numero"), ("Asunto", "asunto"), ("De (firma)", "de"), ("Para", "para"),
@@ -26,7 +27,79 @@ AYUDA = ("Escriba el tema (por ejemplo el nombre del proyecto, del barrio o de l
          "Se abre una ventana del navegador: entre ahí con SU usuario de Quipux (el programa no ve ni guarda la "
          "clave). Busca en la Búsqueda Avanzada de Quipux, en todas las áreas, año por año (Quipux no deja más de "
          "12 meses) y trae todas las páginas. Solo lee: no envía, no archiva ni cambia nada. En la pestaña «Resumen e "
-         "historia» sale de qué se habla, quién lleva el tema, quién lo tiene ahora y la historia de cada trámite.")
+         "historia» sale de qué se habla, quién lleva el tema, quién lo tiene ahora y la historia de cada trámite. Con "
+         "«Varios temas para un informe...» busca una lista de temas de una sola vez y arma un Excel por informe.")
+
+
+class DialogoTemas(QDialog):
+    """La lista de temas y las fechas para buscar todo de una vez (1.4)."""
+
+    def __init__(self, padre, url: str):
+        super().__init__(padre)
+        self.url = url
+        self.setWindowTitle("Varios temas para un informe")
+        self.resize(720, 560)
+        v = QVBoxLayout(self)
+        t = QLabel("Una línea por tema: el número del informe, una barra | y lo que se busca. Quipux busca la frase "
+                   "tal cual. Puede borrar o agregar líneas; la lista queda guardada.")
+        t.setWordWrap(True)
+        v.addWidget(t)
+        self.e_temas = QPlainTextEdit(temas.temas_guardados())
+        v.addWidget(self.e_temas, 1)
+        form = QFormLayout()
+        self.e_persona = QLineEdit()
+        self.e_persona.setPlaceholderText("opcional: nombre y apellido; trae lo que firma y lo que le llega")
+        form.addRow("Documentos de esta persona:", self.e_persona)
+        fila = QHBoxLayout()
+        self.f_desde = QDateEdit(QDate(2023, 1, 1))
+        self.f_hasta = QDateEdit(QDate.currentDate())
+        for f in (self.f_desde, self.f_hasta):
+            f.setCalendarPopup(True)
+            f.setDisplayFormat("dd/MM/yyyy")
+            f.dateChanged.connect(self._contar)
+            fila.addWidget(f)
+        fila.addStretch(1)
+        form.addRow("Desde / hasta:", fila)
+        v.addLayout(form)
+        self.c_nuevo = QCheckBox("Volver a buscar también los temas que ya terminó")
+        self.c_nuevo.toggled.connect(self._contar)
+        v.addWidget(self.c_nuevo)
+        self.l_cuanto = QLabel("")
+        self.l_cuanto.setWordWrap(True)
+        v.addWidget(self.l_cuanto)
+        self.botones = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        self.botones.button(QDialogButtonBox.StandardButton.Ok).setText("Buscar todo")
+        self.botones.button(QDialogButtonBox.StandardButton.Cancel).setText("Cancelar")
+        self.botones.accepted.connect(self.accept)
+        self.botones.rejected.connect(self.reject)
+        v.addWidget(self.botones)
+        self.e_temas.textChanged.connect(self._contar)
+        self.e_persona.textChanged.connect(self._contar)
+        self._contar()
+
+    def fechas(self) -> tuple[str, str]:
+        d, h = (f.date().toString("yyyy-MM-dd") for f in (self.f_desde, self.f_hasta))
+        return (d, h) if d <= h else (h, d)
+
+    def lista(self) -> tuple[list, list[str]]:
+        ts, malas = temas.leer_temas(self.e_temas.toPlainText())
+        nombre = " ".join(self.e_persona.text().split())
+        if len(nombre) >= 3:                       # va primero: suele ser lo más útil
+            inf = tuple(dict.fromkeys(i for t in ts for i in t.informes)) or ("1",)
+            ts = [temas.Tema(inf, de=nombre), temas.Tema(inf, para=nombre)] + ts
+        return ts, malas
+
+    def _contar(self, *_):
+        ts, malas = self.lista()
+        d, h = self.fechas()
+        faltan = ts if self.c_nuevo.isChecked() else temas.faltan(ts, d, h, self.url)
+        minutos = len(faltan) * len(Q.rangos_anuales(d, h))
+        t = f"{len(ts)} temas; faltan {len(faltan)}. Tarda unos {minutos} minutos o más. Puede detenerlo: lo " \
+            "terminado queda guardado y la próxima vez sigue con lo que falta."
+        if malas:
+            t += "\nNo entiendo estas líneas: " + " / ".join(malas[:4])
+        self.l_cuanto.setText(t)
+        self.botones.button(QDialogButtonBox.StandardButton.Ok).setEnabled(bool(ts) and not malas)
 
 
 def _texto(d: dict, campo: str) -> str:
@@ -47,6 +120,8 @@ class Ventana(vq.VentanaBase):
         self.url = Q.URL
         self._parcial: list[dict] | None = None
         self._ya_aviso_leido = False
+        self._informe_temas: dict | None = None   # resultado de «Varios temas» (cambia el Excel que se guarda)
+        self._deteniendo = False
         self.solo_ids: set | None = None          # «Ver sus documentos» de un trámite del resumen
         self._resumen: dict | None = None
         self._resumen_viejo = True
@@ -93,6 +168,8 @@ class Ventana(vq.VentanaBase):
         fila.addStretch(1)
         self.b_buscar = self.boton("Buscar en Quipux", self.buscar, fila,
                                    "Cada año tarda más o menos 1 minuto en la primera página (así es Quipux).")
+        self.b_temas = self.boton("Varios temas para un informe...", self.buscar_temas, fila,
+                                  "Busca una lista de temas con una sola entrada a Quipux y arma un Excel.")
         self.b_parar = self.boton("Detener", self.parar, fila)
         self.b_parar.setEnabled(False)
         form.addRow("Fechas:", fila)
@@ -226,15 +303,64 @@ class Ventana(vq.VentanaBase):
         self.estado.setText("Abriendo el navegador...")
         con = self._conexion()
         self.consulta, self.docs, self.recorridos, self.problemas = c, [], {}, []
-        self.solo_ids = None
-        self.e_filtro.clear()
-        self.mostrar()
-        self.b_buscar.setEnabled(False)
-        self.b_parar.setEnabled(True)
+        self._empezar()
         self.estado.setText(f"Entre a Quipux en la ventana del navegador. Luego busca {anios} año(s): "
                             f"~{anios} minuto(s) o más.")
         self.trabajo = self.en_segundo_plano(nucleo.buscar, con, c, al_avanzar=self._al_avanzar,
                                              al_terminar=self._listo, al_fallar=self._fallo)
+
+    def _empezar(self):
+        self.solo_ids, self._informe_temas, self._deteniendo = None, None, False
+        self.e_filtro.clear()
+        self.mostrar()
+        self.b_buscar.setEnabled(False)
+        self.b_temas.setEnabled(False)
+        self.b_parar.setEnabled(True)
+
+    def _acabar(self):
+        self._deteniendo = False
+        self.b_buscar.setEnabled(True)
+        self.b_temas.setEnabled(True)
+        self.b_parar.setEnabled(False)
+
+    def buscar_temas(self):
+        if self.ocupado():
+            return
+        dlg = DialogoTemas(self, (self.c_quipux.currentData() or Q.URL).rstrip("/") + "/")
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        temas.guardar_temas(dlg.e_temas.toPlainText())
+        lista, _ = dlg.lista()
+        desde, hasta = dlg.fechas()
+        con = self._conexion()
+        self.consulta = Q.Consulta(texto="informes", desde=desde, hasta=hasta)
+        self.docs, self.recorridos, self.problemas, self.ruta_busqueda = [], {}, [], None
+        self._empezar()
+        self.estado.setText("Entre a Quipux en la ventana del navegador. Luego busca los temas uno por uno.")
+        self.trabajo = self.en_segundo_plano(temas.buscar, nucleo.conectar, con, lista, desde, hasta,
+                                             al_avanzar=self._al_avanzar, de_nuevo=dlg.c_nuevo.isChecked(),
+                                             al_terminar=self._listo_temas, al_fallar=self._fallo)
+
+    def _listo_temas(self, r: dict):
+        self._parcial = None
+        self._acabar()
+        self.docs, self.problemas, self._informe_temas = r["documentos"], r["problemas"], r
+        self.ruta_busqueda = nucleo.guardar_busqueda(self.consulta, self.docs, self.problemas, r["url"])
+        self.mostrar()
+        if not self.docs:
+            return self.aviso("Quipux no encontró documentos con esos temas en esas fechas."
+                              + ("\n\n- " + "\n- ".join(self.problemas[:8]) if self.problemas else ""))
+        ruta = temas.guardar_excel(r, self._ruta_excel_temas())
+        msg = f"{len(self.docs)} documentos distintos.\n\nEl Excel quedó en:\n{ruta}"
+        if r["sin_hacer"]:
+            msg += ("\n\nFaltó buscar: " + "; ".join(r["sin_hacer"]) + ".\nVuelva a pulsar «Varios temas para un "
+                    "informe...» y «Buscar todo»: sigue con lo que falta.")
+        self.estado.setText(f"{len(self.docs)} documentos.")
+        self.aviso(msg)
+        self.abrir(ruta)
+
+    def _ruta_excel_temas(self) -> Path:
+        return rutas.carpeta_trabajo() / f"Quipux para informes - {dt.datetime.now():%Y-%m-%d %H%M}.xlsx"
 
     def _al_avanzar(self, docs, problemas):          # (desde el hilo) se muestra con el reloj
         self._parcial = list(docs)
@@ -243,16 +369,21 @@ class Ventana(vq.VentanaBase):
         if self._parcial is not None:
             self.docs, self._parcial = self._parcial, None
             self.mostrar()
+        if self._deteniendo and not self.ocupado():     # al detener, el hilo termina sin avisar «listo»
+            self._acabar()
+            self.trabajadores.clear()
+            self.barra.setVisible(False)
+            self.estado.setText(f"Detenido. {len(self.docs)} documentos hasta ahora; lo que terminó quedó guardado.")
 
     def parar(self):
         for t in self.trabajadores:
             t.parar = True
+        self._deteniendo = True
         self.estado.setText("Deteniendo... (termina la página que está pidiendo)")
 
     def _listo(self, r: dict):
         self._parcial = None
-        self.b_buscar.setEnabled(True)
-        self.b_parar.setEnabled(False)
+        self._acabar()
         self.docs, self.problemas = r["documentos"], r["problemas"]
         self.ruta_busqueda = Path(r["ruta"])
         self.mostrar()
@@ -266,8 +397,7 @@ class Ventana(vq.VentanaBase):
         self.aviso(msg)
 
     def _fallo(self, mensaje: str):
-        self.b_buscar.setEnabled(True)
-        self.b_parar.setEnabled(False)
+        self._acabar()
         self._refrescar_parcial()
         ultima = mensaje.strip().splitlines()[-1] if mensaje.strip() else mensaje
         self.error("No se pudo buscar en Quipux.\n\n" + ultima.split(": ", 1)[-1])
@@ -447,6 +577,8 @@ class Ventana(vq.VentanaBase):
     def guardar_excel(self):
         if not self.docs:
             return self.aviso("Primero busque algo.")
+        if self._informe_temas is not None:
+            return self.abrir(temas.guardar_excel(self._informe_temas, self._ruta_excel_temas()))
         nombre = rutas.nombre_archivo_seguro(self.consulta.nombre(), 60)
         ruta = rutas.carpeta_trabajo() / f"Quipux - {nombre} - {dt.datetime.now():%Y-%m-%d %H%M}.xlsx"
         self.abrir(nucleo.guardar_excel(self.consulta, self.vista or self.docs, self.recorridos, ruta, self.url))
@@ -470,7 +602,7 @@ class Ventana(vq.VentanaBase):
         c = d["consulta"]
         self.consulta, self.docs, self.recorridos = c, d.get("documentos") or [], d.get("recorridos") or {}
         self.problemas, self.ruta_busqueda = d.get("problemas") or [], p
-        self.solo_ids = None
+        self.solo_ids = self._informe_temas = None
         self.e_texto.setText(c.texto)
         self.e_numero.setText(c.numero)
         self.e_de.setText(c.remitente)
@@ -505,6 +637,10 @@ def diagnostico(silencioso: bool) -> int:
     c = Q.Consulta(texto="proyecto", desde="2099-01-01", hasta="2099-12-31")
     dg.prueba("Guardar Excel", lambda: nucleo.guardar_excel(c, docs or [], {}, tmp / "p.xlsx").exists())
     dg.prueba("Resumen e historia", lambda: "Persona Uno" in historia.como_texto(historia.resumen(docs or [])))
+    ts, malas = temas.leer_temas(temas.TEMAS_INICIALES)
+    r = {"documentos": temas.juntar([(ts[0], docs or [])]), "problemas": [], "sin_hacer": [], "temas": ts,
+         "cuantos": [(ts[0].nombre(), ts[0].informes, docs or [])], "desde": "2098-01-01", "hasta": "2099-12-31"}
+    dg.prueba("Varios temas para un informe", lambda: not malas and temas.guardar_excel(r, tmp / "t.xlsx").exists())
     dg.prueba("Carpeta de trabajo", lambda: str(rutas.carpeta_trabajo()))
     dg.prueba("Fecha de caducidad", lambda: ULTIMO_DIA)
     return dg.terminar(silencioso)

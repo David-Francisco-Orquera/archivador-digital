@@ -354,6 +354,9 @@ def buscar(s: Sesion, ruta: str, campos: dict, consulta: Consulta, aviso=lambda 
             if not otra:
                 break
             pagina += 1
+        else:                                          # se llegó a max_paginas y Quipux tenía más
+            problemas.append(f"{desde[:4]}: solo las primeras {max_paginas} páginas"
+                             + (f" ({len(vistos)} de {total} documentos)" if total else ""))
         if al_avanzar is not None:
             al_avanzar(ordenar(docs.values()), problemas)
     aviso(len(rangos), len(rangos), f"{len(docs)} documentos")
