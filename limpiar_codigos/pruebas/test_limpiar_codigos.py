@@ -141,7 +141,7 @@ def test_zips(h, esc):
     poner(esc, "davhid-roto.zip", b"no es un zip")
     r = buscar(h, esc)
     assert set(r) == {"algo-main.zip", "aaa.zip", "mezcla.zip", "raro.zip", "davhid.rar", "davhid-roto.zip"}
-    assert {n for n, x in r.items() if x.marcar} == {"algo-main.zip", "aaa.zip", "raro.zip"}
+    assert {n for n, x in r.items() if x.marcar} == {"algo-main.zip", "aaa.zip"} and r["raro.zip"].estado == nu.PROGRAMA
     assert r["mezcla.zip"].documentos == ["matriz.xlsx"]
 
 

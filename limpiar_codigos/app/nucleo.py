@@ -302,7 +302,7 @@ def mirar_zip(h: Huellas, ruta: str, raiz: str) -> Hallazgo | None:
             return Hallazgo(ruta, raiz, f"Programa en .zip: {programa}", REVISAR,
                             f"Tiene documentos adentro: {_lista(docs)}.", tam=tam, documentos=docs)
         return Hallazgo(ruta, raiz, f"Programa en .zip: {programa}", PROGRAMA,
-                        "Es el .zip de un programa tuyo, sin documentos de trabajo adentro.", True, tam=tam)
+                        "Márcalo solo si ya no lo usas.", tam=tam)
     suyos = iguales + cambiados
     if not suyos or (suyos < 3 and suyos < codigo / 2):
         return None
