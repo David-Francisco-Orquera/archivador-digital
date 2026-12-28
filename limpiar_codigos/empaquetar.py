@@ -43,4 +43,8 @@ if __name__ == "__main__":
     for sobra in ("opengl32sw.dll", "Qt6Pdf.dll", "Qt6Quick.dll", "Qt6Qml.dll", "Qt6QmlModels.dll", "Qt6QmlMeta.dll",
                   "Qt6QmlWorkerScript.dll", "Qt6VirtualKeyboard.dll", "Qt6OpenGL.dll"):
         (qt / sobra).unlink(missing_ok=True)
-    shutil.rmtree(qt / "translations", ignore_errors=True)
+    for carpeta in ("translations", "plugins/imageformats", "plugins/tls", "plugins/networkinformation"):
+        shutil.rmtree(qt / carpeta, ignore_errors=True)
+    for patron in ("libcrypto-3-x64.dll", "libssl-3-x64.dll", "qdirect2d.dll"):
+        for f in (app / "_internal").rglob(patron):
+            f.unlink()

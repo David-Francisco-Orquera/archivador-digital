@@ -50,6 +50,15 @@ jobs:
           Get-Content "$app\logs\diagnostico.txt"
           if ($p.ExitCode -ne 0) { exit 1 }
           if (Get-Process -Name $env:EXE -ErrorAction SilentlyContinue) { Write-Error "El .exe quedo abierto en segundo plano"; exit 1 }
+          # y abre la ventana de verdad (no solo el diagnostico)
+          Remove-Item Env:QT_QPA_PLATFORM
+          $p = Start-Process "$app\$env:EXE.exe" -PassThru
+          $titulo = ""
+          for ($i = 0; $i -lt 20 -and -not $titulo; $i++) { Start-Sleep 1; $p.Refresh(); $titulo = $p.MainWindowTitle }
+          "Ventana: $titulo"
+          if ($titulo -notlike "Limpiar mis codigos 1*") { Get-Content "$app\logs\*"; Stop-Process -Id $p.Id; exit 1 }
+          $p.CloseMainWindow() | Out-Null
+          if (-not $p.WaitForExit(10000)) { Write-Error "La ventana no se cerro"; exit 1 }
           Remove-Item "$app\logs\*" -Force
       - name: Dejar el paquete en el repo privado de descargas (rama limpiar-codigos-armado)
         shell: pwsh
