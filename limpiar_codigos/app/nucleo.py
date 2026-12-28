@@ -683,6 +683,13 @@ def a_papelera(ruta: str) -> None:
         raise OSError("tiene nombres demasiado largos para la Papelera")
     if en_uso(ruta):
         raise OSError("está abierto en otro programa")
+    if os.path.isdir(largo(ruta)):       # los archivos de .git son de solo lectura y Windows no los manda en silencio
+        for r, _t, _f in archivos_de(ruta):
+            try:
+                if not os.path.islink(largo(r)) and not os.stat(largo(r)).st_mode & stat.S_IWRITE:
+                    os.chmod(largo(r), stat.S_IWRITE | stat.S_IREAD)
+            except OSError:
+                pass
 
     class SHFILEOPSTRUCTW(ctypes.Structure):
         _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT), ("pFrom", ctypes.c_void_p),
