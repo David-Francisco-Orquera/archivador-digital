@@ -1429,6 +1429,18 @@ def _decidirPdf(ent: EntradaIndice, ped: Pedido, origen: Path, buscador: "Buscad
     return ("paginas" if u.seguro else "paginas?"), u.paginas, obs
 
 
+def _hojasMarcadas(ent: EntradaIndice, origen: Path, buscador: "Buscador", convenio: str, memoria):
+    """Las hojas que David marcó en el visor de la revisión («Solo esta hoja»): (hojas, obs) o None."""
+    from salida.extraer_documento import rangoTexto
+    n = _paginas(origen, buscador.npags) or 0
+    hojas = [h for h in memoria.hojasElegidas(convenio, ent.documento, origen,
+                                              lambda x: _huella(x, buscador.huellas)) if h < n]
+    if not hojas or len(hojas) == n:
+        return None
+    return hojas, (f"Solo la hoja {rangoTexto(hojas)}" if len(hojas) == 1 else
+                   f"Solo las hojas {rangoTexto(hojas)}") + f" de {n} de «{origen.name}», como lo marcaste."
+
+
 def _hojasDelElegido(ent: EntradaIndice, origen: Path, buscador: "Buscador",
                      lector: LectorGrandes, convenio: str):
     """El usuario eligió un PDF grande para la fila: si adentro se ubica con seguridad el
@@ -2440,7 +2452,8 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
             elif origen.suffix.lower() == ".pdf" and origen in suyos:
                 # «Usar este» sobre un expediente grande: va solo el documento, no las 174 hojas
                 # (caso David 2026-12-22, comprobante CE 2021/0116 en la hoja 1 del PDF de 179-…)
-                hojas_e = _hojasDelElegido(ent, origen, buscador, lector, convenio)
+                hojas_e = _hojasMarcadas(ent, origen, buscador, convenio, memoria) or \
+                    _hojasDelElegido(ent, origen, buscador, lector, convenio)
                 if hojas_e:
                     paginas, extra = hojas_e
                     estado = EXTRAIDO

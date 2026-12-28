@@ -25,6 +25,7 @@ ARCHIVO = "memoria_entrega.json"
 SI, NO, USAR = "si", "no", "usar"
 PARTE = "parte"           # otro archivo del MISMO documento (está partido; David 2026-12-23)
 PARTES = "partes"
+HOJAS = "hojas"           # del archivo elegido, solo esas hojas (0-based; David 2026-12-28)
 NO_APLICA = "no_aplica"   # el convenio no prevé ese documento (David 2026-12-22, acta del 013-PSM-2023)
 CLASE = "clase"           # qué es la fila: CITA o una clase de documento (David 2026-12-28)
 CITA = "cita"
@@ -229,17 +230,52 @@ class MemoriaEntrega:
                 f[PARTES] = [r for r in f.get(PARTES, []) if not mismo(r)] + [reg]
             f[NO] = [r for r in f.get(NO, []) if not mismo(r)]
             self._yaNoEsCita(f)
+            f.pop(NO_APLICA, None)
         elif accion == USAR:
             f[USAR] = reg
             f.pop(PARTES, None)
             f[NO] = [r for r in f.get(NO, []) if not mismo(r)]
             self._aprenderAlias(codigos_fila, archivo.name)
             self._yaNoEsCita(f)
+            f.pop(NO_APLICA, None)
         else:
             raise ValueError(accion)
         for k in (NO, PARTES):
             if not f.get(k):
                 f.pop(k, None)
+
+    # -------------------------------------------- solo unas hojas del archivo (David 2026-12-28)
+    def _elegidos(self, convenio: str, documento: str) -> list[dict]:
+        f = self.fila(convenio, documento) or {}
+        return [r for r in [f.get(USAR), *f.get(PARTES, [])] if r]
+
+    def archivosElegidos(self, convenio: str, documento: str) -> list[Path]:
+        """Los archivos que David eligió para la fila y siguen en su lugar, en orden."""
+        return [Path(r["ruta"]) for r in self._elegidos(convenio, documento)
+                if r.get("ruta") and Path(r["ruta"]).is_file()]
+
+    def hojasElegidas(self, convenio: str, documento: str, p: Path, huella) -> list[int]:
+        """Las hojas (0-based) de ese archivo que David eligió; [] = el archivo entero."""
+        return next((list(r.get(HOJAS) or []) for r in self._elegidos(convenio, documento)
+                     if self._mismo(r, p, huella)), [])
+
+    def elegirHojas(self, convenio: str, documento: str, p: Path, huella, hojas: list[int],
+                    codigos_fila: list[str] = ()) -> None:
+        """De ese archivo se entregan solo esas hojas ([] = todo). Si la fila aún no tenía elegido
+        ese archivo, queda elegido."""
+        reg = next((r for r in self._elegidos(convenio, documento) if self._mismo(r, p, huella)), None)
+        if reg is None:
+            if not hojas:
+                return
+            self.decidir(convenio, documento, USAR, p, huella(p), codigos_fila)
+            reg = self.elegido(convenio, documento)
+        if hojas:
+            reg[HOJAS] = sorted(set(hojas))
+        else:
+            reg.pop(HOJAS, None)
+        f = self.fila(convenio, documento)
+        self._yaNoEsCita(f)
+        f.pop(NO_APLICA, None)
 
     def filasAgregadas(self, convenio: str) -> list[dict]:
         """[{"documento", "fecha", "agregada"}] filas que David agregó a mano para ese convenio."""
@@ -348,10 +384,16 @@ class MemoriaEntrega:
         if not f:
             return ""
         partes = []
+
+        def _cual(r: dict) -> str:
+            if not r.get(HOJAS):
+                return f"«{r['nombre']}»"
+            from salida.extraer_documento import rangoTexto
+            return f"«{r['nombre']}», solo hoja(s) {rangoTexto(r[HOJAS])}"
         if f.get(USAR):
-            partes.append(f"Elegiste «{f[USAR]['nombre']}» ({f[USAR]['fecha']}).")
+            partes.append(f"Elegiste {_cual(f[USAR])} ({f[USAR]['fecha']}).")
         if f.get(PARTES):
-            partes.append("Y además: " + ", ".join(f"«{r['nombre']}»" for r in f[PARTES]) + ".")
+            partes.append("Y además: " + ", ".join(map(_cual, f[PARTES])) + ".")
         if f.get(SI):
             partes.append(f"Confirmaste «{f[SI]['nombre']}» ({f[SI]['fecha']}).")
         if f.get(NO):
