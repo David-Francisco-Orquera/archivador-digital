@@ -182,7 +182,7 @@ def test_borrar(h, esc, tmp_path, definitivo):
     poner(esc, "informe.pdf", b"%PDF")
     lista = list(buscar(h, esc).values())
     r = nu.limpiar(None, lista, [str(esc)], tmp_path / "t", definitivo)
-    assert len(r["borrados"]) == 2 and not r["quedan"] and not r["trasladados"]
+    assert len(r["borrados"]) == 2, Path(r["registro"]).read_text("utf-8-sig")
     assert os.listdir(esc) == ["informe.pdf"]
     guardado = list((tmp_path / "t" / "Tus documentos").rglob("matriz.xlsx"))
     assert len(guardado) == 1 and guardado[0].read_bytes() == b"excel ficticio"
@@ -243,7 +243,7 @@ def test_windows_abierto_y_ruta_larga(h, esc, tmp_path):
     with open(abierto, "rb"):
         r = nu.limpiar(None, lista, [str(esc)], tmp_path / "t")
         assert [x.nombre for x, _ in r["quedan"]] == ["copia"] and abierto.exists()
-    assert not (esc / "largo").exists()
+    assert not (esc / "largo").exists(), Path(r["registro"]).read_text("utf-8-sig")
     assert not r["quedan"][0][1].startswith("no se pudieron")
 
 

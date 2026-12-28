@@ -644,6 +644,30 @@ def buscar(t, h: Huellas, raices: list[str], propia: str = "", saltar: list[str]
 
 # ------------------------------------------------------------------ borrar y trasladar
 
+def en_uso(ruta: str) -> bool:
+    """Algún archivo (de la carpeta) está abierto en otro programa que no deja borrarlo."""
+    if not ES_WINDOWS:
+        return False
+    import ctypes
+    from ctypes import wintypes
+    crear = ctypes.WinDLL("kernel32", use_last_error=True).CreateFileW
+    crear.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+                      wintypes.DWORD, wintypes.HANDLE]
+    crear.restype = wintypes.HANDLE
+    cerrar = ctypes.windll.kernel32.CloseHandle
+    cerrar.argtypes = [wintypes.HANDLE]
+    lista = [r for r, _t, _f in archivos_de(ruta)] if os.path.isdir(largo(ruta)) else [ruta]
+    for r in lista:
+        # permiso DELETE, compartiendo todo, sin seguir enlaces: 32 = lo tiene abierto otro programa
+        m = crear(largo(r), 0x00010000, 7, None, 3, 0x02200000, None)
+        if m is None or m == wintypes.HANDLE(-1).value:
+            if ctypes.get_last_error() in (32, 33):
+                return True
+        else:
+            cerrar(m)
+    return False
+
+
 def a_papelera(ruta: str) -> None:
     """A la Papelera de Windows (de herramientas/repetidos_motor.py). Lanza OSError si no se pudo."""
     if not ES_WINDOWS:
@@ -654,6 +678,11 @@ def a_papelera(ruta: str) -> None:
     unidad = os.path.splitdrive(ruta)[0]
     if unidad.startswith("\\\\") or ctypes.windll.kernel32.GetDriveTypeW(unidad + "\\") != 3:
         raise OSError("ese disco no tiene Papelera")
+    # con esto Windows se quedaría preguntando en una ventana: mejor saberlo antes
+    if max([len(ruta), *(len(r) for r, _t, _f in archivos_de(ruta))] if os.path.isdir(largo(ruta)) else [len(ruta)]) > 250:
+        raise OSError("tiene nombres demasiado largos para la Papelera")
+    if en_uso(ruta):
+        raise OSError("está abierto en otro programa")
 
     class SHFILEOPSTRUCTW(ctypes.Structure):
         _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT), ("pFrom", ctypes.c_void_p),
