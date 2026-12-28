@@ -131,3 +131,10 @@ __pycache__/
 /monitor_arbitraje/datos/
 /monitor_arbitraje/config.json
 /monitor_arbitraje/.env
+
+# Programa aparte "Limpiar mis codigos": solo el codigo (nunca huellas.bin, que sale de repos privados)
+!/limpiar_codigos/
+/limpiar_codigos/build*/
+/limpiar_codigos/dist*/
+/limpiar_codigos/logs/
+/limpiar_codigos/huellas.bin
