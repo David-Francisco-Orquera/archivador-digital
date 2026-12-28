@@ -93,7 +93,7 @@ def test_baja_pdf_y_anexos_y_no_repite(con):
     assert r["fichas"][0]["pdf"] and not [p for p in con.tab_falso.pedidos[antes:] if "anexos/" in p]
 
 
-def test_todo_lo_que_firma_una_persona_sin_anexos(con, monkeypatch):
+def test_lo_que_firma_una_persona_solo_lista_salvo_que_se_pida(con, monkeypatch):
     from app import bajar, nucleo
     from piezas import quipux as Q
     docs = _buscado(con)["documentos"]
@@ -101,6 +101,9 @@ def test_todo_lo_que_firma_una_persona_sin_anexos(con, monkeypatch):
     pedidas = []
     monkeypatch.setattr(Q, "buscar", lambda s, ruta, campos, c, **k: (pedidas.append(c), (docs[:5], []))[1])
     r = bajar.bajar(T(), nucleo.conectar, con, [docs[0]["numero"]], True, "Persona Uno", "2099-01-01", "2099-08-31")
+    assert len(r["fichas"]) == 1 and len(r["lista"]) == 5               # solo lo pedido; lo demás, en la lista
+    r = bajar.bajar(T(), nucleo.conectar, con, [docs[0]["numero"]], True, "Persona Uno", "2099-01-01", "2099-08-31",
+                    True)
     assert pedidas[0].remitente == "Persona Uno" and pedidas[0].hasta == "2099-08-31"
     assert len(r["fichas"]) == 3 and len(r["lista"]) == 5
     assert len(r["fichas"][0]["archivos"]) == 2 and all(len(f["archivos"]) == 1 for f in r["fichas"][1:])
@@ -149,7 +152,7 @@ def test_ventana_bajar(monkeypatch, tmp_path):
     assert not ok.isEnabled()
     d.e_numeros.setPlainText("IMI-X-2099-0001-M\nIMI-X-2099-0002-M")
     d.e_firma.setText("Persona Uno")
-    assert ok.isEnabled() and "2 documento" in d.l_cuanto.text() and "Persona Uno" in d.l_cuanto.text()
+    assert ok.isEnabled() and "la lista de lo que firma" in d.l_cuanto.text() and "2 documento" in d.l_cuanto.text() and "Persona Uno" in d.l_cuanto.text()
     avisos, abiertos = [], []
     monkeypatch.setattr(w, "abrir", abiertos.append)
     monkeypatch.setattr(w, "aviso", avisos.append)

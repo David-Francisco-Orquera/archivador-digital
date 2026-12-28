@@ -111,7 +111,7 @@ class DialogoBajar(QDialog):
         self.setWindowTitle("Bajar documentos de Quipux")
         self.resize(640, 560)
         v = QVBoxLayout(self)
-        t = QLabel("Pegue los números de los documentos (IMI-...). Baja el PDF de cada uno y arma un .zip listo para "
+        t = QLabel("Pegue los números de los documentos (IMI-...). Baja solo esos y arma un .zip listo para "
                    "enviar. Si se corta, al repetir sigue con lo que falta.\n"
                    "Ojo: Quipux marca como «leído» lo que se abre.")
         t.setWordWrap(True)
@@ -124,7 +124,7 @@ class DialogoBajar(QDialog):
         form = QFormLayout()
         self.e_firma = QLineEdit(firma)
         self.e_firma.setPlaceholderText("opcional: nombre y apellido")
-        form.addRow("Además, todo lo que firma:", self.e_firma)
+        form.addRow("Además, la lista de lo que firma:", self.e_firma)
         fila = QHBoxLayout()
         self.f_desde = QDateEdit(QDate(QDate.currentDate().year(), 1, 1))
         self.f_hasta = QDateEdit(QDate.currentDate())
@@ -135,6 +135,9 @@ class DialogoBajar(QDialog):
         fila.addStretch(1)
         form.addRow("Desde / hasta:", fila)
         v.addLayout(form)
+        self.c_pdf_firma = QCheckBox("Bajar también el PDF de todo lo que salga en esa lista (puede ser mucho)")
+        self.c_pdf_firma.toggled.connect(self._contar)
+        v.addWidget(self.c_pdf_firma)
         self.l_cuanto = QLabel("")
         v.addWidget(self.l_cuanto)
         self.botones = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
@@ -155,10 +158,12 @@ class DialogoBajar(QDialog):
         d, h = (f.date().toString("yyyy-MM-dd") for f in (self.f_desde, self.f_hasta))
         return (d, h) if d <= h else (h, d)
 
-    def _contar(self):
+    def _contar(self, *_):
         n = len(bajar.leer_numeros(self.e_numeros.toPlainText()))
-        self.l_cuanto.setText(f"{n} documento(s) de la lista" + (f" y todo lo que firma {self.firma()} en esas fechas "
-                                                                 "(solo el PDF, sin anexos)" if self.firma() else "") + ".")
+        t = f"Baja {n} documento(s)."
+        if self.firma():
+            t += f" Y trae {'el PDF' if self.c_pdf_firma.isChecked() else 'la lista'} de lo que firma {self.firma()}."
+        self.l_cuanto.setText(t)
         self.botones.button(QDialogButtonBox.StandardButton.Ok).setEnabled(bool(n or self.firma()))
 
 
@@ -421,7 +426,8 @@ class Ventana(vq.VentanaBase):
         self.estado.setText("Entre a Quipux en la ventana del navegador. Luego baja los documentos uno por uno.")
         self.trabajo = self.en_segundo_plano(bajar.bajar, nucleo.conectar, con,
                                              bajar.leer_numeros(dlg.e_numeros.toPlainText()), dlg.c_anexos.isChecked(),
-                                             dlg.firma(), desde, hasta, al_terminar=self._listo_bajar,
+                                             dlg.firma(), desde, hasta, dlg.c_pdf_firma.isChecked(),
+                                             al_terminar=self._listo_bajar,
                                              al_fallar=self._fallo)
 
     def _listo_bajar(self, r: dict):
@@ -433,6 +439,8 @@ class Ventana(vq.VentanaBase):
                 r["problemas"] + [f"No se encontró {n}" for n in r["sin"][:10]]))
         msg = f"{bien} documentos bajados.\n\nListo para enviar:\n" + "\n".join(z.name for z in r["zips"])
         malos = len(r["fichas"]) - bien
+        if r.get("lista"):
+            msg += f"\n\nEn LISTA.xlsx van también los {len(r['lista'])} documentos que firma esa persona."
         if malos or r["sin"] or r["faltan"]:
             msg += f"\n\nSin PDF: {malos}. No encontrados: {len(r['sin'])}. Faltan: {len(r['faltan'])}. El detalle va en " \
                    "LISTA.xlsx, dentro del .zip."

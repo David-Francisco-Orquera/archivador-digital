@@ -1,8 +1,9 @@
 """Bajar el PDF de varios documentos (y sus anexos) y dejarlos en un .zip (1.5), SIN ventana.
 
 David 28/12/2026: «hay alguna manera que descargues y veas y completes el informe» y «colocar alguna nueva función en
-buscador quipux en vez de batallar». La persona pega los números; si quiere, también todo lo que firma alguien entre
-dos fechas. Lo que ya bajó no se vuelve a pedir: si se corta, al repetir sigue con lo que falta."""
+buscador quipux en vez de batallar». «Solo lo que necesitamos, no todo lo que asomó en el
+Excel»: baja SOLO los números pegados. Aparte puede traer la LISTA (sin bajar nada) de lo que firma una persona entre
+dos fechas, o sus PDF si se marca. Lo que ya bajó no se vuelve a pedir: si se corta, al repetir sigue con lo que falta."""
 from __future__ import annotations
 
 import datetime as dt
@@ -118,9 +119,9 @@ def _hallar(t, con, numeros: list[str], avisar) -> tuple[list[dict], list[str]]:
 
 
 def bajar(t, conectar, con, numeros: list[str], con_anexos: bool = True, firma: str = "", desde: str = "",
-          hasta: str = "") -> dict:
-    """Baja los números pedidos (con sus anexos) y, si se da `firma`, el PDF de todo lo que firma esa persona entre
-    esas fechas (sin anexos). Devuelve {"fichas", "zips", "sin", "problemas", "lista"}."""
+          hasta: str = "", pdf_firma: bool = False) -> dict:
+    """Baja los números pedidos (con sus anexos). Si se da `firma`, trae la lista de lo que firma esa persona entre
+    esas fechas; con `pdf_firma` también baja esos PDF (sin anexos). Devuelve {"fichas", "zips", "sin", "problemas", "lista"}."""
     con = conectar(t, con)
     s = con.sesion
     s.parado = lambda: bool(t is not None and t.parar)
@@ -142,7 +143,7 @@ def bajar(t, conectar, con, numeros: list[str], con_anexos: bool = True, firma: 
             problemas += malos
             nucleo.guardar_busqueda(c, lista, malos, con.url)
             pedidos = {d["numero"] for d in docs}
-            trabajo += [(d, False) for d in lista if d["numero"] not in pedidos and "TEMP" not in d["numero"].upper()
+            trabajo += [(d, False) for d in lista if pdf_firma and d["numero"] not in pedidos and "TEMP" not in d["numero"].upper()
                         and not NO_BAJAR.search(d.get("estado", ""))]
         seguidos = 0
         for i, (d, anx) in enumerate(trabajo):
