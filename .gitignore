@@ -131,3 +131,7 @@ __pycache__/
 /monitor_arbitraje/datos/
 /monitor_arbitraje/config.json
 /monitor_arbitraje/.env
+!/buscador_quipux/
+/buscador_quipux/build*/
+/buscador_quipux/dist*/
+/buscador_quipux/logs/
