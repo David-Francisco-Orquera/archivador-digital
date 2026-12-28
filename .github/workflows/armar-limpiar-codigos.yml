@@ -56,10 +56,12 @@ jobs:
         env:
           TOKEN: ${{ secrets.DESCARGAS_TOKEN }}
         run: |
-          mkdir salida | Out-Null
+          $s = "$env:RUNNER_TEMP\entrega"
+          mkdir $s | Out-Null
           Set-Location "$env:CARPETA\dist_usb"
-          7z a -tzip -mx=7 "..\..\salida\$env:EXE.zip" $env:EXE | Out-Null
-          Set-Location ..\..\salida
+          7z a -tzip -mx=7 "$s\$env:EXE.zip" $env:EXE | Out-Null
+          Get-ChildItem -Recurse -File | Sort-Object Length -Descending | Select-Object -First 25 | ForEach-Object { "{0,8:N1} MB  {1}" -f ($_.Length / 1MB), $_.Name }
+          Set-Location $s
           "{0:N1} MB" -f ((Get-Item "$env:EXE.zip").Length / 1MB)
           git init -q -b limpiar-codigos-armado
           git add .
