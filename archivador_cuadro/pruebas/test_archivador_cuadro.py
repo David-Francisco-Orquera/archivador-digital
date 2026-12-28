@@ -499,6 +499,32 @@ def test_juntar_con_el_excel_abierto_sin_armar_y_con_usb_ausente(tmp_path, monke
     assert r["copiados"] == ra["copiados"] and [e["numero"] for e in r["errores"]] == ["IMI-GOB-2099-0003-O"]
 
 
+def test_volver_a_juntar_actualiza_lo_mismo():
+    import openpyxl
+    from app import nucleo
+    from app.clasificar import NO_CORRESPONDE
+    a, ra, _ = _persona("Compañera Ficticia", BandejaFalsa())
+    _jefa()
+    las_dos = ["Compañera Ficticia", "Jefa Ficticia"]
+    r1 = nucleo.trabajo_juntar(None, las_dos, [], "Jefa Ficticia")
+    a = nucleo.Proyecto("Compañera Ficticia")
+    mon = next(f for f in nucleo.cargar_cuadro().de_unidad(GOB) if f.subserie == "Monitoreo normativo")
+    a.corregir("102", mon.clave)                          # cambia de subserie
+    a.corregir("100", NO_CORRESPONDE)                     # ya no corresponde
+    r2 = nucleo.trabajo_juntar(None, las_dos, [], "Jefa Ficticia")
+    assert r2["excel"] == r1["excel"] and r2["copiados"] == r1["copiados"] - 1 and r2["quitados"] == 1
+    uni = r2["destino"]
+    (uno,) = uni.rglob("IMI-GOB-2099-0003-O.pdf")
+    assert "Monitoreo normativo" in str(uno)
+    (sale,) = uni.rglob("IMI-GOB-2099-0001-M.pdf")
+    assert nucleo.YA_NO in str(sale)
+    filas = list(openpyxl.load_workbook(r2["excel"])["INDICE"].iter_rows(min_row=2, values_only=True))
+    assert len(filas) == r2["copiados"] and all(f[7] and f[8] for f in filas)      # todos con serie y subserie
+    assert "IMI-GOB-2099-0001-M" not in {f[2] for f in filas} and {f[5] for f in filas} == set(las_dos)
+    a.corregir("100", mon.clave)                          # se arrepintió: vuelve
+    assert nucleo.trabajo_juntar(None, las_dos, [], "Jefa Ficticia")["copiados"] == r1["copiados"]
+
+
 def test_ventana_juntar_dice_donde_quedo(monkeypatch):
     """Con el trabajo en segundo plano de verdad: al terminar avisa y abre la carpeta y el Excel."""
     import threading

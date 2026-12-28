@@ -528,7 +528,9 @@ def guardar_datos_archivo(destino: Path, persona: str, unidad: str, docs: list[d
     p = Path(destino) / DATOS_ARCHIVO
     p.write_text(json.dumps({"persona": persona, "unidad": unidad, "docs": [
         {k: d[k] for k in CAMPOS_ARCHIVO if k in d} for d in docs if d.get("ubicacion")
-        and not (d.get("archivos_en") and d.get("clase") in (NO_CORRESPONDE, "", None))]},
+        and not (d.get("archivos_en") and d.get("clase") in (NO_CORRESPONDE, "", None))],
+        # los que la persona sacó: al volver a juntar salen también de lo de la unidad
+        "fuera": sorted({_num(d) for d in docs if d.get("clase") == NO_CORRESPONDE})},
         ensure_ascii=False, indent=0), encoding="utf-8")
     return p
 
@@ -637,7 +639,7 @@ def juntar(t, carpetas: list, responsable: str, destino: Path | None = None) -> 
     dos nombres en «Enviado por». Los archivos de cada persona quedan como están."""
     cuadro = cargar_cuadro()
     destino = Path(destino or carpeta_unidad(responsable))
-    unidades, por_num, repetidos, fuente = [], {}, 0, {}
+    unidades, por_num, repetidos, fuente, fuera = [], {}, 0, {}, set()
     antes = {}
     if (destino / DATOS_ARCHIVO).exists():
         antes = {_num(d): d for d in leer_datos_archivo(destino)["docs"]}
@@ -648,6 +650,7 @@ def juntar(t, carpetas: list, responsable: str, destino: Path | None = None) -> 
         datos = leer_datos_archivo(c)
         if datos.get("unidad") and datos["unidad"] not in unidades:
             unidades.append(datos["unidad"])
+        fuera |= set(datos.get("fuera") or [])
         for d in datos["docs"]:
             quien, k = d.get("enviado_por") or datos["persona"], _num(d)
             if k in por_num:
@@ -658,8 +661,15 @@ def juntar(t, carpetas: list, responsable: str, destino: Path | None = None) -> 
             fuente[k] = c / d["ubicacion"]
             por_num[k] = {**d, "enviado_por": quien}
     # lo juntado otras veces se conserva aunque hoy no se elija esa carpeta
+    # (salvo lo que ahora dicen que no corresponde: pasa a «_YA NO CORRESPONDE», no se borra)
+    quitados = 0
     for k, d in antes.items():
-        if k not in por_num:
+        if k not in por_num and k in fuera:
+            try:
+                quitados += _mover(destino / d["ubicacion"], destino / YA_NO / Path(d["ubicacion"]).name)
+            except OSError:                                # abierto: queda la carpeta, pero ya no en el índice
+                pass
+        elif k not in por_num:
             por_num[k], fuente[k] = d, destino / d["ubicacion"]
     docs, perdidos = list(por_num.values()), []
     for i, d in enumerate(docs):
@@ -684,7 +694,7 @@ def juntar(t, carpetas: list, responsable: str, destino: Path | None = None) -> 
         unidad = cuadro.direccion_de(unidad)
     guardar_datos_archivo(destino, responsable, unidad, docs)
     r["excel"] = hacer_excel(cuadro, unidad, docs, destino / "INDICE DE LA UNIDAD.xlsx", responsable)
-    r.update(repetidos=repetidos, perdidos=perdidos,
+    r.update(repetidos=repetidos, quitados=quitados, perdidos=perdidos,
              personas=sorted({x for d in docs for x in d["enviado_por"].split(" y ")}))
     return r
 

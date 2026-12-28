@@ -694,6 +694,8 @@ class Ventana(vq.VentanaBase):
             msg += f"\n{r['repetidos']} estaban en más de una persona y quedaron una sola vez."
         if r["perdidos"]:
             msg += f"\nOjo: no se encontraron los archivos de {len(r['perdidos'])}: {', '.join(r['perdidos'][:8])}."
+        if r["quitados"]:
+            msg += f"\n{r['quitados']} ya no corresponden: pasaron a la carpeta «{nucleo.YA_NO}»."
         if len(r["personas"]) == 1:
             msg += "\nOjo: solo hay lo de una persona. Falta hacer a la otra en esta computadora."
         msg += self._errores_de(r) + "".join(f"\n{x}" for x in r.get("avisos", []))
