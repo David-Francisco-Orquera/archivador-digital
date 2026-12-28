@@ -16,6 +16,7 @@ Qué es cada fila (David 2026-12-28): «Es una cita» o la clase de documento, p
 reprogramar las reglas. Lo elegido manda en el índice, en los estados y en la carpeta de entrega."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from PySide6.QtCore import Qt
@@ -44,8 +45,24 @@ FILTROS = (
 )
 
 
-def hojasComoImagen(ruta: Path, ancho: int, maximo: int = MAX_HOJAS_VISTA) -> tuple[list[QImage], int]:
-    """Dibuja las primeras hojas de un PDF (o la imagen) al ancho pedido. (imágenes, total de hojas)."""
+def hojasDeTexto(texto: str, total: int) -> list[int] | None:
+    """«3, 5-7» -> [2, 4, 5, 6]; vacío -> [] (todas); None si no se entiende o no existen."""
+    hojas: set[int] = set()
+    for t in filter(None, (x.strip() for x in re.split(r"[,;]|\by\b", texto or ""))):
+        m = re.fullmatch(r"(\d+)(?:\s*(?:-|–|a)\s*(\d+))?", t)
+        if not m:
+            return None
+        a, b = int(m.group(1)), int(m.group(2) or m.group(1))
+        if not 1 <= a <= b <= total:
+            return None
+        hojas.update(range(a - 1, b))
+    return sorted(hojas)
+
+
+def hojasComoImagen(ruta: Path, ancho: int, maximo: int = MAX_HOJAS_VISTA, desde: int = 0
+                    ) -> tuple[list[QImage], int]:
+    """Dibuja `maximo` hojas de un PDF desde la hoja `desde` (o la imagen) al ancho pedido.
+    (imágenes, total de hojas)."""
     ruta = Path(ruta)
     if ruta.suffix.lower() in _IMAGENES:
         img = QImage(str(ruta))
@@ -58,7 +75,7 @@ def hojasComoImagen(ruta: Path, ancho: int, maximo: int = MAX_HOJAS_VISTA) -> tu
     imagenes = []
     with fitz.open(str(ruta)) as doc:
         total = doc.page_count
-        for i in range(min(total, maximo)):
+        for i in range(desde, min(total, desde + maximo)):
             pag = doc[i]
             escala = max(0.3, min(3.0, ancho / max(1.0, pag.rect.width)))
             pm = pag.get_pixmap(matrix=fitz.Matrix(escala, escala), alpha=False)
@@ -91,6 +108,21 @@ class _ListaSinRueda(QComboBox):
 
     def wheelEvent(self, e):
         e.ignore()
+
+
+class _Pieza:
+    """Un archivo dibujado en el visor. `origen`: el archivo del que se sacan las hojas; `mapa`: a qué
+    hoja del origen corresponde cada una de las que se ven (None = las mismas)."""
+
+    def __init__(self, ruta: Path, titulo: str = "", origen: Path | None = None, mapa=None):
+        self.ruta, self.titulo = Path(ruta), titulo
+        self.origen, self.mapa = Path(origen) if origen else None, list(mapa) if mapa else None
+        self.total = self.dibujadas = 0
+        self.botones: dict[int, tuple] = {}     # hoja del origen -> (botón, marco)
+        self.elegidas: list[int] = []
+
+    def hoja(self, i: int) -> int:
+        return self.mapa[i] if self.mapa and i < len(self.mapa) else i
 
 
 class VistaEntrega(QDialog):
@@ -281,6 +313,28 @@ class VistaEntrega(QDialog):
         self.lbl_decidido.setStyleSheet("color:#1E6B34")
         dv.addWidget(self.lbl_decidido)
 
+        # solo unas hojas del archivo que se ve (David 2026-12-28)
+        self.fila_hojas = QWidget()
+        fh = QHBoxLayout(self.fila_hojas)
+        fh.setContentsMargins(0, 0, 0, 0)
+        fh.addWidget(QLabel("Hojas a entregar:"))
+        self.e_hojas = QLineEdit()
+        self.e_hojas.setPlaceholderText("todas (o escriba: 3, 5-7)")
+        self.e_hojas.setToolTip("Pulse «Solo esta hoja» sobre la hoja, o escriba los números y Enter.")
+        self.e_hojas.setMaximumWidth(240)
+        self.e_hojas.returnPressed.connect(self._hojasEscritas)
+        fh.addWidget(self.e_hojas)
+        self.b_todas = QPushButton("Todo el archivo")
+        self.b_todas.setAutoDefault(False)
+        self.b_todas.clicked.connect(lambda: self._elegirHojas(self._piezas[0], []) if self._piezas else None)
+        fh.addWidget(self.b_todas)
+        self.lbl_hojas = QLabel("")
+        self.lbl_hojas.setStyleSheet("color:#1E6B34")
+        fh.addWidget(self.lbl_hojas)
+        fh.addStretch()
+        dv.addWidget(self.fila_hojas)
+        self._piezas: list[_Pieza] = []
+
         self.lbl_archivo = QLabel("")
         self.lbl_archivo.setStyleSheet("color:#555")
         self.lbl_archivo.setWordWrap(True)
@@ -300,6 +354,10 @@ class VistaEntrega(QDialog):
 
         QShortcut(QKeySequence(Qt.Key_PageDown), self, activated=lambda: self._mover(1))
         QShortcut(QKeySequence(Qt.Key_PageUp), self, activated=lambda: self._mover(-1))
+        # Enter en una casilla no debe pulsar ningún botón (antes abría «Agregar documento…»)
+        for b in self.findChildren(QPushButton):
+            b.setAutoDefault(False)
+            b.setDefault(False)
         self._llenar()
 
     def irADocumento(self, resultado) -> None:
@@ -363,6 +421,8 @@ class VistaEntrega(QDialog):
 
     def _mostrar(self, fila: int):
         self._limpiarHojas()
+        self._piezas = []
+        self.fila_hojas.setVisible(False)
         x = self.visibles[fila] if 0 <= fila < len(self.visibles) else None
         for b in (self.b_abrir, self.b_carpeta, self.b_copiar):
             b.setEnabled(x is not None)
@@ -384,6 +444,8 @@ class VistaEntrega(QDialog):
             f"⚠ La fila del índice parece mal: {x.aviso}" if x.aviso else "", x.motivo, x.observacion) if t)
             or "Sin observaciones del programa.")
         self.e_comentario.setText(self._comentarios.get(id(x), ""))
+        if self._verElegidos(x):     # eligió un archivo y aún no lo aplica: se ve el elegido
+            return
         if not x.destino or not Path(x.destino).exists():
             self.lbl_archivo.setText("No hay archivo en la entrega para este documento."
                                      + (f" Se buscó: {x.pedido.nombre}" if x.pedido.nombre else ""))
@@ -392,36 +454,152 @@ class VistaEntrega(QDialog):
             if getattr(x, "candidatos", None):
                 self._verCandidato()
             return
-        self._dibujar(Path(x.destino))
+        origen = Path(x.origen) if x.origen and Path(x.origen).exists() else None
+        self._dibujar([_Pieza(Path(x.destino), origen=origen, mapa=x.hojas)])
 
-    def _dibujar(self, ruta: Path, titulo: str = ""):
+    def _verElegidos(self, x) -> bool:
+        """Dibuja lo que David eligió para la fila y todavía no aplica. False si no hay nada de eso."""
+        if self.memoria is None or id(x) not in self._decididos or \
+                self.memoria.clase(self.convenio, x.entrada.documento) == "cita":
+            return False
+        rutas = self.memoria.archivosElegidos(self.convenio, x.entrada.documento)
+        if not rutas or (x.origen and rutas == [Path(x.origen)] and x.hojas is None and x.destino
+                         and Path(x.destino).exists() and not self._hojasDe(x, rutas[0])):
+            return False
+        self._dibujar([_Pieza(r, "Elegido: " if len(rutas) == 1 else f"Elegido {n} de {len(rutas)}: ", r)
+                       for n, r in enumerate(rutas, 1)])
+        return True
+
+    def _hojasDe(self, x, ruta: Path) -> list[int]:
+        from salida.entrega import _huella
+        return self.memoria.hojasElegidas(self.convenio, x.entrada.documento, ruta, lambda p: _huella(p, {}))
+
+    def _dibujar(self, piezas: list[_Pieza]):
+        """Dibuja los archivos en el visor, cada hoja con su botón para quedarse solo con ella."""
         self._limpiarHojas()
+        self._piezas = piezas
+        x = self._actual()
+        textos = []
+        for z in piezas:
+            if self.memoria is not None and x is not None and z.origen is not None:
+                z.elegidas = self._hojasDe(x, z.origen)
+            textos.append(self._dibujarMas(z))
+        self.lbl_archivo.setText("\n".join(textos))
+        self.b_abrir.setEnabled(bool(piezas))
+        self.fila_hojas.setVisible(len(piezas) == 1 and bool(piezas[0].botones))
+        self._pintarHojas()
+        self.area.verticalScrollBar().setValue(0)
+
+    def _dibujarMas(self, z: _Pieza, antes_de: QWidget | None = None) -> str:
+        """Las siguientes hojas de ese archivo (al final, o en el lugar de «Ver más hojas»)."""
         ancho = max(400, self.area.viewport().width() - 40)
         try:
-            imagenes, total = hojasComoImagen(ruta, ancho)
+            imagenes, z.total = hojasComoImagen(z.ruta, ancho, desde=z.dibujadas)
         except Exception as e:  # PDF dañado o bloqueado: igual se puede abrir
-            imagenes, total = [], 0
-            self.lbl_archivo.setText(f"{titulo}{ruta.name} · no se pudo dibujar ({e}). Use «Abrir».")
-        else:
-            extra = (f" · se muestran las primeras {len(imagenes)}, use «Abrir» para ver todo"
-                     if total > len(imagenes) else "")
-            self.lbl_archivo.setText(f"{titulo}{ruta.name} · {total} hoja(s){extra}" if imagenes else
-                                     f"{titulo}{ruta.name} · sin vista previa para este tipo de "
-                                     "archivo. Use «Abrir».")
-        for n, img in enumerate(imagenes, 1):
-            et = QLabel(f"Hoja {n}")
+            return f"{z.titulo}{z.ruta.name} · no se pudo dibujar ({e}). Use «Abrir»."
+        if not imagenes:
+            return f"{z.titulo}{z.ruta.name} · sin vista previa para este tipo de archivo. Use «Abrir»."
+        lugar = self.hojas_v.indexOf(antes_de) if antes_de is not None else self.hojas_v.count()
+
+        def poner(w):
+            nonlocal lugar
+            self.hojas_v.insertWidget(lugar, w, 0, Qt.AlignHCenter)
+            lugar += 1
+        elegible = (self.memoria is not None and z.origen is not None and z.total > 1
+                    and z.ruta.suffix.lower() == ".pdf" and z.origen.suffix.lower() == ".pdf")
+        for i, img in enumerate(imagenes, z.dibujadas):
+            cab = QWidget()
+            ch = QHBoxLayout(cab)
+            ch.setContentsMargins(0, 6, 0, 0)
+            et = QLabel(f"Hoja {i + 1}" + (f" de {z.total}" if z.total > 1 else "")
+                        + (f" (es la hoja {z.hoja(i) + 1} de «{z.origen.name}»)" if z.mapa and z.origen else ""))
             et.setStyleSheet("color:white")
-            self.hojas_v.addWidget(et, 0, Qt.AlignHCenter)
+            ch.addWidget(et)
             lbl = QLabel()
             lbl.setPixmap(QPixmap.fromImage(img))
-            self.hojas_v.addWidget(lbl, 0, Qt.AlignHCenter)
-        self.area.verticalScrollBar().setValue(0)
+            if elegible:
+                b = QPushButton("")
+                b.setAutoDefault(False)
+                h = z.hoja(i)
+                b.clicked.connect(lambda _=False, z=z, h=h: self._alternarHoja(z, h))
+                ch.addWidget(b)
+                z.botones[h] = (b, lbl)
+            poner(cab)
+            poner(lbl)
+        z.dibujadas += len(imagenes)
+        if z.dibujadas < z.total:
+            mas = QPushButton(f"Ver más hojas ({z.dibujadas} de {z.total} a la vista)")
+            mas.setAutoDefault(False)
+            mas.clicked.connect(lambda _=False, z=z, b=mas: self._verMas(z, b))
+            poner(mas)
+        return f"{z.titulo}{z.ruta.name} · {z.total} hoja(s)"
+
+    def _verMas(self, z: _Pieza, boton: QPushButton) -> None:
+        self._dibujarMas(z, boton)
+        self.hojas_v.removeWidget(boton)
+        boton.hide()
+        boton.deleteLater()
+        self._pintarHojas()
+
+    # ------------------------------------------- solo unas hojas del archivo (David 2026-12-28)
+    def _pintarHojas(self) -> None:
+        """Botones, marco verde y texto según las hojas elegidas de cada archivo."""
+        from salida.extraer_documento import rangoTexto
+        for z in self._piezas:
+            for h, (b, marco) in z.botones.items():
+                si = h in z.elegidas
+                b.setText("✓ Se entrega (quitar)" if si else "Sumar esta hoja" if z.elegidas else "Solo esta hoja")
+                b.setStyleSheet("background:#1E6B34;color:white;font-weight:bold" if si else "")
+                marco.setStyleSheet("border:4px solid #2E7D32" if si else "")
+        z = self._piezas[0] if len(self._piezas) == 1 else None
+        if z is not None:
+            self.e_hojas.setText(rangoTexto(z.elegidas) if z.elegidas else "")
+            self.b_todas.setEnabled(bool(z.elegidas))
+            self.lbl_hojas.setText("")
+
+    def _alternarHoja(self, z: _Pieza, hoja: int) -> None:
+        self._elegirHojas(z, sorted(set(z.elegidas) ^ {hoja}))
+
+    def _hojasEscritas(self) -> None:
+        z = self._piezas[0] if len(self._piezas) == 1 else None
+        if z is None or z.origen is None:
+            return
+        import fitz
+        with fitz.open(str(z.origen)) as d:
+            total = d.page_count
+        hojas = hojasDeTexto(self.e_hojas.text(), total)
+        if hojas is None:
+            self.lbl_hojas.setText(f"⚠ Escriba números de hoja de 1 a {total}, por ejemplo: 3, 5-7")
+            return
+        self._elegirHojas(z, hojas)
+
+    def _elegirHojas(self, z: _Pieza, hojas: list[int]) -> None:
+        """Se guarda al momento; la fila queda con ese archivo y solo esas hojas ([] = todo)."""
+        x = self._actual()
+        if x is None or self.memoria is None or z.origen is None:
+            return
+        from salida.entrega import _huella
+        from salida.extraer_documento import preparar, rangoTexto
+        doc = x.entrada.documento
+        try:
+            self.memoria.elegirHojas(self.convenio, doc, z.origen, lambda p: _huella(p, {}), hojas,
+                                     preparar(doc, x.entrada.fecha, excluir=[self.convenio]).codigos)
+            ok = self.memoria.guardar()
+        except OSError as e:
+            self.lbl_decidido.setText(f"No se pudo guardar: {e}")
+            return
+        if not ok:
+            self.lbl_decidido.setText("No se pudo guardar la decisión (¿carpeta datos protegida?).")
+            return
+        z.elegidas = list(hojas)
+        self._anotar(x, f"solo hoja(s) {rangoTexto(hojas)} de «{z.origen.name}»" if hojas else
+                     f"todo «{z.origen.name}»")
+        self._pintarHojas()
 
     # ------------------------------------------------------------ botones
     def _abrirActual(self):
-        x = self._actual()
-        if x and x.destino and Path(x.destino).exists():
-            abrir(str(x.destino))
+        if self._piezas and self._piezas[0].ruta.exists():      # lo que se está viendo
+            abrir(str(self._piezas[0].ruta))
 
     def _mostrarEnCarpeta(self):
         x = self._actual()
@@ -496,10 +674,10 @@ class VistaEntrega(QDialog):
     def _verCandidato(self):
         c = self._candidato()
         if c is not None and Path(c.ruta).exists():
-            self._dibujar(Path(c.ruta), f"Parecido {self.c_cand.currentIndex() + 1}: ")
+            self._dibujar([_Pieza(Path(c.ruta), f"Parecido {self.c_cand.currentIndex() + 1}: ", Path(c.ruta))])
             self.lbl_archivo.setText(self.lbl_archivo.text() + " · " + "; ".join(c.motivos))
 
-    def _guardar(self, x, accion: str, archivo: Path, texto: str) -> bool:
+    def _guardar(self, x, accion: str, archivo: Path, texto: str, seguir: bool = True) -> bool:
         from salida.entrega import _huella
         from salida.extraer_documento import preparar
         try:
@@ -520,7 +698,7 @@ class VistaEntrega(QDialog):
                 f"⚠ Ojo: «{Path(archivo).name}» tiene el mismo contenido que el documento de la fila "
                 f"{otra.entrada.numero} ({otra.entrada.documento}). Si no era ese, elija otro archivo. "
                 + self.lbl_decidido.text())
-        else:
+        elif seguir:
             self._seguir(x)
         return True
 
@@ -538,7 +716,7 @@ class VistaEntrega(QDialog):
     def _seguir(self, x) -> None:
         """Sigue solo con el próximo documento (deja ver el ✓ un momento)."""
         from PySide6.QtCore import QTimer
-        QTimer.singleShot(500, lambda: self._actual() is x and self._mover(1))
+        QTimer.singleShot(500, self, lambda: self._actual() is x and self._mover(1))
 
     def _filaConEseArchivo(self, x, archivo: Path):
         """Otra fila de la entrega cuyo documento es ese mismo archivo (aunque se llame distinto)."""
@@ -621,9 +799,22 @@ class VistaEntrega(QDialog):
         inicio = str(self.carpeta.parent) if self.carpeta else ""
         rutas, _ = QFileDialog.getOpenFileNames(self, f"Archivo para: {x.entrada.documento[:80]}", inicio,
                                                 "Documentos (*.pdf *.docx *.xlsx *.jpg *.png);;Todos (*.*)")
-        if rutas and self._guardar(x, "usar", Path(rutas[0]), f"usar «{Path(rutas[0]).name}»"):
-            for r in rutas[1:]:
-                self._guardar(x, "parte", Path(r), f"usar {len(rutas)} archivos")
+        if rutas:
+            self._usarArchivos(x, [Path(r) for r in rutas])
+
+    def _usarArchivos(self, x, rutas: list[Path]) -> None:
+        """El archivo elegido (o varios, si está partido) se ve enseguida en el visor; no avanza sola,
+        para poder quedarse con una sola hoja."""
+        aviso = ""
+        for n, r in enumerate(rutas):
+            if not self._guardar(x, "parte" if n else "usar", r,
+                                 f"usar {len(rutas)} archivos" if n else f"usar «{r.name}»", seguir=False):
+                return
+            if self.lbl_decidido.text().startswith("⚠"):
+                aviso = self.lbl_decidido.text()
+        self._verElegidos(x)
+        if aviso:
+            self.lbl_decidido.setText(aviso)
 
     def _sumarParte(self):
         """Otro archivo del MISMO documento: se queda el que ya tiene la fila y se suma este."""
@@ -692,5 +883,6 @@ class VistaEntrega(QDialog):
                       and y.origen and Path(y.origen).exists()
                       and y.estado.startswith(("Copiado", "Extraído"))] + nuevas
         for r in dict.fromkeys(nuevas):
-            if not self._guardar(x, "parte", r, f"+ {', '.join(p.name for p in rutas)}"):
+            if not self._guardar(x, "parte", r, f"+ {', '.join(p.name for p in rutas)}", seguir=False):
                 return
+        self._verElegidos(x)
