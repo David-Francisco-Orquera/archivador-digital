@@ -34,15 +34,17 @@ def _uno(nombre: str) -> str:
     return n[0] if len(n) == 1 else ""
 
 
-def buscar_quipux(raiz: Path, t=None, saltar: tuple = ()) -> tuple[dict, dict]:
-    """-> ({número: {"ubicacion": carpeta relativa, "archivos_en": [nombres]}}, {número: [otros sitios]})."""
+def buscar_quipux(raiz: Path, t=None, saltar: tuple = (), cubiertas=(),
+                  textos: dict | None = None) -> tuple[dict, dict]:
+    """-> ({número: {"ubicacion": carpeta relativa, "archivos_en": [nombres]}}, {número: [otros sitios]}).
+    `cubiertas`: carpetas relativas que no hace falta mirar. `textos`: si se da, queda ahí el texto de cada archivo."""
     raiz = Path(raiz)
     carpetas = []
     for d, subs, nombres in os.walk(raiz):
         subs[:] = sorted(s for s in subs if s not in saltar)
         utiles = sorted(n for n in nombres if n.lower() not in SALTAR and not n.startswith(("~$", "_datos_archivo"))
                         and not (n.upper().startswith("INDICE ") and n.lower().endswith(".xlsx")))
-        if utiles:
+        if utiles and Path(d).relative_to(raiz).as_posix() not in cubiertas:
             carpetas.append((Path(d), utiles))
     total, i = sum(len(n) for _, n in carpetas), 0
     hallados: dict[str, dict] = {}
@@ -68,7 +70,10 @@ def buscar_quipux(raiz: Path, t=None, saltar: tuple = ()) -> tuple[dict, dict]:
             p = carpeta / n
             if p.suffix.lower() not in LEER:
                 continue
-            num = numero_encabezado(_texto_archivo(p)) or _uno(p.stem)
+            texto = _texto_archivo(p)
+            if textos is not None:
+                textos[p.relative_to(raiz).as_posix() if carpeta != raiz else f"./{n}"] = texto
+            num = numero_encabezado(texto) or _uno(p.stem)
             if num:
                 propios.append((num, n))
         if de_carpeta and any(num == de_carpeta for num, _ in propios):

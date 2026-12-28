@@ -621,11 +621,20 @@ def trabajo_juntar(t, nombres: list[str], carpetas: list, responsable: str) -> d
             avisos.append(f"De {p.persona} no se pudieron copiar {len(r['errores'])}: {r['errores'][0]['numero']}, "
                           f"{r['errores'][0]['error']}.")
         listas.append(p.destino)
-    for c in carpetas:
-        if (Path(c) / DATOS_ARCHIVO).exists():
-            listas.append(Path(c))
-        else:
-            avisos.append(f"No se encontró {c}. Si está en una USB, conéctela y vuelva a juntar.")
+    from .carpetas import leer, nombre_completo
+    conocidos, sin_ubicar = list(dict.fromkeys(nombres + personas() + [responsable])), 0
+    for c in carpetas:                                     # carpetas que ya existían: {"persona", "ruta"}
+        ruta = Path(c["ruta"])
+        if not ruta.is_dir():
+            avisos.append(f"No se encontró {ruta}. Si está en una USB, conéctela y vuelva a juntar.")
+            continue
+        datos = leer(ruta, nombre_completo(c["persona"], conocidos), t)
+        sin_ubicar += sum(1 for d in datos["docs"] if d.get("clase") not in cargar_cuadro().por_clave)
+        listas.append((ruta, datos))
+    if sin_ubicar:
+        avisos.append(f"{sin_ubicar} documentos no están en ninguna carpeta del cuadro y no se reconoció su subserie: "
+                      "salen en la hoja NO_CORRESPONDE. Si alguno sí va, póngalo en la carpeta de su subserie y vuelva "
+                      "a juntar.")
     if not listas:
         raise QuipuxError(" ".join(avisos) or "No hay nada para juntar.")
     r = juntar(t, listas, responsable)
@@ -644,10 +653,10 @@ def juntar(t, carpetas: list, responsable: str, destino: Path | None = None) -> 
     if (destino / DATOS_ARCHIVO).exists():
         antes = {_num(d): d for d in leer_datos_archivo(destino)["docs"]}
     for c in carpetas:
-        c = Path(c)
+        c, datos = c if isinstance(c, tuple) else (Path(c), None)       # (carpeta, documentos ya leídos)
         if c.resolve() == destino.resolve():
             continue
-        datos = leer_datos_archivo(c)
+        datos = datos or leer_datos_archivo(c)
         if datos.get("unidad") and datos["unidad"] not in unidades:
             unidades.append(datos["unidad"])
         fuera |= set(datos.get("fuera") or [])

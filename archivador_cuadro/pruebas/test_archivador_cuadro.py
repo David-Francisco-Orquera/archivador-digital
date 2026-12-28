@@ -476,7 +476,7 @@ def test_juntar_con_el_excel_abierto_sin_armar_y_con_usb_ausente(tmp_path, monke
     b, _, _ = _jefa()
     las_dos = ["Compañera Ficticia", "Jefa Ficticia"]
     shutil.rmtree(a.destino)                             # descargó pero no armó: se arma solo al juntar
-    r = nucleo.trabajo_juntar(None, las_dos, [tmp_path / "usb"], "Jefa Ficticia")
+    r = nucleo.trabajo_juntar(None, las_dos, [{"persona": "Otra", "ruta": str(tmp_path / "usb")}], "Jefa Ficticia")
     assert r["copiados"] == ra["copiados"] + 1 and any("USB" in x for x in r["avisos"])
     guardar = excel.guardar
 
@@ -523,6 +523,122 @@ def test_volver_a_juntar_actualiza_lo_mismo():
     assert "IMI-GOB-2099-0001-M" not in {f[2] for f in filas} and {f[5] for f in filas} == set(las_dos)
     a.corregir("100", mon.clave)                          # se arrepintió: vuelve
     assert nucleo.trabajo_juntar(None, las_dos, [], "Jefa Ficticia")["copiados"] == r1["copiados"]
+
+
+def _a_mano(raiz):
+    """«KARINA M» y «MARIA C» hechas a mano, sin registro del programa (nombres y documentos ficticios)."""
+    k = raiz / "KARINA M"
+    m = raiz / "MARIA C"
+    conflictos = k / "Gestión de Gobernabilidad" / "Resolución de conflictos sociales"
+    monitoreo = m / "05 Monitoreo normativo"
+    for d in (conflictos / "2098", monitoreo, m / "varios"):
+        d.mkdir(parents=True)
+    (conflictos / "2098" / "IMI-GOB-2098-0010-M.pdf").write_bytes(_pdf(
+        "Memorando Nro. IMI-GOB-2098-0010-M\nIbarra, 12 de marzo de 2098\nPARA: Persona Dos\nASUNTO: Informe ficticio"))
+    (conflictos / "acta firmada.pdf").write_bytes(_pdf("Acta de mediación ficticia"))
+    (conflictos / "acta firmada (copia).pdf").write_bytes((conflictos / "acta firmada.pdf").read_bytes())
+    (monitoreo / "IMI-GOB-2098-0020-O.pdf").write_bytes(_pdf("escaneado uno"))
+    (monitoreo / "copia IMI-GOB-2098-0010-M.pdf").write_bytes(_pdf("Memorando Nro. IMI-GOB-2098-0010-M"))
+    (m / "varios" / "solicitud de vacaciones.pdf").write_bytes(_pdf("vacaciones"))
+    return k, m
+
+
+def test_nombre_abreviado_de_la_carpeta():
+    from app.carpetas import misma_abreviada, nombre_completo
+    assert misma_abreviada("KARINA M", "Karina Moreta") and misma_abreviada("María C.", "MARIA JOSE CARRERA")
+    assert not misma_abreviada("KARINA M", "Maria Carrera") and not misma_abreviada("", "Karina")
+    assert nombre_completo("KARINA M", ["Karina Moreta", "Maria Carrera"]) == "Karina Moreta"
+    assert nombre_completo("KARINA M", ["Karina Moreta", "Karina Mora"]) == "KARINA M"       # dos posibles: no adivina
+
+
+def test_juntar_carpetas_que_ya_existen_hechas_a_mano(tmp_path):
+    import openpyxl
+    from app import carpetas, nucleo
+    raiz = tmp_path / "Archivo de la oficina"
+    k, m = _a_mano(raiz)
+    antes = _foto(raiz)
+    assert not nucleo.personas()                          # nadie ha entrado a Quipux en este programa
+    hall = carpetas.reconocer(raiz)
+    assert [x["persona"] for x in hall] == ["KARINA M", "MARIA C"]                   # eligió la de arriba: las dos
+    assert [x["ruta"] for x in carpetas.reconocer(k)] == [str(k)]                    # o cada una
+    r = nucleo.trabajo_juntar(None, [], hall, "Maria Carrera")
+    assert r["personas"] == ["KARINA M", "Maria Carrera"] and not r["perdidos"] and not r["errores"]
+    filas = {f[2].split()[0] if "SIN" not in f[2] else f[3]: f for f in
+             openpyxl.load_workbook(r["excel"])["INDICE"].iter_rows(min_row=2, values_only=True)}
+    assert set(filas) == {"IMI-GOB-2098-0010-M", "IMI-GOB-2098-0020-O", "acta firmada"} and r["copiados"] == 3
+    memo = filas["IMI-GOB-2098-0010-M"]
+    assert memo[1] == "2098-03-12" and memo[3] == "Informe ficticio" and memo[4] == "Persona Dos"
+    assert memo[5] == "KARINA M y Maria Carrera" and memo[8] == "Resolución de conflictos sociales"
+    assert filas["IMI-GOB-2098-0020-O"][5] == "Maria Carrera"
+    assert filas["IMI-GOB-2098-0020-O"][8] == "Monitoreo normativo"
+    noc = [f[2] for f in openpyxl.load_workbook(r["excel"])["NO_CORRESPONDE"].iter_rows(min_row=2, values_only=True)]
+    assert noc == ["solicitud de vacaciones"] and any("1 documentos no están" in x for x in r["avisos"])
+    assert _foto(raiz) == antes                           # sus carpetas no se tocan
+    # mueven uno de subserie y vuelven a juntar: se actualiza lo mismo
+    nuevo = m / "Estabilidad institucional"
+    nuevo.mkdir()
+    (m / "05 Monitoreo normativo" / "IMI-GOB-2098-0020-O.pdf").rename(nuevo / "IMI-GOB-2098-0020-O.pdf")
+    r2 = nucleo.trabajo_juntar(None, [], hall, "Maria Carrera")
+    (uno,) = r2["destino"].rglob("IMI-GOB-2098-0020-O.pdf")
+    assert "Estabilidad institucional" in str(uno) and r2["copiados"] == 3 and r2["excel"] == r["excel"]
+    with pytest.raises(ValueError, match="todo junto"):
+        carpetas.reconocer(r["destino"])
+
+
+def test_juntar_carpetas_del_programa_sin_lo_guardado(tmp_path):
+    """Se perdió lo guardado o son otra computadora: con las carpetas basta, aunque les cambien el nombre."""
+    import shutil
+    from app import carpetas, nucleo
+    a, ra, _ = _persona("Compañera Ficticia", BandejaFalsa())
+    b, _, _ = _jefa()
+    raiz = tmp_path / "Escritorio"
+    shutil.copytree(a.destino, raiz / "COMPAÑERA F")
+    shutil.copytree(b.destino, raiz / "JEFA F")
+    shutil.rmtree(nucleo.carpeta_personas())
+    hall = carpetas.reconocer(raiz)
+    assert [x["persona"] for x in hall] == ["Compañera Ficticia", "Jefa Ficticia"]
+    r = nucleo.trabajo_juntar(None, [], hall, "Jefa Ficticia")
+    assert r["copiados"] == ra["copiados"] + 1 and r["personas"] == ["Compañera Ficticia", "Jefa Ficticia"]
+    assert not r["avisos"] and not r["perdidos"]
+    # las que quedaron en la carpeta ARCHIVO del programa salen solas al abrir
+    assert [x["persona"] for x in carpetas.recordadas()] == ["Compañera Ficticia", "Jefa Ficticia"]
+    # si dentro cambiaron un documento de sitio, se encuentra por su número
+    (doc,) = (raiz / "COMPAÑERA F").rglob("2099-02-10 - IMI-GOB-2099-0003-O*")
+    otro = raiz / "COMPAÑERA F" / GOB / "Control y Seguimiento Institucional" / "Monitoreo normativo" / doc.name
+    shutil.move(doc, otro)
+    d = carpetas.leer(raiz / "COMPAÑERA F", "Compañera Ficticia")
+    x = next(d for d in d["docs"] if d["numero"] == "IMI-GOB-2099-0003-O")
+    assert x["clase"].endswith("Monitoreo normativo") and len(x["archivos_en"]) == 2
+    assert len(d["docs"]) == ra["copiados"]
+
+
+def test_ventana_agregar_carpetas_y_recordarlas(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication, QFileDialog
+    from app import ventana
+    app = QApplication.instance() or QApplication([])
+    raiz = tmp_path / "Archivo de la oficina"
+    _a_mano(raiz)
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *x, **k: str(raiz))
+    monkeypatch.setattr(ventana.Ventana, "aviso", lambda s, m: avisos.append(m))
+    monkeypatch.setattr(ventana.Ventana, "abrir", lambda s, x: abiertos.append(Path(x).name))
+    monkeypatch.setattr(ventana.Ventana, "en_segundo_plano",
+                        lambda s, f, *x, al_terminar=None, al_fallar=None: al_terminar(f(None, *x)))
+    avisos, abiertos = [], []
+    w = ventana.Ventana()
+    w.tabs.setCurrentIndex(5)
+    w._agregar_archivo()
+    assert w.lista.count() == 2 and "KARINA M" in avisos[0] and "MARIA C" in avisos[0]
+    w._agregar_archivo()
+    assert w.lista.count() == 2                           # no se repiten
+    w.close()
+    w = ventana.Ventana()                                 # se cierra y se vuelve a abrir: siguen ahí
+    w.tabs.setCurrentIndex(5)
+    assert w.lista.count() == 2
+    w.e_responsable.setText("Maria Carrera")
+    w.juntar()
+    assert abiertos == ["UNIDAD - Maria Carrera", "INDICE DE LA UNIDAD.xlsx"]
+    w.close()
+    app.processEvents()
 
 
 def test_ventana_juntar_dice_donde_quedo(monkeypatch):

@@ -16,7 +16,7 @@ from piezas import ventana_qt as vq
 from piezas.caducidad import Caducidad
 from piezas.diagnostico import Diagnostico
 
-from . import NOMBRE, ULTIMO_DIA, VERSION, nucleo
+from . import NOMBRE, ULTIMO_DIA, VERSION, carpetas, nucleo
 from .clasificar import NO_CORRESPONDE
 
 rutas.NOMBRE = NOMBRE
@@ -590,8 +590,9 @@ class Ventana(vq.VentanaBase):
                      "Lo más fácil: hacer a todas en la MISMA computadora (la de la responsable), una después de otra; "
                      "aquí salen solas y no hay que pasar archivos. Quite la marca a quien no sea de la unidad. Al juntar, el "
                      "programa pone al día las carpetas de cada una y abre el Excel «INDICE DE LA UNIDAD».\n"
-                     "Si la compañera trabajó en OTRA computadora: copie a una USB su carpeta del archivo (pestaña 4, "
-                     "«Abrir la carpeta del archivo») y aquí pulse «Agregar carpeta de otra computadora».")
+                     "¿Ya tienen sus carpetas hechas? Pulse «Agregar carpetas que ya existen» y elija la de cada persona, o la "
+                     "carpeta que tiene adentro las de todas. No hace falta volver a entrar a Quipux. También sirve con "
+                     "una USB. Esas carpetas no se tocan.")
         txt.setWordWrap(True)
         v.addWidget(txt)
         fila = QHBoxLayout()
@@ -609,7 +610,7 @@ class Ventana(vq.VentanaBase):
         self.lista = QListWidget()
         v.addWidget(self.lista, 1)
         fila = QHBoxLayout()
-        self.boton("Agregar carpeta de otra computadora...", self._agregar_archivo, fila)
+        self.boton("Agregar carpetas que ya existen...", self._agregar_archivo, fila)
         self.b_juntar = self.boton("Juntar en el archivo de la responsable", self.juntar, fila)
         self.boton("Abrir la carpeta con todo junto", self._abrir_unidad, fila)
         fila.addStretch(1)
@@ -642,35 +643,44 @@ class Ventana(vq.VentanaBase):
         return [(tuple(it.data(Qt.ItemDataRole.UserRole)), it.checkState() == Qt.CheckState.Checked) for it in its]
 
     def _llenar_lista(self):
-        """Las personas de esta computadora (al día) y las carpetas traídas de otra; se respetan las marcas."""
+        """Las personas de esta computadora (al día) y las carpetas elegidas (también otras veces); se respetan las
+        marcas."""
         antes = dict(self._en_lista())
         self.lista.clear()
         for x in nucleo.personas_para_juntar():
             clave = ("persona", x["persona"])
             self._poner_en_lista(f"{x['persona']} · {x['documentos']} documentos · en esta computadora", clave,
                                  antes.get(clave, True))
-        for clave, marcada in antes.items():
-            if clave[0] == "carpeta":
-                self._poner_carpeta(clave[1], marcada)
+        for x in carpetas.recordadas():
+            clave = ("carpeta", x["ruta"], x["persona"])
+            self._poner_carpeta(x["persona"], x["ruta"], antes.get(clave, x.get("marcada", True)))
 
-    def _poner_carpeta(self, ruta: str, marcada: bool = True):
-        try:
-            d = nucleo.leer_datos_archivo(ruta)
-            texto = f"{d['persona']} · {len(d['docs'])} documentos · {ruta}"
-        except ValueError:
-            texto = f"(no se encuentra ahora) {ruta}"
-        self._poner_en_lista(texto, ("carpeta", ruta), marcada)
+    def _poner_carpeta(self, persona: str, ruta: str, marcada: bool = True):
+        falta = "" if Path(ruta).is_dir() else "   (no se encuentra ahora)"
+        self._poner_en_lista(f"{persona} · carpeta que ya existe · {ruta}{falta}", ("carpeta", ruta, persona), marcada)
+
+    def _recordar_carpetas(self):
+        carpetas.recordar([{"persona": c[2], "ruta": c[1], "marcada": m} for c, m in self._en_lista()
+                           if c[0] == "carpeta"])
 
     def _agregar_archivo(self):
-        d = QFileDialog.getExistingDirectory(self, "Carpeta del archivo de la otra persona", str(rutas.documentos()))
+        d = QFileDialog.getExistingDirectory(self, "Carpeta de una persona, o la que tiene adentro las de todas",
+                                             str(rutas.documentos()))
         if not d:
             return
         try:
-            nucleo.leer_datos_archivo(d)
+            halladas = carpetas.reconocer(d)
         except ValueError as e:
             return self.aviso(str(e))
-        if ("carpeta", d) not in dict(self._en_lista()):
-            self._poner_carpeta(d)
+        if not halladas:
+            return self.aviso("En esa carpeta no hay documentos (PDF o Word).")
+        ya = {c[1] for c, _ in self._en_lista() if c[0] == "carpeta"}
+        for x in halladas:
+            if x["ruta"] not in ya:
+                self._poner_carpeta(x["persona"], x["ruta"])
+        self._recordar_carpetas()
+        self.aviso("Reconocí:\n" + "\n".join(f"• {x['persona']}: {x['archivos']} archivos" for x in halladas)
+                   + "\n\nEscriba el nombre de la responsable y pulse «Juntar».")
 
     def juntar(self):
         if self.ocupado():
@@ -678,13 +688,14 @@ class Ventana(vq.VentanaBase):
         quien = " ".join(self.e_responsable.text().split())
         if len(quien) < 3:
             return self.aviso("Escriba el nombre de la responsable.")
+        self._recordar_carpetas()
         elegidas = [clave for clave, marcada in self._en_lista() if marcada]
         if not elegidas:
             return self.aviso("Todavía no hay documentos para juntar. Primero lea los enviados y descárguelos con cada "
-                              "persona (pestañas 2 a 4), o agregue la carpeta de otra computadora.")
+                              "persona (pestañas 2 a 4), o agregue las carpetas que ya existen.")
         self._ocupar(True)
-        self.en_segundo_plano(nucleo.trabajo_juntar, [n for tipo, n in elegidas if tipo == "persona"],
-                              [c for tipo, c in elegidas if tipo == "carpeta"], quien,
+        self.en_segundo_plano(nucleo.trabajo_juntar, [c[1] for c in elegidas if c[0] == "persona"],
+                              [{"ruta": c[1], "persona": c[2]} for c in elegidas if c[0] == "carpeta"], quien,
                               al_terminar=self._juntado, al_fallar=self._fallo)
 
     def _juntado(self, r: dict):
