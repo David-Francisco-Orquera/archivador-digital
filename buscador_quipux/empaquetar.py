@@ -27,7 +27,9 @@ USO
    ~1 minuto). Va mostrando lo que encuentra.
 5. A la derecha: «Quién aparece más» (quién firma, a quién va, quién lo tiene ahora) = posibles responsables.
 6. «Ver quién lo tuvo (recorrido)»: quién se lo pasó a quién y qué comentó. Ojo: Quipux lo marca «leído».
-7. «Guardar en Excel»: documentos, personas, recorridos. Las búsquedas quedan en Documentos\{NOMBRE}.
+7. «Bajar documentos...»: pegue los números; baja el PDF y los anexos de cada uno y los deja en un .zip en
+   Documentos\\{NOMBRE}\\para enviar. Si se corta, al repetir sigue con lo que falta. Los marca «leído».
+8. «Guardar en Excel»: documentos, personas, recorridos. Las búsquedas quedan en Documentos\{NOMBRE}.
 
 Solo lee: no envía, no archiva, no reasigna ni cambia nada en Quipux.
 

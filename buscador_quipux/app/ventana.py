@@ -18,7 +18,7 @@ from piezas import ventana_qt as vq
 from piezas.caducidad import Caducidad
 from piezas.diagnostico import Diagnostico
 
-from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, historia, nucleo, temas  # noqa: F401
+from . import EXE, NOMBRE, ULTIMO_DIA, VERSION, bajar, historia, nucleo, temas  # noqa: F401
 
 rutas.NOMBRE = NOMBRE
 COLS = [("Fecha", "fecha"), ("Número", "numero"), ("Asunto", "asunto"), ("De (firma)", "de"), ("Para", "para"),
@@ -28,7 +28,8 @@ AYUDA = ("Escriba el tema (por ejemplo el nombre del proyecto, del barrio o de l
          "clave). Busca en la Búsqueda Avanzada de Quipux, en todas las áreas, año por año (Quipux no deja más de "
          "12 meses) y trae todas las páginas. Solo lee: no envía, no archiva ni cambia nada. En la pestaña «Resumen e "
          "historia» sale de qué se habla, quién lleva el tema, quién lo tiene ahora y la historia de cada trámite. Con "
-         "«Varios temas para un informe...» busca una lista de temas de una sola vez y arma un Excel por informe.")
+         "«Varios temas para un informe...» busca una lista de temas de una sola vez y arma un Excel por informe. Con "
+         "«Bajar documentos...» baja el PDF y los anexos de los números que pegue y arma un .zip.")
 
 
 class DialogoTemas(QDialog):
@@ -102,6 +103,65 @@ class DialogoTemas(QDialog):
         self.botones.button(QDialogButtonBox.StandardButton.Ok).setEnabled(bool(ts) and not malas)
 
 
+class DialogoBajar(QDialog):
+    """Qué documentos bajar (1.5): números pegados y, si se quiere, todo lo que firma una persona."""
+
+    def __init__(self, padre, numeros: list[str], firma: str = ""):
+        super().__init__(padre)
+        self.setWindowTitle("Bajar documentos de Quipux")
+        self.resize(640, 560)
+        v = QVBoxLayout(self)
+        t = QLabel("Pegue los números de los documentos (IMI-...). Baja el PDF de cada uno y arma un .zip listo para "
+                   "enviar. Si se corta, al repetir sigue con lo que falta.\n"
+                   "Ojo: Quipux marca como «leído» lo que se abre.")
+        t.setWordWrap(True)
+        v.addWidget(t)
+        self.e_numeros = QPlainTextEdit("\n".join(numeros))
+        v.addWidget(self.e_numeros, 1)
+        self.c_anexos = QCheckBox("Bajar también los anexos de estos documentos")
+        self.c_anexos.setChecked(True)
+        v.addWidget(self.c_anexos)
+        form = QFormLayout()
+        self.e_firma = QLineEdit(firma)
+        self.e_firma.setPlaceholderText("opcional: nombre y apellido")
+        form.addRow("Además, todo lo que firma:", self.e_firma)
+        fila = QHBoxLayout()
+        self.f_desde = QDateEdit(QDate(QDate.currentDate().year(), 1, 1))
+        self.f_hasta = QDateEdit(QDate.currentDate())
+        for f in (self.f_desde, self.f_hasta):
+            f.setCalendarPopup(True)
+            f.setDisplayFormat("dd/MM/yyyy")
+            fila.addWidget(f)
+        fila.addStretch(1)
+        form.addRow("Desde / hasta:", fila)
+        v.addLayout(form)
+        self.l_cuanto = QLabel("")
+        v.addWidget(self.l_cuanto)
+        self.botones = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        self.botones.button(QDialogButtonBox.StandardButton.Ok).setText("Bajar")
+        self.botones.button(QDialogButtonBox.StandardButton.Cancel).setText("Cancelar")
+        self.botones.accepted.connect(self.accept)
+        self.botones.rejected.connect(self.reject)
+        v.addWidget(self.botones)
+        self.e_numeros.textChanged.connect(self._contar)
+        self.e_firma.textChanged.connect(self._contar)
+        self._contar()
+
+    def firma(self) -> str:
+        n = " ".join(self.e_firma.text().split())
+        return n if len(n) >= 3 else ""
+
+    def fechas(self) -> tuple[str, str]:
+        d, h = (f.date().toString("yyyy-MM-dd") for f in (self.f_desde, self.f_hasta))
+        return (d, h) if d <= h else (h, d)
+
+    def _contar(self):
+        n = len(bajar.leer_numeros(self.e_numeros.toPlainText()))
+        self.l_cuanto.setText(f"{n} documento(s) de la lista" + (f" y todo lo que firma {self.firma()} en esas fechas "
+                                                                 "(solo el PDF, sin anexos)" if self.firma() else "") + ".")
+        self.botones.button(QDialogButtonBox.StandardButton.Ok).setEnabled(bool(n or self.firma()))
+
+
 def _texto(d: dict, campo: str) -> str:
     v = d.get(campo, "")
     return "; ".join(v) if isinstance(v, list) else str(v or "")
@@ -170,6 +230,8 @@ class Ventana(vq.VentanaBase):
                                    "Cada año tarda más o menos 1 minuto en la primera página (así es Quipux).")
         self.b_temas = self.boton("Varios temas para un informe...", self.buscar_temas, fila,
                                   "Busca una lista de temas con una sola entrada a Quipux y arma un Excel.")
+        self.b_bajar = self.boton("Bajar documentos...", self.bajar_documentos, fila,
+                                  "Baja el PDF y los anexos de los números que pegue y arma un .zip para enviar.")
         self.b_parar = self.boton("Detener", self.parar, fila)
         self.b_parar.setEnabled(False)
         form.addRow("Fechas:", fila)
@@ -315,12 +377,14 @@ class Ventana(vq.VentanaBase):
         self.mostrar()
         self.b_buscar.setEnabled(False)
         self.b_temas.setEnabled(False)
+        self.b_bajar.setEnabled(False)
         self.b_parar.setEnabled(True)
 
     def _acabar(self):
         self._deteniendo = False
         self.b_buscar.setEnabled(True)
         self.b_temas.setEnabled(True)
+        self.b_bajar.setEnabled(True)
         self.b_parar.setEnabled(False)
 
     def buscar_temas(self):
@@ -340,6 +404,42 @@ class Ventana(vq.VentanaBase):
         self.trabajo = self.en_segundo_plano(temas.buscar, nucleo.conectar, con, lista, desde, hasta,
                                              al_avanzar=self._al_avanzar, de_nuevo=dlg.c_nuevo.isChecked(),
                                              al_terminar=self._listo_temas, al_fallar=self._fallo)
+
+    # ------------------------------------------------------------------ bajar PDF y anexos
+    def bajar_documentos(self):
+        if self.ocupado():
+            return
+        dlg = DialogoBajar(self, [d["numero"] for d in self.elegidos() if d.get("numero")])
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        desde, hasta = dlg.fechas()
+        con = self._conexion()
+        self._deteniendo = False
+        for b in (self.b_buscar, self.b_temas, self.b_bajar):
+            b.setEnabled(False)
+        self.b_parar.setEnabled(True)
+        self.estado.setText("Entre a Quipux en la ventana del navegador. Luego baja los documentos uno por uno.")
+        self.trabajo = self.en_segundo_plano(bajar.bajar, nucleo.conectar, con,
+                                             bajar.leer_numeros(dlg.e_numeros.toPlainText()), dlg.c_anexos.isChecked(),
+                                             dlg.firma(), desde, hasta, al_terminar=self._listo_bajar,
+                                             al_fallar=self._fallo)
+
+    def _listo_bajar(self, r: dict):
+        self._acabar()
+        bien = sum(1 for f in r["fichas"] if f["pdf"])
+        self.estado.setText(f"{bien} documentos bajados.")
+        if not r["zips"]:
+            return self.aviso("No se bajó ningún documento.\n\n- " + "\n- ".join(
+                r["problemas"] + [f"No se encontró {n}" for n in r["sin"][:10]]))
+        msg = f"{bien} documentos bajados.\n\nListo para enviar:\n" + "\n".join(z.name for z in r["zips"])
+        malos = len(r["fichas"]) - bien
+        if malos or r["sin"] or r["faltan"]:
+            msg += f"\n\nSin PDF: {malos}. No encontrados: {len(r['sin'])}. Faltan: {len(r['faltan'])}. El detalle va en " \
+                   "LISTA.xlsx, dentro del .zip."
+        if r["problemas"]:
+            msg += "\n\n- " + "\n- ".join(r["problemas"][:5])
+        self.aviso(msg)
+        self.abrir(r["zips"][0].parent)
 
     def _listo_temas(self, r: dict):
         self._parcial = None
@@ -641,6 +741,8 @@ def diagnostico(silencioso: bool) -> int:
     r = {"documentos": temas.juntar([(ts[0], docs or [])]), "problemas": [], "sin_hacer": [], "temas": ts,
          "cuantos": [(ts[0].nombre(), ts[0].informes, docs or [])], "desde": "2098-01-01", "hasta": "2099-12-31"}
     dg.prueba("Varios temas para un informe", lambda: not malas and temas.guardar_excel(r, tmp / "t.xlsx").exists())
+    dg.prueba("Números para bajar", lambda: bajar.leer_numeros("ver IMI-X-2099-0001-M, imi-x-2099-0001-m") ==
+              ["IMI-X-2099-0001-M"])
     dg.prueba("Carpeta de trabajo", lambda: str(rutas.carpeta_trabajo()))
     dg.prueba("Fecha de caducidad", lambda: ULTIMO_DIA)
     return dg.terminar(silencioso)

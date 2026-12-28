@@ -10,6 +10,8 @@ Salió de MatrizPP 3.42-3.45 (app/quipux_web.py), probado en el Quipux real con 
   - La 1.ª página de cada búsqueda tarda ~60-80 s en el Quipux real (las demás < 1 s).
   - txt_texto busca en el asunto Y en el texto del documento.
   - Si se piden muchas cosas seguidas Quipux responde «Se están recibiendo muchas peticiones»: se espera y reintenta.
+  - PDF y anexos: los mismos pedidos que hace la pantalla del documento (anexos/anexos_lista.php por POST y
+    anexos/anexos_descargar_archivo.php), tomados del «Archivador Quipux» v0.10 que David ya usaba con su Quipux.
   - Leer la LISTA no marca nada. Abrir un documento (verradicado.php, su recorrido) lo marca como «leído».
 No envía, no archiva, no reasigna ni cambia nada en Quipux.
 
@@ -21,6 +23,7 @@ Uso:
 """
 from __future__ import annotations
 
+import base64
 import datetime as dt
 import html as H
 import json
@@ -29,7 +32,7 @@ import time
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import quote, urlencode, urlparse
+from urllib.parse import quote, unquote, urlencode, urlparse
 
 QUIPUX = {"Quipux docs3 (principal)": "https://docs3.ibarra.gob.ec:8056/",
           "Quipux docs1": "https://docs1.ibarra.gob.ec:8054/"}
@@ -39,6 +42,7 @@ PAUSA = 0.6
 ESPERA_BLOQUEO = 25
 FRASE_BLOQUEO = "muchas peticiones"
 ESPERA_RESPUESTA = 300
+MAX_ARCHIVO = 12 * 1024 * 1024      # un anexo más grande que esto no se baja (se anota)
 
 JS_PEDIR = r"""
 (async (ruta) => {
@@ -48,6 +52,29 @@ JS_PEDIR = r"""
   let cs = (ct.match(/charset=([^;]+)/i) || [null, 'utf-8'])[1].trim(), txt;
   try { txt = new TextDecoder(cs).decode(buf); } catch (e) { txt = new TextDecoder('utf-8').decode(buf); }
   return {ok: r.ok, status: r.status, url: r.url, data: txt};
+})(%s)
+"""
+
+# formulario = null (GET) o el cuerpo de un POST; binario = el archivo en base64 (si no pasa del máximo)
+JS_ENVIAR = r"""
+(async (ruta, formulario, binario, maximo) => {
+  const o = {credentials: 'include'};
+  if (formulario !== null) { o.method = 'POST'; o.body = formulario;
+    o.headers = {'Content-Type': 'application/x-www-form-urlencoded'}; }
+  const r = await fetch(ruta, o);
+  const ct = r.headers.get('content-type') || '', cd = r.headers.get('content-disposition') || '';
+  const s0 = {ok: r.ok, status: r.status, url: r.url, ct: ct, cd: cd};
+  if (binario && Number(r.headers.get('content-length') || 0) > maximo) return {...s0, grande: true, data: ''};
+  const buf = new Uint8Array(await r.arrayBuffer());
+  if (binario) {
+    if (buf.length > maximo) return {...s0, grande: true, data: ''};
+    let s = ''; const paso = 0x8000;
+    for (let i = 0; i < buf.length; i += paso) s += String.fromCharCode.apply(null, buf.subarray(i, i + paso));
+    return {...s0, data: btoa(s)};
+  }
+  let cs = (ct.match(/charset=([^;]+)/i) || [null, 'utf-8'])[1].trim(), txt;
+  try { txt = new TextDecoder(cs).decode(buf); } catch (e) { txt = new TextDecoder('utf-8').decode(buf); }
+  return {...s0, data: txt};
 })(%s)
 """
 
@@ -182,6 +209,20 @@ def leer_recorrido(html: str) -> list[dict]:
     return out
 
 
+def leer_anexos(html: str) -> list[dict]:
+    """La lista de anexos de un documento (anexos_lista.php): [{"codigo", "nombre", "tipo"}]."""
+    out = []
+    for m in re.finditer(r"<tr[^>]*\bid=['\"]?tr_anexo_(?!detalle_)([^'\"\s>]+)[^>]*>(.*?)(?=<tr[^>]*\bid=['\"]?tr_anexo_|$)",
+                         html or "", re.S | re.I):
+        cuerpo = m.group(2)
+        celda = (re.search(r"<td[^>]*fjs_anexos_mostrar_detalle_archivo[^>]*>(.*?)</td>", cuerpo, re.S | re.I)
+                 or re.search(r"<b[^>]*>(.*?)</b>", cuerpo, re.S | re.I))
+        nombre = _txt(celda.group(1)) if celda else _txt(cuerpo.split("</tr", 1)[0])
+        t = re.search(r"anexos_descargar_archivo\(\s*'[^']*',\s*'[^']*',\s*'?(\d+)", H.unescape(cuerpo))
+        out.append({"codigo": m.group(1), "nombre": nombre[:200], "tipo": t.group(1) if t else "0"})
+    return out
+
+
 def link(d: dict, url: str = URL) -> str:
     """El enlace para abrir ese Quipux como lo abre la Búsqueda Avanzada (ojo: lo marca como «leído»)."""
     if not d.get("id"):
@@ -221,6 +262,30 @@ class Sesion:
                                   "sesión: vuelva a entrar en la ventana del navegador.")
             return texto
         return ""
+
+    def enviar(self, ruta: str, formulario: str | None = None, binario: bool = False) -> dict:
+        """Como `pedir`, pero también manda un formulario (POST) o trae un archivo: {"datos", "tipo", "nombre"}.
+        Un archivo de más de MAX_ARCHIVO no se baja («grande»)."""
+        url = ruta if ruta.startswith("http") else self.base + ruta.lstrip("./")
+        args = ", ".join(json.dumps(x) for x in (url, formulario, binario, MAX_ARCHIVO))
+        for intento in range(4):
+            if self.parado():
+                raise QuipuxError("Se detuvo.")
+            self._dormir(self.pausa)
+            self.pedidos += 1
+            r = self.tab.evaluar(JS_ENVIAR % args, ESPERA_RESPUESTA, promesa=True) or {}
+            datos = base64.b64decode(r.get("data") or "") if binario else str(r.get("data") or "")
+            muestra = datos[:4000].decode("latin1") if binario else datos
+            if not muestra.startswith("%PDF") and FRASE_BLOQUEO in H.unescape(muestra).lower():
+                if intento == 3:
+                    raise QuipuxError("Quipux pidió ir más despacio varias veces seguidas. Espere unos minutos y "
+                                      "vuelva a intentar: sigue con lo que falta.")
+                self._dormir(ESPERA_BLOQUEO)
+                continue
+            m = re.search(r"filename\*?=(?:UTF-8'')?\"?([^\";]+)", str(r.get("cd") or ""), re.I)
+            return {"ok": bool(r.get("ok")), "estado": r.get("status"), "datos": datos, "tipo": str(r.get("ct") or ""),
+                    "nombre": unquote(m.group(1)).strip() if m else "", "grande": bool(r.get("grande"))}
+        return {}
 
     def entro(self) -> bool:
         """¿Ya hay sesión? (la pantalla de la Búsqueda Avanzada trae su formulario)."""
@@ -372,6 +437,32 @@ def recorrido(s: Sesion, d: dict) -> list[dict]:
     return leer_recorrido(s.pedir(link(d, s.base).replace(s.base, "") + "&menu_ver=1"))
 
 
+# ------------------------------------------------------------------ bajar el PDF y los anexos
+def abrir_documento(s: Sesion, d: dict) -> str:
+    """La página del documento (lo marca como «leído»). Quipux la pide antes de dar sus archivos."""
+    return s.pedir(link(d, s.base).replace(s.base, ""))
+
+
+def anexos(s: Sesion, d: dict) -> list[dict]:
+    r = s.enviar("anexos/anexos_lista.php", f"radi_nume={quote(str(d['id']))}&chk_asociar_imagen=0")
+    return leer_anexos(r.get("datos") or "")
+
+
+def bajar_archivo(s: Sesion, d: dict, codigo: str = "", tipo: str = "0") -> dict:
+    """El PDF del documento (sin `codigo`) o uno de sus anexos: {"datos", "nombre", "tipo", "grande", "problema"}."""
+    ultimo: dict = {}
+    for forma in ("download", "ver"):
+        r = s.enviar(f"anexos/anexos_descargar_archivo.php?radi_nume={quote(str(d['id']))}&anex_codigo={quote(codigo)}"
+                     f"&arch_tipo={quote(tipo)}&tipo_descarga={forma}", binario=True)
+        ultimo = r or ultimo
+        if r.get("grande"):
+            return {**r, "problema": f"pesa más de {MAX_ARCHIVO // 1048576} MB"}
+        datos = r.get("datos") or b""
+        if datos[:1024].lstrip().startswith(b"%PDF") or (codigo and datos and "html" not in r["tipo"].lower()):
+            return {**r, "problema": ""}
+    return {**ultimo, "problema": f"Quipux no entregó el archivo ({ultimo.get('tipo') or 'sin respuesta'})"}
+
+
 # ------------------------------------------------------------------ el navegador
 class Conexion:
     """Firefox (Quipux «se abre en Firefox») con perfil propio; si no hay Firefox, Brave/Chrome/Edge.
@@ -486,5 +577,5 @@ class Conexion:
         self.sesion = None
 
 
-__all__ = ["Conexion", "Consulta", "QuipuxError", "Sesion", "buscar", "campos_avanzada", "leer_avanzada",
-           "leer_recorrido", "link", "rangos_anuales", "recorrido", "QUIPUX", "URL"]
+__all__ = ["Conexion", "Consulta", "QuipuxError", "Sesion", "abrir_documento", "anexos", "bajar_archivo", "buscar",
+           "campos_avanzada", "leer_anexos", "leer_avanzada", "leer_recorrido", "link", "rangos_anuales", "recorrido", "QUIPUX", "URL"]
