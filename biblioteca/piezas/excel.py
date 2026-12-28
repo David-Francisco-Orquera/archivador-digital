@@ -76,6 +76,16 @@ def guardar(hojas: list[Hoja], ruta: str | Path) -> Path:
     return ruta
 
 
+def guardar_aunque_este_abierto(hojas: list[Hoja], ruta: str | Path) -> Path:
+    """Como `guardar`, pero si ese Excel está abierto (Windows no deja reemplazarlo) lo guarda al lado con la hora en
+    el nombre. Devuelve dónde quedó: si no es `ruta`, conviene decírselo a la persona."""
+    ruta = Path(ruta)
+    try:
+        return guardar(hojas, ruta)
+    except PermissionError:
+        return guardar(hojas, ruta.with_name(f"{ruta.stem} (nuevo {dt.datetime.now():%Y-%m-%d %H-%M-%S}){ruta.suffix}"))
+
+
 def _norm(t) -> str:
     t = unicodedata.normalize("NFKD", str(t or "")).encode("ascii", "ignore").decode()
     return " ".join(t.lower().replace(".", " ").split())

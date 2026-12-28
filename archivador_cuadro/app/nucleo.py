@@ -465,6 +465,12 @@ def carpeta_de(d: dict, destino: Path, cuadro: Cuadro, con_persona: bool = False
     return base / rutas.nombre_archivo_seguro(nombre, 400)[:min(110, max(45 + len(quien), espacio))].rstrip(" .-")
 
 
+def _por_que(e: OSError) -> str:
+    if isinstance(e, PermissionError):
+        return "el archivo o su carpeta están abiertos (ciérrelos y vuelva a intentar)"
+    return e.strerror or str(e)
+
+
 def _mover(viejo: Path, nuevo: Path) -> bool:
     if not os.path.isdir(largo(viejo)) or os.path.exists(largo(nuevo)):
         return False
@@ -477,38 +483,41 @@ def armar_archivo(docs: list[dict], destino: Path, cuadro: Cuadro, origen, con_p
     """Pone en su carpeta cada documento bajado. `origen(d)` = la carpeta donde están sus archivos."""
     destino = Path(destino)
     destino.mkdir(parents=True, exist_ok=True)
-    copiados, faltan, movidos, ya = 0, 0, 0, 0
+    copiados, faltan, movidos, ya, errores = 0, 0, 0, 0, []
     for d in docs:
         if d.get("archivos_en"):             # ya estaba en la carpeta de la persona: se queda donde ella lo puso
             ya += 1
             continue
-        clave, antes = d.get("clase"), d.get("ubicacion")
-        if not clave or clave not in cuadro.por_clave:
-            if antes and clave == NO_CORRESPONDE:
-                movidos += _mover(destino / antes, destino / YA_NO / Path(antes).name)
-                d.pop("ubicacion", None)
-            continue
-        if not d.get("bajado"):
-            faltan += 1
-            continue
-        carpeta = carpeta_de(d, destino, cuadro, con_persona)
-        nueva = carpeta.relative_to(destino).as_posix()
-        if antes and antes != nueva:
-            movidos += _mover(destino / antes, carpeta)
-        os.makedirs(largo(carpeta), exist_ok=True)
-        puestos = []
-        for a in d["bajado"]:
-            o = Path(origen(d)) / a
-            nom = nombre_corto(a, max(24, 250 - len(os.path.abspath(str(carpeta)))))
-            if nom.lower() in puestos:
-                nom = f"{len(puestos) + 1}_{nom}"
-            puestos.append(nom.lower())
-            if os.path.exists(largo(o)) and not os.path.exists(largo(carpeta / nom)):
-                shutil.copy2(largo(o), largo(carpeta / nom))
-        d["ubicacion"] = nueva
-        copiados += 1
+        try:
+            clave, antes = d.get("clase"), d.get("ubicacion")
+            if not clave or clave not in cuadro.por_clave:
+                if antes and clave == NO_CORRESPONDE:
+                    movidos += _mover(destino / antes, destino / YA_NO / Path(antes).name)
+                    d.pop("ubicacion", None)
+                continue
+            if not d.get("bajado"):
+                faltan += 1
+                continue
+            carpeta = carpeta_de(d, destino, cuadro, con_persona)
+            nueva = carpeta.relative_to(destino).as_posix()
+            if antes and antes != nueva:
+                movidos += _mover(destino / antes, carpeta)
+            os.makedirs(largo(carpeta), exist_ok=True)
+            puestos = []
+            for a in d["bajado"]:
+                o = Path(origen(d)) / a
+                nom = nombre_corto(a, max(24, 250 - len(os.path.abspath(str(carpeta)))))
+                if nom.lower() in puestos:
+                    nom = f"{len(puestos) + 1}_{nom}"
+                puestos.append(nom.lower())
+                if os.path.exists(largo(o)) and not os.path.exists(largo(carpeta / nom)):
+                    shutil.copy2(largo(o), largo(carpeta / nom))
+            d["ubicacion"] = nueva
+            copiados += 1
+        except OSError as e:             # un documento abierto o bloqueado no detiene a los demás
+            errores.append({"numero": d.get("numero") or str(d["id"]), "error": _por_que(e)})
     return {"copiados": copiados, "sin_bajar": faltan, "movidos": movidos, "ya_estaban": ya,
-            "destino": destino}
+            "errores": errores, "destino": destino}
 
 
 CAMPOS_ARCHIVO = ("id", "numero", "fecha", "hora", "asunto", "para", "tipo_doc", "referencia", "clase", "confianza",
@@ -537,9 +546,89 @@ def carpeta_unidad(responsable: str) -> Path:
     return rutas.carpeta_trabajo() / "ARCHIVO" / f"UNIDAD - {rutas.nombre_archivo_seguro(responsable, 50)}"
 
 
-def archivos_en_esta_pc() -> list[Path]:
-    out = [Proyecto(n).destino for n in personas()]
-    return [p for p in out if (p / DATOS_ARCHIVO).exists()]
+def personas_para_juntar() -> list[dict]:
+    """Las personas de esta computadora que ya tienen documentos: [{"persona", "documentos"}] (aunque falte armar)."""
+    out = []
+    for n in personas():
+        p = Proyecto(n)
+        k = sum(1 for d in p.docs if d.get("clase") not in (NO_CORRESPONDE, "", None)
+                and (d.get("bajado") or d.get("ya_esta")))
+        if k:
+            out.append({"persona": n, "documentos": k})
+    return out
+
+
+def separar_destinos() -> list[str]:
+    """Si dos personas armaron en la MISMA carpeta, la segunda dejó sin registro a la primera (y al juntar faltaba lo
+    de una). Cada una pasa a su propia carpeta ahí adentro. No se borra nada. -> las personas que se separaron."""
+    por = {}
+    for n in personas():
+        p = Proyecto(n)
+        por.setdefault(os.path.normcase(str(p.destino.resolve())), []).append(p)
+    separadas = []
+    for ps in por.values():
+        if len(ps) < 2:
+            continue
+        raiz = ps[0].destino
+        for p in ps:
+            if p.datos.get("carpeta_previa"):              # es SU carpeta de antes: se queda; salen las demás
+                continue
+            nueva = raiz / p.dir.name
+            for d in p.docs:
+                if d.get("ubicacion"):
+                    try:
+                        _mover(raiz / d["ubicacion"], nueva / d["ubicacion"])
+                    except OSError:                        # abierto: se vuelve a copiar de lo bajado
+                        pass
+            indice = f"INDICE - {p.dir.name}.xlsx"
+            if (raiz / indice).exists():
+                try:
+                    nueva.mkdir(parents=True, exist_ok=True)
+                    (raiz / indice).replace(nueva / indice)
+                except OSError:
+                    pass
+            p.datos["destino"] = str(nueva)
+            p.guardar()
+            separadas.append(p.persona)
+        viejo = raiz / DATOS_ARCHIVO
+        if viejo.exists() and not any(p.destino == raiz for p in ps):
+            viejo.replace(raiz / "_datos_archivo_anterior.json")
+    return separadas
+
+
+def trabajo_juntar(t, nombres: list[str], carpetas: list, responsable: str) -> dict:
+    """Primero arma (o pone al día) lo de cada persona de esta computadora y después junta todo."""
+    from piezas.quipux import QuipuxError
+    avisos, listas = [], []
+    if len(nombres) > 0:
+        separadas = separar_destinos()
+        if separadas:
+            avisos.append(f"{' y '.join(separadas)} usaban la misma carpeta: ahora cada una tiene la suya.")
+    for i, n in enumerate(nombres):
+        if t is not None:
+            t.avisar(i, len(nombres) + 1, f"Poniendo al día lo de {n}…")
+        p = Proyecto(n)
+        try:
+            r = p.armar()
+        except QuipuxError as e:                           # su carpeta está en una USB sin conectar
+            avisos.append(f"No se pudo incluir lo de {p.persona}: {e}")
+            continue
+        if r["sin_bajar"]:
+            avisos.append(f"A {p.persona} le faltan {r['sin_bajar']} por descargar (pestaña 4).")
+        if r["errores"]:
+            avisos.append(f"De {p.persona} no se pudieron copiar {len(r['errores'])}: {r['errores'][0]['numero']}, "
+                          f"{r['errores'][0]['error']}.")
+        listas.append(p.destino)
+    for c in carpetas:
+        if (Path(c) / DATOS_ARCHIVO).exists():
+            listas.append(Path(c))
+        else:
+            avisos.append(f"No se encontró {c}. Si está en una USB, conéctela y vuelva a juntar.")
+    if not listas:
+        raise QuipuxError(" ".join(avisos) or "No hay nada para juntar.")
+    r = juntar(t, listas, responsable)
+    r["avisos"] = avisos
+    return r
 
 
 def juntar(t, carpetas: list, responsable: str, destino: Path | None = None) -> dict:
@@ -665,7 +754,7 @@ def hacer_excel(cuadro: Cuadro, unidad: str, docs: list[dict], ruta: Path, perso
                 for q in quienes])
         por.filas.append(["", "TOTAL"] + [sum(f[i + 2] for f in por.filas) for i in range(len(quienes))])
         hojas.insert(1, por)
-    return excel.guardar(hojas, ruta)
+    return excel.guardar_aunque_este_abierto(hojas, ruta)
 
 
 # ------------------------------------------------------------------ ayudas
@@ -740,6 +829,8 @@ def trabajo_descargar(t, proyecto: Proyecto, con, incluir_dudosos: bool = True) 
 def trabajo_armar(t, proyecto: Proyecto) -> dict:
     if t is not None:
         t.avisar(0, 1, "Armando carpetas y Excel…")
+    if separar_destinos():
+        proyecto.datos = Proyecto(proyecto.persona).datos
     return proyecto.armar()
 
 

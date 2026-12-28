@@ -439,6 +439,102 @@ def test_la_jefa_tambien_hizo_trabajos_de_participacion(tmp_path):
     assert sorted(a.actual.split(" / ")[0] for a in rev.archivos) == [GOB, "Unidad de Participación Ciudadana"]
 
 
+def _jefa(destino=""):
+    from app import nucleo
+    tab = BandejaFalsa()
+    tab.docs = [{"id": "7001", "fecha": "2099-03-01", "asunto": "Plan de acción de gobernabilidad",
+                 "tipo": "3", "numero": "IMI-JEFA-2099-0001-M"}]
+    if destino:
+        nucleo.Proyecto("Jefa Ficticia", GOB, destino).guardar()
+    return _persona("Jefa Ficticia", tab)
+
+
+def test_juntar_aunque_armaran_en_la_misma_carpeta(tmp_path):
+    from app import nucleo
+    misma = str(tmp_path / "ARCHIVO DE LA OFICINA")
+    nucleo.Proyecto("Compañera Ficticia", GOB, misma).guardar()
+    _, ra, _ = _persona("Compañera Ficticia", BandejaFalsa())
+    _jefa(misma)                                         # aquí se pierde el registro de la compañera
+    assert nucleo.leer_datos_archivo(misma)["persona"] == "Jefa Ficticia"
+    pdfs = len(list(Path(misma).rglob("*.pdf")))
+    nombres = [x["persona"] for x in nucleo.personas_para_juntar()]
+    r = nucleo.trabajo_juntar(None, nombres, [], "Jefa Ficticia")
+    assert r["personas"] == ["Compañera Ficticia", "Jefa Ficticia"] and r["copiados"] == ra["copiados"] + 1
+    assert any("misma carpeta" in x for x in r["avisos"]) and Path(r["excel"]).name == "INDICE DE LA UNIDAD.xlsx"
+    assert len(list(Path(misma).rglob("*.pdf"))) == pdfs                       # cada una lo suyo, sin repetir
+    for n in nombres:
+        assert nucleo.Proyecto(n).destino == Path(misma) / n
+        assert nucleo.leer_datos_archivo(Path(misma) / n)["persona"] == n
+    assert not nucleo.trabajo_juntar(None, nombres, [], "Jefa Ficticia")["avisos"]
+
+
+def test_juntar_con_el_excel_abierto_sin_armar_y_con_usb_ausente(tmp_path, monkeypatch):
+    import shutil
+    from app import nucleo
+    from piezas import excel
+    a, ra, _ = _persona("Compañera Ficticia", BandejaFalsa())
+    b, _, _ = _jefa()
+    las_dos = ["Compañera Ficticia", "Jefa Ficticia"]
+    shutil.rmtree(a.destino)                             # descargó pero no armó: se arma solo al juntar
+    r = nucleo.trabajo_juntar(None, las_dos, [tmp_path / "usb"], "Jefa Ficticia")
+    assert r["copiados"] == ra["copiados"] + 1 and any("USB" in x for x in r["avisos"])
+    guardar = excel.guardar
+
+    def abierto(hojas, ruta):
+        if Path(ruta).name == "INDICE DE LA UNIDAD.xlsx":
+            raise PermissionError(13, "Permission denied", str(ruta))
+        return guardar(hojas, ruta)
+    monkeypatch.setattr(excel, "guardar", abierto)
+    r = nucleo.trabajo_juntar(None, las_dos, [], "Jefa Ficticia")
+    assert r["copiados"] == ra["copiados"] + 1 and "(nuevo " in Path(r["excel"]).name and Path(r["excel"]).exists()
+    # un documento bloqueado no detiene a los demás
+    copy2 = shutil.copy2
+
+    def bloqueado(o, d):
+        if "0003-O" in str(o):
+            raise PermissionError(13, "Permission denied", str(o))
+        return copy2(o, d)
+    monkeypatch.setattr(shutil, "copy2", bloqueado)
+    r = nucleo.juntar(None, [a.destino, b.destino], "Otra Responsable")
+    assert r["copiados"] == ra["copiados"] and [e["numero"] for e in r["errores"]] == ["IMI-GOB-2099-0003-O"]
+
+
+def test_ventana_juntar_dice_donde_quedo(monkeypatch):
+    """Con el trabajo en segundo plano de verdad: al terminar avisa y abre la carpeta y el Excel."""
+    import threading
+    import time
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+    from app import nucleo, ventana
+    app = QApplication.instance() or QApplication([])
+    _persona("Compañera Ficticia", BandejaFalsa())
+    _jefa()
+    w = ventana.Ventana()
+    avisos, abiertos, hilos = [], [], []
+    monkeypatch.setattr(w, "aviso", lambda m: (avisos.append(m), hilos.append(threading.current_thread())))
+    monkeypatch.setattr(w, "error", lambda m: avisos.append("ERROR " + m))
+    monkeypatch.setattr(w, "abrir", lambda x: abiertos.append(Path(x).name))
+    w.tabs.setCurrentIndex(5)
+    w._refrescar()
+    assert w.lista.count() == 2
+    w.e_responsable.setText("Jefa Ficticia")
+    assert "UNIDAD - Jefa Ficticia" in w.l_donde.text()
+    w.juntar()
+    fin = time.monotonic() + 40
+    while not abiertos and time.monotonic() < fin and not any(a.startswith("ERROR") for a in avisos):
+        app.processEvents()
+        time.sleep(0.01)
+    assert abiertos == ["UNIDAD - Jefa Ficticia", "INDICE DE LA UNIDAD.xlsx"], avisos
+    assert "UNIDAD - Jefa Ficticia" in avisos[-1] and "solo hay lo de una" not in avisos[-1]
+    assert hilos == [threading.main_thread()]
+    w.lista.item(0).setCheckState(Qt.CheckState.Unchecked)      # quitar la marca a alguien se respeta
+    w._refrescar()
+    assert [m for _, m in w._en_lista()] == [False, True]
+    assert nucleo.carpeta_unidad("Jefa Ficticia").is_dir()
+    w.close()
+    app.processEvents()
+
+
 def _foto(raiz):
     return {str(p.relative_to(raiz)): p.read_bytes() for p in Path(raiz).rglob("*.pdf")}
 

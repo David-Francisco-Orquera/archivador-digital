@@ -309,6 +309,10 @@ class Ventana(vq.VentanaBase):
         self._ocupar(False)
         self._refrescar()
         ultima = mensaje.strip().splitlines()[-1] if mensaje.strip() else mensaje
+        if ultima.startswith("PermissionError"):
+            ultima = ("Windows no dejó escribir: algún archivo o carpeta está abierto. Ciérrelo (Excel, PDF o la carpeta) "
+                      f"y vuelva a intentar. [{ultima.split('] ', 1)[-1]}]")
+            return self.error(ultima)
         self.error(ultima.split(": ", 1)[-1])
 
     # ================================================================== 3. clasificar
@@ -482,7 +486,8 @@ class Ventana(vq.VentanaBase):
             msg += f"\n{r['sin_bajar']} corresponden pero todavía no se bajaron (pulse «Descargar documentos»)."
         if r["movidos"]:
             msg += f"\n{r['movidos']} cambiaron de lugar desde la última vez y se pasaron a su carpeta nueva."
-        self.l_armar.setText(msg)
+        self.l_armar.setText(msg + self._errores_de(r))
+        self.e_destino.setText(self.proyecto.datos.get("destino", ""))
         self.abrir(r["excel"])
 
     def _abrir_destino(self):
@@ -583,7 +588,8 @@ class Ventana(vq.VentanaBase):
                      "sus compañeras, con el mismo orden del cuadro y la columna «Enviado por». Un Quipux que está en "
                      "las dos queda una sola vez. Lo de cada persona se queda también en su carpeta.\n"
                      "Lo más fácil: hacer a todas en la MISMA computadora (la de la responsable), una después de otra; "
-                     "aquí salen solas y no hay que pasar archivos.\n"
+                     "aquí salen solas y no hay que pasar archivos. Quite la marca a quien no sea de la unidad. Al juntar, el "
+                     "programa pone al día las carpetas de cada una y abre el Excel «INDICE DE LA UNIDAD».\n"
                      "Si la compañera trabajó en OTRA computadora: copie a una USB su carpeta del archivo (pestaña 4, "
                      "«Abrir la carpeta del archivo») y aquí pulse «Agregar carpeta de otra computadora».")
         txt.setWordWrap(True)
@@ -594,11 +600,18 @@ class Ventana(vq.VentanaBase):
         self.e_responsable.setPlaceholderText("Nombre de la responsable de la unidad")
         fila.addWidget(self.e_responsable, 1)
         v.addLayout(fila)
+        self.l_donde = QLabel("")
+        self.l_donde.setWordWrap(True)
+        self.l_donde.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.e_responsable.textChanged.connect(self._decir_donde)
+        self._decir_donde()
+        v.addWidget(self.l_donde)
         self.lista = QListWidget()
         v.addWidget(self.lista, 1)
         fila = QHBoxLayout()
         self.boton("Agregar carpeta de otra computadora...", self._agregar_archivo, fila)
         self.b_juntar = self.boton("Juntar en el archivo de la responsable", self.juntar, fila)
+        self.boton("Abrir la carpeta con todo junto", self._abrir_unidad, fila)
         fila.addStretch(1)
         v.addLayout(fila)
         self.l_juntar = QLabel("")
@@ -606,24 +619,58 @@ class Ventana(vq.VentanaBase):
         v.addWidget(self.l_juntar)
         self.tabs.addTab(w, "6. Juntar para la responsable")
 
-    def _poner_archivo(self, carpeta: Path):
-        ruta = str(carpeta)
-        if any(self.lista.item(i).data(Qt.ItemDataRole.UserRole) == ruta for i in range(self.lista.count())):
-            return
-        d = nucleo.leer_datos_archivo(carpeta)
-        it = QListWidgetItem(f"{d['persona']} · {len(d['docs'])} documentos · {ruta}")
-        it.setData(Qt.ItemDataRole.UserRole, ruta)
+    def _decir_donde(self, *_):
+        quien = " ".join(self.e_responsable.text().split()) or "(responsable)"
+        self.l_donde.setText(f"<b>Todo junto queda en una carpeta APARTE:</b> {nucleo.carpeta_unidad(quien)}<br>"
+                             "La carpeta propia de cada persona, también la de la responsable, no cambia.")
+
+    def _abrir_unidad(self):
+        d = nucleo.carpeta_unidad(" ".join(self.e_responsable.text().split()))
+        if not d.is_dir():
+            return self.aviso("Todavía no se ha juntado. Escriba el nombre de la responsable y pulse «Juntar».")
+        self.abrir(d)
+
+    def _poner_en_lista(self, texto: str, clave: tuple, marcada: bool = True):
+        it = QListWidgetItem(texto)
+        it.setData(Qt.ItemDataRole.UserRole, clave)
         it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-        it.setCheckState(Qt.CheckState.Checked)
+        it.setCheckState(Qt.CheckState.Checked if marcada else Qt.CheckState.Unchecked)
         self.lista.addItem(it)
+
+    def _en_lista(self) -> list[tuple[tuple, bool]]:
+        its = [self.lista.item(i) for i in range(self.lista.count())]
+        return [(tuple(it.data(Qt.ItemDataRole.UserRole)), it.checkState() == Qt.CheckState.Checked) for it in its]
+
+    def _llenar_lista(self):
+        """Las personas de esta computadora (al día) y las carpetas traídas de otra; se respetan las marcas."""
+        antes = dict(self._en_lista())
+        self.lista.clear()
+        for x in nucleo.personas_para_juntar():
+            clave = ("persona", x["persona"])
+            self._poner_en_lista(f"{x['persona']} · {x['documentos']} documentos · en esta computadora", clave,
+                                 antes.get(clave, True))
+        for clave, marcada in antes.items():
+            if clave[0] == "carpeta":
+                self._poner_carpeta(clave[1], marcada)
+
+    def _poner_carpeta(self, ruta: str, marcada: bool = True):
+        try:
+            d = nucleo.leer_datos_archivo(ruta)
+            texto = f"{d['persona']} · {len(d['docs'])} documentos · {ruta}"
+        except ValueError:
+            texto = f"(no se encuentra ahora) {ruta}"
+        self._poner_en_lista(texto, ("carpeta", ruta), marcada)
 
     def _agregar_archivo(self):
         d = QFileDialog.getExistingDirectory(self, "Carpeta del archivo de la otra persona", str(rutas.documentos()))
-        if d:
-            try:
-                self._poner_archivo(Path(d))
-            except ValueError as e:
-                self.aviso(str(e))
+        if not d:
+            return
+        try:
+            nucleo.leer_datos_archivo(d)
+        except ValueError as e:
+            return self.aviso(str(e))
+        if ("carpeta", d) not in dict(self._en_lista()):
+            self._poner_carpeta(d)
 
     def juntar(self):
         if self.ocupado():
@@ -631,13 +678,14 @@ class Ventana(vq.VentanaBase):
         quien = " ".join(self.e_responsable.text().split())
         if len(quien) < 3:
             return self.aviso("Escriba el nombre de la responsable.")
-        elegidas = [self.lista.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.lista.count())
-                    if self.lista.item(i).checkState() == Qt.CheckState.Checked]
+        elegidas = [clave for clave, marcada in self._en_lista() if marcada]
         if not elegidas:
-            return self.aviso("Todavía no hay archivos armados. Primero «Armar carpetas y Excel» (pestaña 4) con cada "
-                              "persona, o agregue la carpeta de otra computadora.")
+            return self.aviso("Todavía no hay documentos para juntar. Primero lea los enviados y descárguelos con cada "
+                              "persona (pestañas 2 a 4), o agregue la carpeta de otra computadora.")
         self._ocupar(True)
-        self.en_segundo_plano(nucleo.juntar, elegidas, quien, al_terminar=self._juntado, al_fallar=self._fallo)
+        self.en_segundo_plano(nucleo.trabajo_juntar, [n for tipo, n in elegidas if tipo == "persona"],
+                              [c for tipo, c in elegidas if tipo == "carpeta"], quien,
+                              al_terminar=self._juntado, al_fallar=self._fallo)
 
     def _juntado(self, r: dict):
         self._ocupar(False)
@@ -646,13 +694,33 @@ class Ventana(vq.VentanaBase):
             msg += f"\n{r['repetidos']} estaban en más de una persona y quedaron una sola vez."
         if r["perdidos"]:
             msg += f"\nOjo: no se encontraron los archivos de {len(r['perdidos'])}: {', '.join(r['perdidos'][:8])}."
+        if len(r["personas"]) == 1:
+            msg += "\nOjo: solo hay lo de una persona. Falta hacer a la otra en esta computadora."
+        msg += self._errores_de(r) + "".join(f"\n{x}" for x in r.get("avisos", []))
+        msg += f"\nExcel: {r['excel']}"
         self.l_juntar.setText(msg)
+        if self.proyecto is not None:                    # se puso al día lo de cada una: se vuelve a leer
+            self.proyecto = nucleo.Proyecto(self.proyecto.persona)
+            self.e_destino.setText(self.proyecto.datos.get("destino", ""))
+        self._refrescar()
+        self.aviso(msg + "\n\nAhora se abren la carpeta con todo junto y su Excel.")
+        self.abrir(r["destino"])
         self.abrir(r["excel"])
+
+    @staticmethod
+    def _errores_de(r: dict) -> str:
+        msg = ""
+        if "(nuevo " in Path(r["excel"]).name:
+            msg += "\nEl Excel anterior estaba abierto: el nuevo se guardó con otro nombre, al lado."
+        if r.get("errores"):
+            e = r["errores"]
+            msg += (f"\nNo se pudieron copiar {len(e)}: {', '.join(x['numero'] for x in e[:5])} ({e[0]['error']}).")
+        return msg
 
     # ================================================================== varios
     def _refrescar(self):
-        for c in nucleo.archivos_en_esta_pc():
-            self._poner_archivo(c)
+        if self.tabs.currentIndex() == 5:
+            self._llenar_lista()
         if self.proyecto is None:
             return
         p = self.proyecto
