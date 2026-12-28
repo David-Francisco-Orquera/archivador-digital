@@ -226,6 +226,35 @@ def test_ocr_escaneado(tmp_path):
 
 
 # ----------------------------------------------------------------------------- Excel
+def test_excel_abierto_se_guarda_al_lado(tmp_path, monkeypatch):
+    h = excel.Hoja("Datos", [("Uno", 10)], filas=[["x"]])
+    ruta = tmp_path / "INDICE.xlsx"
+    assert excel.guardar_aunque_este_abierto([h], ruta) == ruta
+    antes, guardar = ruta.read_bytes(), excel.guardar
+
+    def bloqueado(hojas, r):
+        if Path(r) == ruta:
+            raise PermissionError(13, "Permission denied", str(r))
+        return guardar(hojas, r)
+    monkeypatch.setattr(excel, "guardar", bloqueado)
+    otra = excel.guardar_aunque_este_abierto([h], ruta)
+    assert otra != ruta and otra.name.startswith("INDICE (nuevo ") and otra.exists() and ruta.read_bytes() == antes
+
+
+def test_libro_abierto_se_guarda_al_lado(tmp_path):
+    from openpyxl import Workbook
+    wb, ruta = Workbook(), tmp_path / "nueva" / "REGISTRO.xlsx"
+    assert excel.libro_aunque_este_abierto(wb, ruta) == ruta and ruta.exists()
+
+    class Abierto:
+        def save(self, r):
+            if r == str(ruta):
+                raise PermissionError(13, "Permission denied", r)
+            wb.save(r)
+    otra = excel.libro_aunque_este_abierto(Abierto(), ruta)
+    assert otra != ruta and otra.name.startswith("REGISTRO (nuevo ") and otra.exists()
+
+
 def test_excel(tmp_path):
     from openpyxl import load_workbook
     h = excel.Hoja("Personas", [("Cédula", 13), ("Nombre", 30), ("Fecha", 12)],
