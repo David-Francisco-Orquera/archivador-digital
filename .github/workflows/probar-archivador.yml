@@ -20,6 +20,7 @@ env:
   PYTHONUTF8: "1"
   PYTHONIOENCODING: utf-8
   QT_QPA_PLATFORM: offscreen
+  CAPTURAS: capturas          # las pruebas de pantalla que lo piden dejan aquí su imagen
   TESSERACT_URL: https://github.com/UB-Mannheim/tesseract/releases/download/v5.4.0.20240606/tesseract-ocr-w64-setup-5.4.0.20240606.exe
 
 jobs:
@@ -68,6 +69,15 @@ jobs:
         run: |
           python -X faulthandler -m pytest pruebas -q -p no:cacheprovider -rs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Guardar capturas de las pantallas
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: capturas
+          path: capturas
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Armar paquete (sin publicar)
         run: python empaquetar.py

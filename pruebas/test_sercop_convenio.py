@@ -200,6 +200,7 @@ def test_pantalla(archivos, tmp_path, monkeypatch):
     monkeypatch.setattr(gs, "leer_json", lambda *a, **k: {})
     excel, word = archivos
     p = gs.PantallaSercop()
+    p.r_docs.setChecked(True)            # desde 2026-12-28 lo primero es «Solo el convenio (PDF)»
     p.e_excel.setText(str(excel))
     p.e_word.setText(str(word))
     p._leerDatos()
