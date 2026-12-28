@@ -180,6 +180,7 @@ def test_solo_lo_de_la_parroquia_y_despues_de_la_firma(busqueda):
     por = {p["codigo"]: p for p in r["procesos"]}
     assert set(por) == {"MCO-GADPRLC-2023-01", "COTO-GADPRLC-2022-02", "SIE-GADPRLC-2024-001", "MCO-GADPRLC-2023-05"}
     assert {p["codigo"] for p in r["anteriores"]} == {"MCO-GADPRLC-2021-009", "MCO-GADPRLC-2022-003"}
+    assert OTRO in r["ajenos"] and any("MUNICIPAL" in a for a in r["ajenos"])
     assert r["entidades"] == [GAD]                                # ni el Municipio ni la otra La Carolina
     assert por["MCO-GADPRLC-2023-01"]["nivel"] == S.MUY_PROBABLE
     assert "10/03/2023" in por["MCO-GADPRLC-2023-01"]["relacion"] and "ESTADIO" in por["MCO-GADPRLC-2023-01"]["relacion"]
@@ -296,10 +297,6 @@ def test_pantalla_solo_con_el_convenio(tmp_path, monkeypatch):
     assert "2 anteriores a la firma" in p.lbl.text() and "$95,000.00" in p.lbl.text()
     assert p.ultimo["excel"].parent.name == "00_CONTROL" and p.ultimo["excel"].is_file()
     assert guardado["modo"] == "convenio" and p.b_pdf.isEnabled()
-    if os.environ.get("CAPTURAS"):
-        os.makedirs(os.environ["CAPTURAS"], exist_ok=True)
-        app.processEvents()
-        p.grab().save(os.path.join(os.environ["CAPTURAS"], "sercop_desde_convenio.png"))
     # cambiar de forma de buscar no pierde lo leído, y otro PDF sí obliga a leer de nuevo
     p.r_docs.setChecked(True)
     assert p.w_excel.isVisible() and not p.w_convenio.isVisible() and p.e_parroquia.text() == ""

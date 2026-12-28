@@ -437,7 +437,7 @@ def _esLaEntidad(comprador: str, d: DatosDelConvenio) -> bool:
     if not S._tiene(d.parroquia, c) or re.search(r"EMPRESA|UNIDAD EDUCATIVA|ESCUELA|COLEGIO|HOSPITAL|SALUD|DISTRITAL|"
                                                  r"BOMBEROS|REGISTRO|MUNICIPAL|PROVINCIAL", c):
         return False
-    return bool(re.search(r"PARROQUI|JUNTA|GAD|GOBIERNO", c))
+    return bool(re.search(r"PARROQUI|GAD|GOBIERNO", c))
 
 
 def consultas(d: DatosDelConvenio) -> list[dict]:
@@ -593,6 +593,7 @@ def buscarProcesos(d: DatosDelConvenio, carpeta_cache: str | Path, abrir=urllib.
     hallados: dict[str, dict] = {}
     contesta = ""                            # nombre del comprador (con o sin tilde) que dio resultados
     siglas: set[str] = set()
+    ajenos: set[str] = set()                 # compradores que salieron y no son la entidad
     detenido, hechas = False, 0
     i = 0
     while i < len(qs):
@@ -625,7 +626,10 @@ def buscarProcesos(d: DatosDelConvenio, carpeta_cache: str | Path, abrir=urllib.
                 proc = S.proceso_de(x)
                 clave = proc["ocid"] or proc["codigo"] or proc["titulo"]
                 mismo = proc["codigo"] and S.clave_codigo(proc["codigo"]) in {S.clave_codigo(c) for c in d.codigos}
-                if clave in hallados or not (mismo or _esLaEntidad(proc["comprador"], d)):
+                if clave in hallados:
+                    continue
+                if not (mismo or _esLaEntidad(proc["comprador"], d)):
+                    ajenos.add(proc["comprador"] or "(sin nombre)")
                     continue
                 proc["palabra"], proc["crudo"], proc["mismo"] = q["motivo"], x, bool(mismo)
                 hallados[clave] = proc
@@ -673,6 +677,7 @@ def buscarProcesos(d: DatosDelConvenio, carpeta_cache: str | Path, abrir=urllib.
         rel, crudo = proc.pop("rel"), proc.pop("crudo")
         c, mismo = S.norm(proc["comprador"]), proc.pop("mismo")
         if not mismo and (lugar.get(c) == "no" or (hay_seguro and lugar.get(c) != "si")):
+            ajenos.add(proc["comprador"])
             continue
         contrato = _fechaContrato(rel)
         nivel, puntos, obra, hit = _nivel(proc, d)
@@ -696,6 +701,7 @@ def buscarProcesos(d: DatosDelConvenio, carpeta_cache: str | Path, abrir=urllib.
     claves = {S.clave_codigo(p["codigo"]) for p in procesos + anteriores if p["codigo"]}
     seguros = [p["monto"] for p in procesos if p["nivel"] in (S.DEL_CONVENIO, S.MUY_PROBABLE) and p["monto"]]
     return {"procesos": procesos, "anteriores": anteriores, "suma": sum(seguros), "dudosos": sorted(dudosos),
+            "ajenos": sorted(ajenos)[:30],
             "entidades": sorted({p["comprador"] for p in procesos if p["comprador"]}),
             "no_hallados": [c for c in d.codigos if S.clave_codigo(c) not in claves],
             "consultas": hechas, "a_internet": cli.consultas, "errores": len(cli.errores), "detenido": detenido,
@@ -778,6 +784,7 @@ def guardarExcel(d: DatosDelConvenio, r: dict, carpeta: str | Path) -> Path:
              *[("Error al conectar", t, "") for t in r.get("detalle_errores", [])],
              ("Búsqueda completa", "No, se detuvo" if r["detenido"] else "No, no hubo conexión con el portal"
               if r.get("sin_conexion") else "No, hubo consultas sin respuesta" if r["errores"] else "Sí", ""),
+             *[("Otra entidad que salió y se dejó fuera", a, "") for a in r["ajenos"]],
              *[("Aviso", a, "") for a in d.avisos],
              ("Fecha", _dt.datetime.now().strftime("%d/%m/%Y %H:%M"), "")]
     w3.append(["Dato", "Valor", "Dónde está en el convenio"])

@@ -500,6 +500,11 @@ class PantallaSercop(QWidget):
             texto = (f"{len(r['procesos'])} proceso(s) de la parroquia desde la firma del convenio: "
                      f"{cuenta[S.DEL_CONVENIO] + cuenta[S.MUY_PROBABLE]} muy probables, {cuenta[S.POSIBLE]} posibles y "
                      f"{cuenta[S.POCO]} poco probables.")
+            if not r["procesos"] and not r["anteriores"] and not r["errores"] and not r["detenido"]:
+                texto = ("El SERCOP contestó, pero no salió ningún proceso de esa parroquia en esos años. Revise la "
+                         "parroquia o suba el año «hasta».")
+                if r["ajenos"]:
+                    texto += " Solo salieron otras entidades: " + "; ".join(r["ajenos"][:4]) + "."
             if r["suma"] and d is not None and d.monto:
                 texto += f" Los muy probables suman ${r['suma']:,.2f}; el convenio es de ${d.monto:,.2f}."
             if r["anteriores"]:
