@@ -10,7 +10,10 @@ Desde 2026-12-15 el programa APRENDE de la revisión (salida/memoria_entrega.py)
 «Usar este». Lo decidido se aplica con «Aplicar mis decisiones» (rehace la entrega y vuelve aquí).
 
 Más intuitiva (David 2026-12-15): abre en lo pendiente, avanza sola al decidir, atajos Alt+S / Alt+N
-/ Alt+U y el botón «Aplicar mis decisiones» sin salir de la revisión."""
+/ Alt+U y el botón «Aplicar mis decisiones» sin salir de la revisión.
+
+Qué es cada fila (David 2026-12-28): «Es una cita» o la clase de documento, para no tener que
+reprogramar las reglas. Lo elegido manda en el índice, en los estados y en la carpeta de entrega."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -19,7 +22,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-    QPushButton, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QPushButton, QScrollArea, QSizePolicy, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from gui.herramientas_comun import abrir, mostrar_en_carpeta
@@ -28,6 +31,7 @@ MAX_HOJAS_VISTA = 25          # hojas que se dibujan (el resto: botón Abrir)
 _IMAGENES = (".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".gif")
 
 PENDIENTES = ("revisar", "No es", "No encontrado", "No hallado", "Solo citado")
+AUTOMATICO = "Automático (lo decide el programa)"
 CON_AVISO = "aviso"       # no es un estado: filas del índice cuyo monto o tipo parece mal
 FILTROS = (
     ("Pendientes: para revisar y no encontrados", PENDIENTES),
@@ -82,13 +86,22 @@ def textoParaClaude(x, comentario: str = "") -> str:
     return "\n".join(partes)
 
 
+class _ListaSinRueda(QComboBox):
+    """La rueda del ratón no cambia lo elegido: solo un clic o el teclado."""
+
+    def wheelEvent(self, e):
+        e.ignore()
+
+
 class VistaEntrega(QDialog):
     def __init__(self, resultados: list, colores: dict, carpeta: Path | None = None, parent=None,
-                 convenio: str = "", memoria=None):
+                 convenio: str = "", memoria=None, decididos: dict | None = None):
         super().__init__(parent)
         self.convenio = convenio or ""
         self.memoria = memoria
-        self._decididos: dict[int, str] = {}   # id(resultado) -> lo que decidió en esta revisión
+        # id(resultado) -> lo decidido y aún no aplicado; quien abre la ventana lo conserva, así al
+        # cerrarla y volverla a abrir se sigue viendo que falta «Aplicar mis decisiones»
+        self._decididos: dict[int, str] = decididos if decididos is not None else {}
         self.setWindowTitle("Revisar entrega con vista previa")
         self.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
         self.resize(1400, 900)
@@ -114,11 +127,15 @@ class VistaEntrega(QDialog):
         self.filtro.currentIndexChanged.connect(self._llenar)
         arriba.addWidget(self.filtro)
         self.lbl_cuenta = QLabel("")
-        arriba.addWidget(self.lbl_cuenta, 1)
+        arriba.addWidget(self.lbl_cuenta)
         ayuda = QLabel("↑ ↓ cambia de documento · Alt+S es este · Alt+N no es este · "
-                       "Alt+U usar el parecido")
+                       "Alt+C es una cita · Alt+U usar el parecido")
         ayuda.setStyleSheet("color:#666")
-        arriba.addWidget(ayuda)
+        ayuda.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        # en una pantalla chica se corta este texto, no la ventana (antes pedía 1565 px de ancho)
+        ayuda.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        ayuda.setToolTip(ayuda.text())
+        arriba.addWidget(ayuda, 3)
         # «Agregar documento» (David 2026-12-24): una fila que el programa no detectó, con su archivo;
         # se guarda en la memoria y sigue en la entrega al «Actualizar carpeta de entrega»
         self.b_agregar = QPushButton("Agregar documento…")
@@ -132,7 +149,7 @@ class VistaEntrega(QDialog):
         self.b_aplicar.setMinimumHeight(34)
         self.b_aplicar.setToolTip("Rehace la carpeta de entrega con lo que decidió y vuelve a esta "
                                   "revisión, en el mismo documento.")
-        self.b_aplicar.setEnabled(False)
+        self.b_aplicar.setEnabled(bool(self._decididos))
         self.b_aplicar.clicked.connect(self._aplicar)
         arriba.addWidget(self.b_aplicar)
         v.addLayout(arriba)
@@ -197,6 +214,30 @@ class VistaEntrega(QDialog):
         self.e_comentario.textEdited.connect(self._guardarComentario)
         fila_com.addWidget(self.e_comentario, 1)
         dv.addLayout(fila_com)
+
+        # qué es la fila: una cita o una clase de documento (David 2026-12-28)
+        fila_que = QHBoxLayout()
+        fila_que.addWidget(QLabel("Qué es:"))
+        self.b_cita = QPushButton("Es una &cita")
+        self.b_cita.setToolTip("Solo lo nombra otro documento: no hay que conseguirlo ni se entrega aparte. "
+                               "Púlselo otra vez para quitarlo.")
+        self.b_cita.clicked.connect(self._esCita)
+        fila_que.addWidget(self.b_cita)
+        fila_que.addWidget(QLabel("o es un documento de clase:"))
+        self.c_clase = _ListaSinRueda()
+        self.c_clase.setToolTip("Lo que usted elija manda sobre las reglas del programa: así se busca, así "
+                                "se llama en la entrega y, si no está, sale como faltante y no como cita.")
+        self.c_clase.setMinimumWidth(280)
+        self.c_clase.setMaxVisibleItems(20)
+        from salida.memoria_entrega import clasesDeDocumento
+        self.c_clase.addItem(AUTOMATICO, "")
+        self.c_clase.insertSeparator(1)
+        for c in clasesDeDocumento():
+            self.c_clase.addItem(c, c)
+        self.c_clase.activated.connect(lambda _i: self._elegirClase(self.c_clase.currentData() or ""))
+        fila_que.addWidget(self.c_clase)
+        fila_que.addStretch()
+        dv.addLayout(fila_que)
 
         # lo que el programa aprende: es este / no es este / usar otro (David 2026-12-15)
         fila_dec = QHBoxLayout()
@@ -416,8 +457,14 @@ class VistaEntrega(QDialog):
     def _mostrarDecision(self, x):
         hay = x is not None and self.memoria is not None
         es_falta = hay and x.estado.startswith(("No encontrado", "No hallado", "No es", "Solo citado", "Sin texto"))
-        self.b_si.setEnabled(bool(hay and x.origen and not es_falta))
-        self.b_no.setEnabled(bool(hay and x.origen))
+        clase = self.memoria.clase(self.convenio, x.entrada.documento) if hay else ""
+        cita = clase == "cita"
+        self.b_si.setEnabled(bool(hay and x.origen and not es_falta and not cita))
+        self.b_no.setEnabled(bool(hay and x.origen and not cita))
+        self.b_cita.setEnabled(bool(hay))
+        self.b_cita.setText("Quitar «Es una &cita»" if cita else "Es una &cita")
+        self.c_clase.setEnabled(bool(hay))
+        self.c_clase.setCurrentIndex(max(0, self.c_clase.findData(clase)) if clase and not cita else 0)
         self.b_otro.setEnabled(bool(hay))
         self.b_parte.setEnabled(bool(hay))
         self.b_na.setEnabled(bool(hay))
@@ -466,17 +513,76 @@ class VistaEntrega(QDialog):
         if not ok:
             self.lbl_decidido.setText("No se pudo guardar la decisión (¿carpeta datos protegida?).")
             return False
+        self._anotar(x, texto)
+        otra = self._filaConEseArchivo(x, Path(archivo)) if accion in ("usar", "parte") else None
+        if otra is not None:    # caso 013-PSM-2023: la fila 2 quedó con el Kardex de la fila 16
+            self.lbl_decidido.setText(
+                f"⚠ Ojo: «{Path(archivo).name}» tiene el mismo contenido que el documento de la fila "
+                f"{otra.entrada.numero} ({otra.entrada.documento}). Si no era ese, elija otro archivo. "
+                + self.lbl_decidido.text())
+        else:
+            self._seguir(x)
+        return True
+
+    def _anotar(self, x, texto: str) -> None:
+        """Deja a la vista lo decidido en SU fila (la lista pudo avanzar mientras se elegía el archivo)."""
         self._decididos[id(x)] = texto
-        fila = self.lista.currentRow()
-        it = self.lista.item(fila, 2)
+        it = self.lista.item(self.visibles.index(x), 2) if x in self.visibles else None
         if it is not None:
             it.setText(f"{x.estadoTexto} · {texto}")
+        if x in self.visibles and self._actual() is not x:
+            self.lista.setCurrentCell(self.visibles.index(x), 1)
         self._mostrarDecision(x)
         self.b_aplicar.setEnabled(True)
-        # sigue solo con el próximo documento (deja ver el ✓ un momento)
+
+    def _seguir(self, x) -> None:
+        """Sigue solo con el próximo documento (deja ver el ✓ un momento)."""
         from PySide6.QtCore import QTimer
         QTimer.singleShot(500, lambda: self._actual() is x and self._mover(1))
-        return True
+
+    def _filaConEseArchivo(self, x, archivo: Path):
+        """Otra fila de la entrega cuyo documento es ese mismo archivo (aunque se llame distinto)."""
+        from salida.entrega import _huella
+        try:
+            tam, huella = archivo.stat().st_size, None
+            for y in self.todos:
+                if y.entrada is x.entrada or not y.origen or not y.destino or \
+                        not y.estado.startswith(("Copiado", "Extraído")) or y.hojas is not None or \
+                        y.entrada.numero == x.entrada.numero or \
+                        Path(y.origen).stat().st_size != tam:
+                    continue
+                huella = huella or _huella(archivo, {})
+                if _huella(Path(y.origen), {}) == huella:
+                    return y
+        except OSError:
+            pass
+        return None
+
+    def _elegirClase(self, clase: str, seguir: bool = False) -> None:
+        """«Es una cita», una clase de documento o '' (volver a lo automático)."""
+        x = self._actual()
+        if x is None or self.memoria is None:
+            return
+        doc = x.entrada.documento
+        if clase == self.memoria.clase(self.convenio, doc):
+            return
+        if clase:
+            self.memoria.marcarClase(self.convenio, doc, clase)
+        else:
+            self.memoria.quitarClase(self.convenio, doc)
+        if not self.memoria.guardar():
+            self.lbl_decidido.setText("No se pudo guardar la decisión (¿carpeta datos protegida?).")
+            return
+        self._anotar(x, "es una cita" if clase == "cita" else f"es {clase}" if clase else "automático")
+        if seguir:
+            self._seguir(x)
+
+    def _esCita(self):
+        x = self._actual()
+        if x is None or self.memoria is None:
+            return
+        quitar = self.memoria.clase(self.convenio, x.entrada.documento) == "cita"
+        self._elegirClase("" if quitar else "cita", seguir=not quitar)
 
     def _noAplica(self):
         x = self._actual()
@@ -492,15 +598,9 @@ class VistaEntrega(QDialog):
             self.lbl_decidido.setText("No se pudo guardar la decisión (¿carpeta datos protegida?).")
             return
         texto = "se quitó «No aplica»" if quitar else "no aplica"
-        self._decididos[id(x)] = texto
-        it = self.lista.item(self.lista.currentRow(), 2)
-        if it is not None:
-            it.setText(f"{x.estado} · {texto}")
-        self._mostrarDecision(x)
-        self.b_aplicar.setEnabled(True)
+        self._anotar(x, texto)
         if not quitar:
-            from PySide6.QtCore import QTimer
-            QTimer.singleShot(500, lambda: self._actual() is x and self._mover(1))
+            self._seguir(x)
 
     def _decidir(self, accion: str):
         x = self._actual()

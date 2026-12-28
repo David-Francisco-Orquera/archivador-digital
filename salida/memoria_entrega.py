@@ -26,6 +26,9 @@ SI, NO, USAR = "si", "no", "usar"
 PARTE = "parte"           # otro archivo del MISMO documento (está partido; David 2026-12-23)
 PARTES = "partes"
 NO_APLICA = "no_aplica"   # el convenio no prevé ese documento (David 2026-12-22, acta del 013-PSM-2023)
+CLASE = "clase"           # qué es la fila: CITA o una clase de documento (David 2026-12-28)
+CITA = "cita"
+NOMBRES = "otros_nombres"   # cómo quedó llamada la fila con cada clase elegida
 EXTRAS = "extras"         # filas que David agregó a mano en la revisión (David 2026-12-24, kardex 013-PSM-2023)
 TEMP_UNIR = "archivador_unir_"     # carpeta temporal de salida/entrega._unirHojas
 
@@ -50,6 +53,27 @@ def claveBase(documento: str) -> str:
     if not (b.codigos or b.numeros or palabrasTitulo(documento)):
         return ""
     return claveFila(re.sub(r"\s*\([^)]*\)?", " ", documento or ""))
+
+
+def clasesDeDocumento() -> list[str]:
+    """Las clases que se pueden elegir en la revisión: las que el programa ya reconoce."""
+    from salida.indice_informe import CLASES_DOCUMENTO
+    return list(CLASES_DOCUMENTO)
+
+
+def documentoConClase(documento: str, clase: str) -> str:
+    """El nombre de la fila con la clase elegida: «Contrato Nro. 5 (USD 10)» como Memorando es
+    «Memorando Nro. 5 (USD 10)». Sin número se antepone («Memorando - Informe de Segundo Desembolso»)
+    para no perder de qué documento se trata."""
+    from salida.indice_informe import tipoAlInicio
+    doc = " ".join((documento or "").split())
+    if claveFila(doc + " ").startswith(claveFila(clase)):
+        return doc
+    fin = tipoAlInicio(doc)
+    resto = doc[fin:].strip()
+    if fin and re.search(r"\d", re.sub(r"\([^)]*\)?", " ", resto)):
+        return f"{clase} {resto}"
+    return f"{clase} - {doc}"
 
 
 def claveConvenio(convenio: str) -> str:
@@ -97,11 +121,18 @@ class MemoriaEntrega:
         nombre, y su decisión no se pierde."""
         k = claveFila(documento)
         filas = self.datos["filas"].get(claveConvenio(convenio), {})
-        base = claveBase(documento)
         indice = self._indice.get(claveConvenio(convenio), [])
+        if k not in filas:      # la fila ya lleva el nombre de la clase que David eligió
+            en_indice = {claveFila(d) for d in indice}
+            suya = [x for x, f in filas.items() if k in map(claveFila, f.get(NOMBRES, []))
+                    and x not in en_indice]     # si la original sigue ahí, esta es OTRA fila
+            if len(suya) == 1:
+                return suya[0]
+        base = claveBase(documento)
         if k in filas or not base or sum(claveBase(d) == base for d in indice) != 1:
             return k
-        iguales = [x for x, f in filas.items() if claveBase(f.get("documento") or "") == base]
+        iguales = [x for x, f in filas.items() if claveBase(f.get("documento") or "") == base
+                   or base in map(claveBase, f.get(NOMBRES, []))]
         return iguales[0] if len(iguales) == 1 else k
 
     def hayDecisiones(self, convenio: str) -> bool:
@@ -197,11 +228,13 @@ class MemoriaEntrega:
             elif not mismo(f[USAR]):
                 f[PARTES] = [r for r in f.get(PARTES, []) if not mismo(r)] + [reg]
             f[NO] = [r for r in f.get(NO, []) if not mismo(r)]
+            self._yaNoEsCita(f)
         elif accion == USAR:
             f[USAR] = reg
             f.pop(PARTES, None)
             f[NO] = [r for r in f.get(NO, []) if not mismo(r)]
             self._aprenderAlias(codigos_fila, archivo.name)
+            self._yaNoEsCita(f)
         else:
             raise ValueError(accion)
         for k in (NO, PARTES):
@@ -231,6 +264,7 @@ class MemoriaEntrega:
         filas = self.datos["filas"].setdefault(claveConvenio(convenio), {})
         f = filas.setdefault(self._clave(convenio, documento), {"documento": documento})
         f[NO_APLICA] = {"fecha": date.today().isoformat(), "observacion": (observacion or "").strip()}
+        self._yaNoEsCita(f)
 
     def quitarNoAplica(self, convenio: str, documento: str) -> None:
         f = self.fila(convenio, documento)
@@ -238,6 +272,58 @@ class MemoriaEntrega:
             f.pop(NO_APLICA, None)
             if set(f) <= {"documento"}:
                 self.olvidar(convenio, documento)
+
+    # ------------------------------------------------------- qué es la fila (David 2026-12-28)
+    @staticmethod
+    def _yaNoEsCita(f: dict) -> None:
+        """Eligió un archivo o «No aplica» después de marcarla cita: vale lo último."""
+        if (f.get(CLASE) or {}).get("valor") == CITA:
+            f.pop(CLASE)
+
+    def clase(self, convenio: str, documento: str) -> str:
+        """CITA, la clase de documento que David eligió para la fila, o '' (lo decide el programa)."""
+        return ((self.fila(convenio, documento) or {}).get(CLASE) or {}).get("valor", "")
+
+    def marcarClase(self, convenio: str, documento: str, valor: str) -> None:
+        """«Es una cita» o la clase del documento: manda sobre las reglas del índice y de la entrega."""
+        filas = self.datos["filas"].setdefault(claveConvenio(convenio), {})
+        f = filas.setdefault(self._clave(convenio, documento), {"documento": documento})
+        f[CLASE] = {"valor": valor, "fecha": date.today().isoformat()}
+        f.pop(NO_APLICA, None)
+        if valor == CITA:
+            return
+        original = f.get("documento") or documento
+        nombre = documentoConClase(original, valor)
+        if claveFila(nombre) == claveFila(original):
+            return
+        otras = {claveFila(d) for d in self._indice.get(claveConvenio(convenio), [])} - {claveFila(documento)}
+        if claveFila(nombre) in otras or claveFila(nombre) in filas:   # ya hay otra fila con ese nombre
+            nombre = f"{nombre} (el índice dice: {original})"
+        f[CLASE]["nombre"] = nombre
+        if nombre not in f.setdefault(NOMBRES, []):
+            f[NOMBRES].append(nombre)
+
+    def quitarClase(self, convenio: str, documento: str) -> None:
+        """Vuelve a lo automático. Si el índice ya se rehízo con el nombre nuevo, se sigue reconociendo."""
+        f = self.fila(convenio, documento)
+        if f is not None:
+            f.pop(CLASE, None)
+            if set(f) <= {"documento"}:
+                self.olvidar(convenio, documento)
+
+    def nombreDe(self, convenio: str, documento: str) -> str:
+        """Cómo se llama la fila en el índice y en la entrega, según la clase elegida."""
+        f = self.fila(convenio, documento)
+        if not f or not (f.get(CLASE) or f.get(NOMBRES)):
+            return documento
+        clave = claveFila(documento)
+        renombrada = clave in map(claveFila, f.get(NOMBRES, []))
+        nombre = (f.get(CLASE) or {}).get("nombre")
+        if not nombre:                      # cita, automático o la misma clase: su nombre original
+            return f["documento"] if renombrada else documento
+        if renombrada or clave == claveFila(f["documento"]):
+            return nombre
+        return documentoConClase(documento, f[CLASE]["valor"])   # cambió su nota entre paréntesis
 
     def olvidar(self, convenio: str, documento: str) -> None:
         self.datos["filas"].get(claveConvenio(convenio), {}).pop(self._clave(convenio, documento), None)
@@ -270,6 +356,10 @@ class MemoriaEntrega:
             partes.append(f"Confirmaste «{f[SI]['nombre']}» ({f[SI]['fecha']}).")
         if f.get(NO):
             partes.append("No es: " + ", ".join(f"«{r['nombre']}»" for r in f[NO]) + ".")
+        if f.get(CLASE):
+            c = f[CLASE]
+            partes.append(("Dijiste que es una cita" if c["valor"] == CITA else
+                           f"Dijiste que es: {c['valor']}") + f" ({c['fecha']}).")
         if f.get(NO_APLICA):
             na = f[NO_APLICA]
             partes.append(f"Marcaste «No aplica» ({na['fecha']})"
