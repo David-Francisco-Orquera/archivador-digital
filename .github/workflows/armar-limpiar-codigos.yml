@@ -1,5 +1,5 @@
-# Arma y prueba en Windows "Limpiar mis codigos". NO publica: el paquete queda como archivo de esta corrida, con
-# huellas de mentira. Las reales salen de repos privados y se ponen aparte en el zip que se entrega a David.
+# Arma y prueba en Windows "Limpiar mis codigos". NO publica: el paquete queda en una rama del repo
+# PRIVADO de descargas, con huellas de mentira. Las reales salen de repos privados y se ponen aparte en el zip que se entrega a David.
 name: Armar Limpiar mis codigos
 
 on:
@@ -51,8 +51,18 @@ jobs:
           if ($p.ExitCode -ne 0) { exit 1 }
           if (Get-Process -Name $env:EXE -ErrorAction SilentlyContinue) { Write-Error "El .exe quedo abierto en segundo plano"; exit 1 }
           Remove-Item "$app\logs\*" -Force
-      - uses: actions/upload-artifact@v4
-        with:
-          name: LimpiarCodigos
-          path: limpiar_codigos/dist_usb
-          retention-days: 5
+      - name: Dejar el paquete en el repo privado de descargas (rama limpiar-codigos-armado)
+        shell: pwsh
+        env:
+          TOKEN: ${{ secrets.DESCARGAS_TOKEN }}
+        run: |
+          mkdir salida | Out-Null
+          Set-Location "$env:CARPETA\dist_usb"
+          7z a -tzip -mx=7 "..\..\salida\$env:EXE.zip" $env:EXE | Out-Null
+          Set-Location ..\..\salida
+          "{0:N1} MB" -f ((Get-Item "$env:EXE.zip").Length / 1MB)
+          git init -q -b limpiar-codigos-armado
+          git add .
+          git -c user.name=github-actions -c user.email=actions@users.noreply.github.com commit -qm "Limpiar mis codigos (armado, sin huellas)"
+          git push -q --force "https://x-access-token:$env:TOKEN@github.com/David-Francisco-Orquera/descargas.git" limpiar-codigos-armado
+          if ($LASTEXITCODE -ne 0) { exit 1 }

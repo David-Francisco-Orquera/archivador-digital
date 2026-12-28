@@ -1,4 +1,5 @@
 """Arma la carpeta portable (sin consola, con actualizador).  Uso: python <carpeta>/empaquetar.py"""
+import shutil
 import sys
 from pathlib import Path
 
@@ -35,5 +36,11 @@ if __name__ == "__main__":
     if not HUELLAS.is_file():
         from app.ventana import huellas_ficticias
         huellas_ficticias().guardar(HUELLAS)
-    armar(Paquete(nombre=EXE, script=AQUI / "LimpiarCodigos.pyw", carpeta=AQUI, version=VERSION, titulo=NOMBRE,
-                  leeme=LEEME, con_tesseract=False, usa_office=False, datos=[(HUELLAS, ".")]))
+    app = armar(Paquete(nombre=EXE, script=AQUI / "LimpiarCodigos.pyw", carpeta=AQUI, version=VERSION, titulo=NOMBRE,
+                  leeme=LEEME, con_tesseract=False, usa_office=False, datos=[(HUELLAS, ".")], recoger_datos=[]))
+    # lo que una ventana sencilla no usa (así el .zip se puede pasar por el chat)
+    qt = app / "_internal" / "PySide6"
+    for sobra in ("opengl32sw.dll", "Qt6Pdf.dll", "Qt6Quick.dll", "Qt6Qml.dll", "Qt6QmlModels.dll", "Qt6QmlMeta.dll",
+                  "Qt6QmlWorkerScript.dll", "Qt6VirtualKeyboard.dll", "Qt6OpenGL.dll"):
+        (qt / sobra).unlink(missing_ok=True)
+    shutil.rmtree(qt / "translations", ignore_errors=True)
