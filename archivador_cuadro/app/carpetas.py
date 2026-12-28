@@ -17,6 +17,7 @@ from . import nucleo
 from .clasificar import NO_CORRESPONDE, Clasificador
 from .cuadro import Cuadro, norm
 from .previa import buscar_quipux, clave_num
+from .registro import es_registro
 from .revisar import LEER, SALTAR, Revision, _huella, _texto_archivo
 
 UNIDAD_POR_DEFECTO = "Unidad de Gobernabilidad"
@@ -190,8 +191,7 @@ def leer(ruta: str | Path, persona: str, t=None, cuadro: Cuadro | None = None) -
         if rel in cubiertas:
             continue
         for n in sorted(nombres, key=lambda x: (len(x), x)):       # «acta» antes que «acta (copia)»
-            if (rel, n) in usados or n.lower() in SALTAR or n.startswith(("~$", "_datos_archivo")) or (
-                    n.upper().startswith("INDICE ") and n.lower().endswith(".xlsx")):
+            if (rel, n) in usados or n.lower() in SALTAR or n.startswith(("~$", "_datos_archivo")) or es_registro(n):
                 continue
             p = Path(carpeta) / n
             h = _corta(p)

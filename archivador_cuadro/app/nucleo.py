@@ -23,7 +23,7 @@ from pathlib import Path
 
 from piezas import excel, rutas
 
-from . import NOMBRE
+from . import NOMBRE, registro
 from .clasificar import NO_CORRESPONDE, Clasificador
 from .cuadro import Cuadro
 
@@ -521,7 +521,7 @@ def armar_archivo(docs: list[dict], destino: Path, cuadro: Cuadro, origen, con_p
 
 
 CAMPOS_ARCHIVO = ("id", "numero", "fecha", "hora", "asunto", "para", "tipo_doc", "referencia", "clase", "confianza",
-                  "motivo", "corregido", "ubicacion", "archivos_en", "enviado_por")
+                  "motivo", "corregido", "ubicacion", "archivos_en", "enviado_por", "destinatario")
 
 
 def guardar_datos_archivo(destino: Path, persona: str, unidad: str, docs: list[dict]) -> Path:
@@ -701,6 +701,9 @@ def juntar(t, carpetas: list, responsable: str, destino: Path | None = None) -> 
     unidad = unidades[0] if unidades else ""
     if len(unidades) > 1:
         unidad = cuadro.direccion_de(unidad)
+    r["registro"] = registro.hacer(cuadro, docs, destino, registro.buscar_registros(
+        [c for c in (x[0] if isinstance(x, tuple) else Path(x) for x in carpetas) if c.resolve() != destino.resolve()]),
+        lambda p: texto_pdf(Path(largo(p))) if p.suffix.lower() == ".pdf" else "", t)
     guardar_datos_archivo(destino, responsable, unidad, docs)
     r["excel"] = hacer_excel(cuadro, unidad, docs, destino / "INDICE DE LA UNIDAD.xlsx", responsable)
     r.update(repetidos=repetidos, quitados=quitados, perdidos=perdidos,

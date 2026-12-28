@@ -589,7 +589,8 @@ class Ventana(vq.VentanaBase):
                      "las dos queda una sola vez. Lo de cada persona se queda también en su carpeta.\n"
                      "Lo más fácil: hacer a todas en la MISMA computadora (la de la responsable), una después de otra; "
                      "aquí salen solas y no hay que pasar archivos. Quite la marca a quien no sea de la unidad. Al juntar, el "
-                     "programa pone al día las carpetas de cada una y abre el Excel «INDICE DE LA UNIDAD».\n"
+                     "programa pone al día las carpetas de cada una y abre el Excel compensado (REGISTRO_DOCUMENTOS_ENVIADOS), con el "
+                     "formato del archivador de antes.\n"
                      "¿Ya tienen sus carpetas hechas? Pulse «Agregar carpetas que ya existen» y elija la de cada persona, o la "
                      "carpeta que tiene adentro las de todas. No hace falta volver a entrar a Quipux. También sirve con "
                      "una USB. Esas carpetas no se tocan.")
@@ -710,20 +711,25 @@ class Ventana(vq.VentanaBase):
         if len(r["personas"]) == 1:
             msg += "\nOjo: solo hay lo de una persona. Falta hacer a la otra en esta computadora."
         msg += self._errores_de(r) + "".join(f"\n{x}" for x in r.get("avisos", []))
-        msg += f"\nExcel: {r['excel']}"
+        reg = r["registro"]
+        if reg["sin_cargo"] or reg["sin_entidad"]:
+            msg += (f"\nEn el compensado quedaron en blanco {reg['sin_cargo']} cargos y {reg['sin_entidad']} entidades. "
+                    "Complételos una vez en ese Excel, guárdelo y vuelva a juntar: se llenan solos en los demás de esa "
+                    "persona.")
+        msg += f"\nExcel compensado: {reg['ruta']}\nÍndice con el detalle: {r['excel']}"
         self.l_juntar.setText(msg)
         if self.proyecto is not None:                    # se puso al día lo de cada una: se vuelve a leer
             self.proyecto = nucleo.Proyecto(self.proyecto.persona)
             self.e_destino.setText(self.proyecto.datos.get("destino", ""))
         self._refrescar()
-        self.aviso(msg + "\n\nAhora se abren la carpeta con todo junto y su Excel.")
+        self.aviso(msg + "\n\nAhora se abren la carpeta con todo junto y el Excel compensado.")
         self.abrir(r["destino"])
-        self.abrir(r["excel"])
+        self.abrir(reg["ruta"])
 
     @staticmethod
     def _errores_de(r: dict) -> str:
         msg = ""
-        if "(nuevo " in Path(r["excel"]).name:
+        if any("(nuevo " in Path(x).name for x in (r["excel"], (r.get("registro") or {}).get("ruta", ""))):
             msg += "\nEl Excel anterior estaba abierto: el nuevo se guardó con otro nombre, al lado."
         if r.get("errores"):
             e = r["errores"]

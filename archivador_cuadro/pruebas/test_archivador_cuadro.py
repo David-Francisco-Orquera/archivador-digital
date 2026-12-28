@@ -612,6 +612,89 @@ def test_juntar_carpetas_del_programa_sin_lo_guardado(tmp_path):
     assert len(d["docs"]) == ra["copiados"]
 
 
+def test_destinatario_del_documento():
+    from app import nucleo, registro
+    memo = registro.destinatario("Memorando Nro. IMI-GOB-2098-0001-M\nIbarra, 12 de marzo de 2098\nPARA:\n"
+                                 "Lic. Persona Ficticia Dos\nDirector de Participación Ciudadana\nASUNTO:\nAlgo")
+    assert memo == {"nombre": "Lic. Persona Ficticia Dos", "cargo": "Director de Participación Ciudadana", "entidad": ""}
+    varios = registro.destinatario("PARA: Ing. Uno Ficticio\nJefe de Algo\nSra. Dos Ficticia\nSecretaria\nASUNTO: x")
+    assert varios["nombre"] == "Ing. Uno Ficticio; Sra. Dos Ficticia" and varios["cargo"] == "Jefe de Algo; Secretaria"
+    oficio = registro.destinatario("Oficio Nro. IMI-GOB-2098-0002-O\nAsunto: Algo\nSeñor Ingeniero\nTres Ficticio\n"
+                                   "Presidente\nGAD PARROQUIAL FICTICIO\nEn su Despacho\nDe mi consideración:")
+    assert oficio == {"nombre": "Tres Ficticio", "cargo": "Presidente", "entidad": "GAD PARROQUIAL FICTICIO"}
+    assert registro.destinatario("Acta sin nadie") == {"nombre": "", "cargo": "", "entidad": ""}
+    c = nucleo.cargar_cuadro()
+    ent = registro.entidad_del_cuadro("Director de Participación Ciudadana", c)
+    assert ent == "DIRECCIÓN DE GESTIÓN DE PARTICIPACIÓN CIUDADANA Y GOBERNABILIDAD"
+    assert registro.pestana("", ent) == "PARTICIPACION"
+    assert registro.entidad_del_cuadro("Responsable de Gobernabilidad", c) == "UNIDAD DE GOBERNABILIDAD"
+    assert registro.pestana("", registro.entidad_del_cuadro("Directora Administrativa", c)) == "G.ADMINIST"
+    assert registro.pestana("Director de Obras Públicas", "") == "OBRAS PUB"
+    assert registro.entidad_del_cuadro("Directora", c) == "" and registro.pestana("", "") == "OTROS"
+    assert registro.pestana("Alcalde", "GAD FICTICIO DE OTRO CANTÓN") == "OTROS"
+
+
+def test_compensado_con_el_formato_del_archivador_de_antes(tmp_path):
+    import openpyxl
+    from app import carpetas, nucleo, registro
+    raiz = tmp_path / "Archivo"
+    k, m = _a_mano(raiz)
+    dos = k / "Gestión de Gobernabilidad" / "Resolución de conflictos sociales" / "2098" / "IMI-GOB-2098-0030-M"
+    dos.mkdir()
+    (dos / "IMI-GOB-2098-0030-M.pdf").write_bytes(_pdf(
+        "Memorando Nro. IMI-GOB-2098-0030-M\nIbarra, 2 de abril de 2098\nPARA: Lic. Persona Dos Ficticia\n"
+        "Director de Participación Ciudadana\nASUNTO: =Informe de mediación"))
+    (dos / "fotos.pdf").write_bytes(_pdf("anexo"))
+    viejo = openpyxl.Workbook()                          # un registro del archivador de antes, junto a las carpetas
+    ws = viejo.active
+    ws.title = "OBRAS PUB"
+    for j, x in enumerate(["REMITENTE", "CARGO", "ENTIDAD", "FECHA EMISION", "NRO DOC", "FECHA RECEPCION", "ASUNTO"], 1):
+        ws.cell(3, j, x)
+    ws.append(["Ing. Ficticia Persona Cuatro", "Directora de Obras Públicas", "DIRECCIÓN FICTICIA DE OBRAS PÚBLICAS"])
+    viejo.save(k / "REGISTRO_DOCUMENTOS_RECIBIDOS.xlsx")
+    (m / "05 Monitoreo normativo" / "IMI-GOB-2098-0040-M.pdf").write_bytes(_pdf(
+        "Memorando Nro. IMI-GOB-2098-0040-M\nPARA: Persona Cuatro Ficticia\nASUNTO: Otro"))
+    (m / "05 Monitoreo normativo" / "IMI-GOB-2098-0041-M.pdf").write_bytes(_pdf(
+        "Memorando Nro. IMI-GOB-2098-0041-M\nPARA: Sr. Quinto Inventado\nASUNTO: Otro"))
+    (m / "05 Monitoreo normativo" / "IMI-GOB-2098-0042-M.pdf").write_bytes(_pdf(
+        "Memorando Nro. IMI-GOB-2098-0042-M\nPARA: Sr. Quinto Inventado\nASUNTO: Otro"))
+    hall = carpetas.reconocer(raiz)
+
+    def leer(r):
+        wb = openpyxl.load_workbook(r["registro"]["ruta"])
+        cab = [c.value for c in wb["COMPENSADO"][3]]
+        return wb, {h.title: {f[6]: dict(zip(cab, f)) for f in h.iter_rows(min_row=4, values_only=True)} for h in wb}
+
+    r = nucleo.trabajo_juntar(None, [], hall, "Maria Carrera")
+    wb, h = leer(r)
+    assert r["registro"]["ruta"] == r["destino"] / "REGISTRO_DOCUMENTOS_ENVIADOS.xlsx"
+    assert wb.sheetnames == ["COMPENSADO"] + registro.ORDEN
+    ws, todo = wb["COMPENSADO"], h["COMPENSADO"]
+    assert [c.value for c in ws[3]] == ["SERIE DOCUMENTAL", "SUBSERIE DOCUMENTAL", "DESTINATARIO", "CARGO", "ENTIDAD",
+                                        "FECHA EMISION", "NRO DOC", "FECHA RECEPCION", "ASUNTO", "DESCRIPCION ANEXOS",
+                                        "DIRECCION", "ENVIADO POR"]
+    assert (ws["A3"].fill.fgColor.rgb, ws["A3"].font.name, ws["A3"].font.sz, ws.freeze_panes) == (
+        "00D9E1F2", "Aptos Narrow", 10, "A4")
+    assert len(todo) == r["copiados"] == 7                 # el registro viejo no entra como documento
+    x = todo["IMI-GOB-2098-0030-M"]
+    assert x["DESTINATARIO"] == "Lic. Persona Dos Ficticia" and x["CARGO"] == "Director de Participación Ciudadana"
+    assert x["FECHA EMISION"] == dt.datetime(2098, 4, 2) == x["FECHA RECEPCION"] and x["DIRECCION"] == "GAD MUNICIPAL"
+    assert x["DESCRIPCION ANEXOS"] == "DIGITAL: fotos.pdf" and x["ENVIADO POR"] == "KARINA M"
+    assert x["ASUNTO"] == "=Informe de mediación" and x["SUBSERIE DOCUMENTAL"] == "Resolución de conflictos sociales"
+    assert "IMI-GOB-2098-0030-M" in h["PARTICIPACION"]
+    assert todo["IMI-GOB-2098-0010-M"]["DESCRIPCION ANEXOS"] == "S/A"
+    assert h["OBRAS PUB"]["IMI-GOB-2098-0040-M"]["ENTIDAD"] == "DIRECCIÓN FICTICIA DE OBRAS PÚBLICAS"
+    assert "IMI-GOB-2098-0041-M" in h["OTROS"] and sum(len(v) for t, v in h.items() if t != "COMPENSADO") == 7
+    assert r["registro"]["sin_cargo"] >= 2
+    # completan a mano una sola fila: se respeta y sirve para las demás de esa persona
+    for fila in ws.iter_rows(min_row=4):
+        if fila[6].value == "IMI-GOB-2098-0041-M":
+            fila[3].value, fila[4].value = "Concejal Ficticio", "CONCEJO MUNICIPAL"
+    wb.save(r["registro"]["ruta"])
+    _, h = leer(nucleo.trabajo_juntar(None, [], hall, "Maria Carrera"))
+    assert {"IMI-GOB-2098-0041-M", "IMI-GOB-2098-0042-M"} == set(h["CONCEJO MUN"]) and len(h["COMPENSADO"]) == 7
+
+
 def test_ventana_agregar_carpetas_y_recordarlas(tmp_path, monkeypatch):
     from PySide6.QtWidgets import QApplication, QFileDialog
     from app import ventana
@@ -636,7 +719,7 @@ def test_ventana_agregar_carpetas_y_recordarlas(tmp_path, monkeypatch):
     assert w.lista.count() == 2
     w.e_responsable.setText("Maria Carrera")
     w.juntar()
-    assert abiertos == ["UNIDAD - Maria Carrera", "INDICE DE LA UNIDAD.xlsx"]
+    assert abiertos == ["UNIDAD - Maria Carrera", "REGISTRO_DOCUMENTOS_ENVIADOS.xlsx"]
     w.close()
     app.processEvents()
 
@@ -666,7 +749,7 @@ def test_ventana_juntar_dice_donde_quedo(monkeypatch):
     while not abiertos and time.monotonic() < fin and not any(a.startswith("ERROR") for a in avisos):
         app.processEvents()
         time.sleep(0.01)
-    assert abiertos == ["UNIDAD - Jefa Ficticia", "INDICE DE LA UNIDAD.xlsx"], avisos
+    assert abiertos == ["UNIDAD - Jefa Ficticia", "REGISTRO_DOCUMENTOS_ENVIADOS.xlsx"], avisos
     assert "UNIDAD - Jefa Ficticia" in avisos[-1] and "solo hay lo de una" not in avisos[-1]
     assert hilos == [threading.main_thread()]
     w.lista.item(0).setCheckState(Qt.CheckState.Unchecked)      # quitar la marca a alguien se respeta

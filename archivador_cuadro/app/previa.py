@@ -13,6 +13,7 @@ import re
 from pathlib import Path
 
 from .cuadro import norm
+from .registro import es_registro
 from .revisar import LEER, NUMERO_QUIPUX, SALTAR, _texto_archivo, numeros_quipux
 
 ENCABEZADO = re.compile(r"\bN(?:RO|UM|UMERO|O)?\s*[.:º°]*\s*(" + NUMERO_QUIPUX.pattern + ")")
@@ -43,7 +44,7 @@ def buscar_quipux(raiz: Path, t=None, saltar: tuple = (), cubiertas=(),
     for d, subs, nombres in os.walk(raiz):
         subs[:] = sorted(s for s in subs if s not in saltar)
         utiles = sorted(n for n in nombres if n.lower() not in SALTAR and not n.startswith(("~$", "_datos_archivo"))
-                        and not (n.upper().startswith("INDICE ") and n.lower().endswith(".xlsx")))
+                        and not es_registro(n))
         if utiles and Path(d).relative_to(raiz).as_posix() not in cubiertas:
             carpetas.append((Path(d), utiles))
     total, i = sum(len(n) for _, n in carpetas), 0

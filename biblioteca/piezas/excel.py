@@ -79,11 +79,27 @@ def guardar(hojas: list[Hoja], ruta: str | Path) -> Path:
 def guardar_aunque_este_abierto(hojas: list[Hoja], ruta: str | Path) -> Path:
     """Como `guardar`, pero si ese Excel está abierto (Windows no deja reemplazarlo) lo guarda al lado con la hora en
     el nombre. Devuelve dónde quedó: si no es `ruta`, conviene decírselo a la persona."""
-    ruta = Path(ruta)
     try:
         return guardar(hojas, ruta)
     except PermissionError:
-        return guardar(hojas, ruta.with_name(f"{ruta.stem} (nuevo {dt.datetime.now():%Y-%m-%d %H-%M-%S}){ruta.suffix}"))
+        return guardar(hojas, _al_lado(ruta))
+
+
+def libro_aunque_este_abierto(wb, ruta: str | Path) -> Path:
+    """Lo mismo para un libro de openpyxl armado a mano (con un formato que no es el de la casa)."""
+    ruta = Path(ruta)
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        wb.save(str(ruta))
+    except PermissionError:
+        ruta = _al_lado(ruta)
+        wb.save(str(ruta))
+    return ruta
+
+
+def _al_lado(ruta: str | Path) -> Path:
+    ruta = Path(ruta)
+    return ruta.with_name(f"{ruta.stem} (nuevo {dt.datetime.now():%Y-%m-%d %H-%M-%S}){ruta.suffix}")
 
 
 def _norm(t) -> str:

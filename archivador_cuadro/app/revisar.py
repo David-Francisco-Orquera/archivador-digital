@@ -24,6 +24,7 @@ from piezas.textos import parecido
 
 from .clasificar import NO_CORRESPONDE, Clasificador
 from .cuadro import Cuadro, Fila, norm
+from .registro import es_registro
 
 LEER = {".pdf", ".docx", ".docm", ".txt"}
 SALTAR = {"desktop.ini", "thumbs.db"}
@@ -136,7 +137,7 @@ class Revision:
     def revisar(self, t=None) -> list[Archivo]:
         todos = [p for p in self.raiz.rglob("*") if p.is_file() and p.name.lower() not in SALTAR
                  and not p.name.startswith(("~$", "_datos_archivo"))
-                 and not (p.name.startswith("INDICE ") and p.suffix.lower() == ".xlsx")]
+                 and not es_registro(p.name)]
         for i, p in enumerate(todos):
             if t is not None:
                 if getattr(t, "parar", False):
