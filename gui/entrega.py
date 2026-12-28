@@ -122,7 +122,7 @@ class _TrabajoIndice(QObject):
         try:
             from salida.indice_informe import crearIndice
             r = crearIndice(self.informe, self.carpetas, config=cargarConfig(),
-                            cache_ruta=str(rutaCache()), avance=self.avance.emit)
+                            cache_ruta=str(rutaCache()), avance=self.avance.emit, memoria=_memoria())
             self.terminado.emit(r)
         except Exception as e:  # se muestra al usuario
             self.fallo.emit(str(e))
@@ -133,6 +133,7 @@ class PantallaEntrega(QWidget):
         super().__init__()
         self.hilo: QThread | None = None
         self.ultimo: dict | None = None
+        self._sin_aplicar: dict[int, str] = {}   # decidido en la revisión y aún no aplicado
         v = QVBoxLayout(self)
         titulo = QLabel("Índice y carpeta de entrega")
         titulo.setObjectName("titulo")
@@ -530,6 +531,7 @@ class PantallaEntrega(QWidget):
         filas = sorted(r["resultados"], key=lambda x: (ESTADOS_ORDEN[x.estado],
                                                         x.destino.name if x.destino else ""))
         self._filas = filas
+        self._sin_aplicar = {}
         for x in filas:
             i = self.tabla.rowCount()
             self.tabla.insertRow(i)
@@ -567,7 +569,8 @@ class PantallaEntrega(QWidget):
         if volver is not None:   # viene de «Aplicar mis decisiones»: vuelve a la revisión
             from PySide6.QtCore import QTimer
             igual = next((x for x in filas if x.entrada.numero == volver[0]
-                          and x.entrada.documento == volver[1]), None)
+                          and volver[1] in (x.entrada.documento, x.entrada.original)), None) \
+                or next((x for x in filas if x.entrada.numero == volver[0]), None)   # cambió de clase
             QTimer.singleShot(0, lambda: self._vistaPrevia(filas.index(igual) if igual else -1))
 
     def _mostrarResumen(self, r: dict, pendientes: int = 0):
@@ -607,7 +610,8 @@ class PantallaEntrega(QWidget):
             return
         from gui.vista_entrega import VistaEntrega
         dlg = VistaEntrega(self._filas, COLOR, Path(self.ultimo["carpeta"]) if self.ultimo else None,
-                           self, convenio=(self.ultimo or {}).get("convenio", ""), memoria=_memoria())
+                           self, convenio=(self.ultimo or {}).get("convenio", ""), memoria=_memoria(),
+                           decididos=self._sin_aplicar)
         if 0 <= fila < len(self._filas):
             dlg.irADocumento(self._filas[fila])
         dlg.showMaximized()

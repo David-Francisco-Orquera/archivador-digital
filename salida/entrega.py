@@ -76,6 +76,8 @@ class EntradaIndice:
     pedidos: list[Pedido] = field(default_factory=list)
     soporte: str = ""   # "digital", "fisico" o "" (columna ORIGEN del indice)
     paginas_texto: str = ""  # columna PAGINAS/FOJAS: hojas del PDF donde esta el documento
+    clase: str = ""     # lo que David dijo que es en la revisión: "cita" o una clase de documento
+    original: str = ""  # cómo la llama el índice, si la clase elegida le cambió el nombre
 
 
 @dataclass
@@ -1188,7 +1190,7 @@ def _motivo(r: "Resultado", lector: LectorGrandes, convenio: str, n_pdf: int) ->
     """Qué se buscó, qué se encontró y en qué hoja (David 2026-12-23). Solo con lo ya leído."""
     from salida import extraer_documento as ed
     from salida import titulo_documento as td
-    if r.estado == NO_APLICA:
+    if r.estado == NO_APLICA or (r.entrada.clase == "cita" and r.origen is None):
         return ""
     ent = r.entrada
     b = ed.preparar(ent.documento, ent.fecha, excluir=[convenio])
@@ -2025,11 +2027,18 @@ def _aplicarMemoria(resultados: list, convenio: str, memoria, elegidos: dict,
         if r.origen is None or r.estado in FALTANTES:
             continue
         doc = r.entrada.documento
+        if r.entrada.clase == "cita":
+            continue
         if elegidos.get(claveFila(doc)) == r.origen or (claveFila(doc) in elegidos and r.origen in
                                                         memoria.ubicarPartes(convenio, doc, archivos, huella)):
             if r.estado == "Copiado - revisar":
                 r.estado = "Copiado"
-            r.observacion = ("Lo elegiste tú en la revisión. " + (r.observacion or "")).strip()
+            # caso 013-PSM-2023, fila 2: eligió un archivo y se mostraba otro nombre sin explicarlo
+            nombre = str((memoria.elegido(convenio, doc) or {}).get("nombre") or "")
+            igual = (f"«{nombre}», el que elegiste, tiene exactamente el mismo contenido que "
+                     f"«{r.origen.name}». " if nombre and elegidos.get(claveFila(doc)) == r.origen
+                     and nombre.lower() != r.origen.name.lower() else "")
+            r.observacion = ("Lo elegiste tú en la revisión. " + igual + (r.observacion or "")).strip()
         elif "revisar" in r.estado and memoria.esConfirmado(convenio, doc, r.origen, huella):
             r.estado = EXTRAIDO if r.estado == EXTRAIDO_REVISAR else "Copiado"
             r.observacion = ("Confirmado por ti en la revisión. " + (r.observacion or "")).strip()
@@ -2074,6 +2083,21 @@ def _candidatosPorTitulo(resultados: list, buscador: "Buscador", lector: LectorG
             r.candidatos.append(Candidato(x.pdf, 50 + 20 * len(x.apoyos), [
                 f"lleva ese título en la hoja {x.hojas[0] + 1}"
                 + (", con " + " y ".join(x.apoyos) if x.apoyos else ", sin la fecha ni el convenio")]))
+
+
+def _aplicarClases(entradas: list[EntradaIndice], convenio: str, memoria) -> None:
+    """Lo que David eligió en la revisión (cita o clase de documento): manda sobre el ORIGEN del
+    índice y le cambia el nombre a la fila, que es lo que se busca y como se entrega."""
+    memoria.usarIndice(convenio, [e.documento for e in entradas])
+    clases = [memoria.clase(convenio, e.documento) for e in entradas]
+    nombres = [memoria.nombreDe(convenio, e.documento) for e in entradas]
+    for e, clase, nombre in zip(entradas, clases, nombres):
+        e.clase = clase
+        if nombre != e.documento:
+            e.original, e.documento = e.documento, nombre
+        if clase and clase != "cita" and e.soporte == "indirecta":
+            e.soporte = ""      # es un documento propio: se busca y, si no está, falta
+    memoria.usarIndice(convenio, [e.documento for e in entradas])
 
 
 def filasAgregadas(memoria, convenio: str, entradas: list[EntradaIndice]) -> list[EntradaIndice]:
@@ -2122,6 +2146,7 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
         raise ValueError("No se encontró en el índice ninguna tabla con una columna ARCHIVO.")
     if memoria is not None:     # filas que David agregó a mano en la revisión («Agregar documento»)
         entradas += filasAgregadas(memoria, convenio, entradas)
+        _aplicarClases(entradas, convenio, memoria)
     # si la carpeta ya existe se ACTUALIZA (no se crea otra _2): se arma al lado y se pasa
     from salida.actualizar_carpeta import carpetaTemporal, sincronizar, textoResumen
     carpeta_final = Path(destino)
@@ -2145,7 +2170,6 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
     partes: dict = {}      # otros archivos de la misma fila (documento partido)
     if memoria is not None and memoria.hayDecisiones(convenio):
         from salida.memoria_entrega import claveFila
-        memoria.usarIndice(convenio, [e.documento for e in entradas])
         for e in entradas:
             p_e = memoria.ubicarElegido(convenio, e.documento, archivos,
                                         lambda x: _huella(x, huellas))
@@ -2198,6 +2222,11 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
     for pos, (_, ent) in enumerate(orden, start=1):
         _parar()
         avance(f"Documento {pos} de {len(orden)}: {ent.documento[:60]}")
+        if ent.clase == "cita":
+            # David dijo que es una cita: ni se busca ni se entrega; abajo se dice quién la cita
+            resultados.append(Resultado(ent, Pedido(""), CITA_INDIRECTA, observacion=(
+                "Dijiste en la revisión que es una cita: no hace falta conseguirlo ni se entrega aparte.")))
+            continue
         if _RE_PROCESO.match(ent.documento or ""):
             # índice viejo con filas «Proceso …»: un proceso no es un documento (David 2026-12-07)
             for ped in ent.pedidos or [Pedido("")]:
@@ -2548,7 +2577,7 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
             else:
                 r.observacion += (" Ojo: no se encontró en las carpetas qué documento lo cita; "
                                   "revise que el índice diga cuál es.")
-            if esPrincipal(r.entrada.documento, convenio):
+            if r.entrada.clase != "cita" and esPrincipal(r.entrada.documento, convenio):
                 r.observacion += (" Ojo: es un documento principal (convenio, contrato o acta): "
                                   "confirme que de verdad no existe su PDF.")
             continue
@@ -2556,6 +2585,13 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
             continue      # (lo hallado era OTRO documento que lo cita: también cita indirecta)
         avance(f"Buscando quién cita «{r.entrada.documento[:50]}»…")
         c = _citadoEn(r.entrada, buscador, lector, convenio, resultados)
+        if c and r.entrada.clase:
+            r.observacion = " ".join(x for x in (
+                r.observacion, f"Dijiste que es un documento propio y no está su PDF; solo se menciona: "
+                f"{_textoCita(c)} Consígalo o, si es una cita, márquelo «Es una cita» en la revisión.") if x)
+            if r.estado != FISICO:
+                r.estado, r.detalle = SOLO_CITADO, f"{c[0][0].name}, {c[0][1]}"
+            continue
         if c and esPrincipal(r.entrada.documento, convenio) and not _citadoPorElConvenio(c):
             # convenio, contrato o acta: que otro lo nombre no lo reemplaza (revisión 2026-12-22)
             r.observacion = " ".join(x for x in (
@@ -2588,11 +2624,16 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
     if memoria is not None:
         for r in resultados:       # lo que eligió ya no está: se dice, no se calla
             reg = memoria.elegido(convenio, r.entrada.documento)
-            if reg and _claveFilaMem(r.entrada.documento) not in elegidos:
+            if reg and r.entrada.clase != "cita" and _claveFilaMem(r.entrada.documento) not in elegidos:
                 r.observacion = (f"OJO: usted eligió «{reg.get('nombre', '')}» para esta fila, pero ya no está "
                                  f"en las carpetas ni en su lugar ({reg.get('ruta', '')}). "
                                  + (r.observacion or "")).strip()
         _aplicarMemoria(resultados, convenio, memoria, elegidos, buscador, lector, archivos, avance)
+    for r in resultados:
+        if r.entrada.clase and r.entrada.clase != "cita":
+            r.observacion = " ".join(x for x in (
+                f"Dijiste que es: {r.entrada.clase}" + (f" (el índice dice «{r.entrada.original}»)."
+                                                        if r.entrada.original else "."), r.observacion) if x)
     if lector.sin_leer:   # lo que falta puede estar en un escaneado que aún no se leyó
         n = len(lector.sin_leer)
         for r in resultados:
@@ -2749,7 +2790,9 @@ class _Marcador:
         from salida.citas_informe import citasDelDocumento, marcarPdf
         if not res.destino or res.destino.suffix.lower() != ".pdf":
             return
-        cita = citasDelDocumento(self.parrafos, nombre_doc or res.entrada.documento, self.convenio)
+        # el informe lo llama como el índice, no con la clase que David eligió
+        cita = citasDelDocumento(self.parrafos, nombre_doc or res.entrada.original
+                                 or res.entrada.documento, self.convenio)
         if not cita.parrafos and nombre_doc:
             cita = citasDelDocumento(self.parrafos, res.entrada.documento, self.convenio)
         if not cita.parrafos:
@@ -2891,8 +2934,9 @@ def compararConAnterior(antes: dict | None, resultados: list[Resultado], carpeta
         return d
     previos = {_claveFalta(f["numero"], f["documento"], f["archivo"]) for f in antes["faltan"]}
     for r in resultados:
-        if r.destino is not None and _claveFalta(r.entrada.numero, r.entrada.documento,
-                                                 r.pedido.nombre) in previos:
+        if r.destino is not None and r.entrada.clase != "cita" and any(
+                _claveFalta(r.entrada.numero, doc, r.pedido.nombre) in previos
+                for doc in (r.entrada.documento, r.entrada.original) if doc):
             d["hallados_ahora"].append(r)
     if antes["firmas"]:
         d["archivos_nuevos"] = [Path(a) for a, t, m in firmas if (a, t, m) not in antes["firmas"]]
@@ -2952,7 +2996,7 @@ def sinFilaEnIndice(informe: str | Path, entradas: list[EntradaIndice]) -> list[
     except Exception:
         return []
     from salida.extraer_documento import claveCodigo
-    textos = [normalizar(e.documento) + "_" + normalizar(" ".join(p.nombre for p in e.pedidos))
+    textos = [normalizar(f"{e.documento} {e.original}") + "_" + normalizar(" ".join(p.nombre for p in e.pedidos))
               for e in entradas]
     claves = [claveCodigo(e.documento) for e in entradas]
     faltan: list[str] = []

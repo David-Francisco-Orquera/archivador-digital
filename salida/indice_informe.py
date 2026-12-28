@@ -354,6 +354,7 @@ class DocCitado:
     amparos: list[bool] = field(default_factory=list)
     # «no consta una tercera adenda», «…ni el acta de recepción definitiva»: lo que NO existe
     negadas: list[bool] = field(default_factory=list)
+    nombre_elegido: str = ""    # el nombre con la clase que David eligió en la revisión
 
     @property
     def normativa(self) -> bool:
@@ -375,6 +376,8 @@ class DocCitado:
         return sorted(vistos, key=_ordenNumeral)
 
     def descripcion(self) -> str:
+        if self.nombre_elegido:
+            return self.nombre_elegido
         if self.nombre:
             base = self.nombre
         elif re.fullmatch(r"[\d\s/-]+", self.codigo) or self.tipo in _CON_NRO:
@@ -476,6 +479,21 @@ _TIPOS = [
     ("Orden de pago", r"[oó]rden(?:es)?\s+de\s+pago"),
 ]
 _RE_TIPO = re.compile("|".join(f"(?P<t{i}>{e})" for i, (_, e) in enumerate(_TIPOS)), re.IGNORECASE)
+# clases que se pueden elegir a mano en la revisión (David 2026-12-28): los tipos de arriba y los
+# documentos sin número que ya se reconocen por su nombre (_NOMBRADOS). Un proceso no es un documento.
+CLASES_DOCUMENTO = sorted({n for n, _ in _TIPOS if n != "Proceso"} | {
+    "Acta de Fiel Cumplimiento", "Acta de asamblea parroquial", "Adenda", "Certificación",
+    "Convenio Modificatorio", "Estudios definitivos", "Formato de Inversión",
+    "Impresión del portal SERCOP", "Kardex de Cuentas por Cobrar", "Reporte BCE"}, key=lambda x: _sinTildes(x).lower())
+
+
+def tipoAlInicio(documento: str) -> int:
+    """Hasta dónde llega el tipo con que empieza el nombre de una fila («Acta de recepción
+    definitiva Nro. 3» -> «Acta de recepción definitiva»); 0 si no empieza con un tipo conocido."""
+    largos = [m.end() for _, e in _TIPOS for m in [re.match(e, documento or "", re.IGNORECASE)] if m]
+    return max(largos, default=0)
+
+
 # codigo: grupos de letras/numeros unidos por guiones o '/', con al menos un numero
 _COD = r"(?:CE\s\d{4}/\d{1,6}|[A-Z0-9]{1,12}(?:[-/][A-Z0-9]{1,12}){1,6})"
 _RE_CODIGO = re.compile(rf"(?<![\w.-])(?:{_COD})(?![\w-])")
@@ -1655,8 +1673,26 @@ class Indice:
         return [d for _, _, ds in self.secciones for d in ds]
 
 
+CITA_ELEGIDA = "otro documento (usted lo marcó como cita en la revisión)"
+
+
+def _aplicarClases(docs: list[DocCitado], convenio: str, memoria) -> dict[int, str]:
+    """Lo que David eligió en la revisión (cita o clase de documento) para cada fila del índice:
+    {id(doc): elegido}. La clase cambia el nombre de la fila."""
+    if memoria is None or not memoria.hayDecisiones(convenio):
+        return {}
+    memoria.usarIndice(convenio, [d.descripcion() for d in docs])
+    elegidas = {id(d): memoria.clase(convenio, d.descripcion()) for d in docs}
+    nombres = {id(d): memoria.nombreDe(convenio, d.descripcion()) for d in docs}
+    for d in docs:
+        if elegidas[id(d)] and nombres[id(d)] != d.descripcion():
+            d.nombre_elegido = nombres[id(d)]
+            d.tipo = elegidas[id(d)]
+    return {k: v for k, v in elegidas.items() if v}
+
+
 def armarIndice(informe: str | Path, carpetas: list | None = None, config: dict | None = None,
-                cache_ruta=None, avance=None) -> Indice:
+                cache_ruta=None, avance=None, memoria=None) -> Indice:
     avance = avance or (lambda t: None)
     reglas = cargarReglas()
     avance("Leyendo el informe final…")
@@ -1665,18 +1701,26 @@ def armarIndice(informe: str | Path, carpetas: list | None = None, config: dict 
     dudas = posiblesOmitidos(parrafos, docs)
     normas = [d for d in docs if d.normativa]
     docs = [d for d in docs if not d.normativa]
+    elegidas = _aplicarClases(docs, datos.get("convenio") or _convenioDe(Path(informe).stem.replace("_", " ")), memoria)
     if carpetas:
         u = Ubicador(carpetas, config, cache_ruta, avance, reglas, Path(informe))
         u.convenio = datos.get("convenio", "")
         for i, d in enumerate(docs, start=1):
             avance(f"Ubicando documento {i} de {len(docs)}: {d.descripcion()[:60]}")
-            if d.origen_sugerido == "propio":
+            if d.origen_sugerido == "propio" or elegidas.get(id(d)) == "cita":
                 continue
             u.ubicar(d)
     elif docs:
         for d in docs:
             if d.origen_sugerido != "propio":
                 d.revisar.append("no se buscaron archivos (no se eligieron carpetas)")
+    for d in docs:      # lo que David eligió en la revisión manda sobre la regla de las citas
+        if elegidas.get(id(d)) == "cita":
+            d.cita_en, d.revisar = d.cita_en or CITA_ELEGIDA, []
+        elif elegidas.get(id(d)) and d.cita_en and not d.ubicaciones:
+            d.revisar.append(f"solo se menciona en {d.cita_en}; usted dijo que es un documento propio "
+                             f"({elegidas[id(d)]}): falta su archivo")
+            d.cita_en = ""
     for d in docs:
         if d.cita_en and not d.ubicaciones:
             d.fuente = _fuenteDe(d, docs)
@@ -2044,11 +2088,11 @@ def escribirExcel(indice: Indice, ruta: str | Path) -> Path:
 
 
 def crearIndice(informe: str | Path, carpetas: list | None = None, destino: str | Path | None = None,
-                config: dict | None = None, cache_ruta=None, avance=None) -> dict:
+                config: dict | None = None, cache_ruta=None, avance=None, memoria=None) -> dict:
     """Lo que usa la pantalla: arma el índice y guarda el .docx (y el Excel de revisión) junto
     al informe, o en `destino`. Nunca pisa un índice que ya existe (agrega _2, _3…)."""
     avance = avance or (lambda t: None)
-    indice = armarIndice(informe, carpetas, config, cache_ruta, avance)
+    indice = armarIndice(informe, carpetas, config, cache_ruta, avance, memoria)
     if not indice.documentos:
         raise ValueError("No se encontraron documentos citados en el informe. ¿Es el informe final (.docx)?")
     ruta = Path(destino) if destino else rutaSalida(informe)
