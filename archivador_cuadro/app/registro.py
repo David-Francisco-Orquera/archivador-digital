@@ -28,6 +28,7 @@ COLUMNAS = [("SERIE DOCUMENTAL", 22.6), ("SUBSERIE DOCUMENTAL", 30.9), ("DESTINA
 FILA_TITULOS = 3
 DIRECCION = "GAD MUNICIPAL"
 SIN_ANEXOS = "S/A"
+VER_EN_SMARTGOB = "REVISAR EN SMARTGOB"      # su lista no dice si tiene anexos: no se puede afirmar «S/A»
 # pestaña del formato -> cómo se reconoce en la entidad (o en el cargo, si no hay entidad); manda la primera
 PESTANAS = [("PARTICIPACION", r"PARTICIPACION CIUDADANA|GOBERNABILIDAD"),
             ("CONCEJO MUN", r"\bCONCEJO MUNICIPAL|\bCONCEJAL"),
@@ -260,7 +261,7 @@ def hacer(cuadro: Cuadro, docs: list[dict], destino: Path, fuentes: list[Path], 
         cargo = (doc.get("cargo") if mismo else "") or sabe["CARGO"]
         entidad = (doc.get("entidad") if mismo else "") or sabe["ENTIDAD"]
         numero = str(d.get("numero") or "")
-        if not entidad and not norm(numero).endswith("-O"):       # un oficio puede ir a otra institución
+        if not entidad and not re.search(r"^O-|-O$", norm(numero)):       # un oficio puede ir a otra institución
             entidad = entidad_del_cuadro(cargo, cuadro)
         cargo = next((x for x in antes.get((norm(numero), "CARGO"), []) if x != cargo), cargo)
         entidad = next((x for x in antes.get((norm(numero), "ENTIDAD"), []) if x != entidad), entidad)
@@ -269,7 +270,8 @@ def hacer(cuadro: Cuadro, docs: list[dict], destino: Path, fuentes: list[Path], 
         f, fecha = cuadro.por_clave[d["clase"]], _fecha(d.get("fecha"))
         anexos = [a for a in archivos if a != propio]
         fila = [f.serie, f.subserie, nombre, cargo, entidad, fecha, numero, fecha, d.get("asunto") or "",
-                "DIGITAL: " + ", ".join(anexos) if anexos else SIN_ANEXOS, DIRECCION, d.get("enviado_por") or ""]
+                "DIGITAL: " + ", ".join(anexos) if anexos else
+                VER_EN_SMARTGOB if d.get("sistema") == "SmartGob" else SIN_ANEXOS, DIRECCION, d.get("enviado_por") or ""]
         hojas[TODO].append(fila)
         hojas[pestana(cargo, entidad)].append(fila)
     return {"ruta": _escribir(hojas, ruta), "filas": len(van), "sin_cargo": sin["cargo"], "sin_entidad": sin["entidad"]}

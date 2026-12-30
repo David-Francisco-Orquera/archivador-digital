@@ -28,7 +28,9 @@ from .registro import es_registro
 
 LEER = {".pdf", ".docx", ".docm", ".txt"}
 SALTAR = {"desktop.ini", "thumbs.db"}
-NUMERO_QUIPUX = re.compile(r"\b[A-Z]{2,}(?:-[A-Z0-9]{1,10}){1,4}-\d{4}-\d{3,6}-[A-Z]{1,2}\b")
+# «IMI-GOB-2026-01234-M» de Quipux o «M-IMI-GOB-0123-2026-SG» de SmartGob
+NUMERO_QUIPUX = re.compile(r"\b(?:[A-Z]-[A-Z]{2,}(?:-[A-Z0-9]{1,10}){1,6}-\d{3,6}-20\d{2}-SG|"
+                           r"[A-Z]{2,}(?:-[A-Z0-9]{1,10}){1,4}-\d{4}-\d{3,6}-[A-Z]{1,2})\b")
 PARECIDO_CARPETA = 0.72
 
 

@@ -1025,3 +1025,114 @@ def test_funciona_hasta_el_30_de_abril_de_2027(tmp_path):
     vencido = cad.estado(dt.date(2027, 5, 1))
     assert not vencido["vigente"] and vencido["motivo"] == "fecha"
     assert "30/04/2027" in cad.mensaje(vencido)
+
+
+# ------------------------------------------------------------------ SmartGob (ficticio)
+CAB_SG = ["Nro. Documento", "Trámite", "Clasificacion", "Asunto", "Fecha Documento", "Para", "Acciones"]
+
+
+class TabSmartGob:
+    """Contesta lo mismo que el JS de app/smartgob.py dentro de la página (comprobado aparte con PrimeFaces real)."""
+
+    def __init__(self, filas, viejo=False):
+        self.filas, self.viejo, self.sesion, self.ultimo, self.pedidos = filas, viejo, True, None, []
+
+    def evaluar(self, js, espera=0, promesa=False):
+        import base64
+        if "XMLHttpRequest" in js or "fetch(" in js:
+            asunto = next(f[3] for f in self.filas if f[0] == self.ultimo)
+            pdf = _pdf(f"GAD FICTICIO\nDocumento Nro. {self.ultimo}\nASUNTO: {asunto}\nTexto del documento ficticio.")
+            return {"ok": True, "data": base64.b64encode(pdf).decode()}
+        que, a, b = json.loads("[" + js[js.rindex("})(") + 3:].rstrip().rstrip(";")[:-1] + "]")
+        if que == "estado":
+            return {"lista": self.sesion}
+        if not self.sesion:
+            return {"sin": True}
+        if que == "pagina":
+            self.pedidos.append(a)
+            return {"cab": CAB_SG, "filas": self.filas[a * b:(a + 1) * b], "pagina": a,
+                    "paginas": -(-len(self.filas) // b)}
+        assert que == "documento"
+        if not self.viejo or self.ultimo is None:
+            self.ultimo = a
+        return {"urls": [], "url": "https://smartgob.ibarra.gob.ec/administrativo/procesos/x.xhtml"}
+
+
+def _filas_sg(n=65, unidades=("UG",)):
+    asuntos = ["Informe de mediación del conflicto entre moradores", "Solicitud de vacaciones"]
+    hoy = dt.datetime(2026, 12, 20, 8, 13)
+    return [[f"M-IMI-{unidades[i % len(unidades)]}-{500 - i:04d}-2026-SG", "", "PUBLICO", f"{asuntos[i % 2]} {i}",
+             (hoy - dt.timedelta(days=i * 5)).strftime("%Y-%m-%d %H:%M"), "(PARA) PERSONA FICTICIA UNO\n(CC) OTRA PERSONA",
+             ""] for i in range(n)]
+
+
+def _smartgob(tab):
+    from app.smartgob import SmartGob
+    return SmartGob(tab, dormir=lambda s: None)
+
+
+def test_smartgob_leer_bajar_y_compensado(tmp_path):
+    import openpyxl
+    from app import nucleo
+    pr = nucleo.Proyecto("Persona Ficticia", GOB, desde="2026-07-01")
+    pr.agregar([{"id": "9", "numero": "IMI-UG-2026-00009-M", "fecha": "2026-08-01", "asunto": "Vacaciones"}])
+    tab = TabSmartGob(_filas_sg())
+    r = pr.leer_smartgob(_smartgob(tab))
+    assert r["nuevos"] == r["total"] == sum(f[4] >= "2026-07-01" for f in tab.filas) and tab.pedidos == [0, 1]
+    d = next(x for x in pr.docs if x.get("sistema") == "SmartGob")
+    assert (d["para"], d["tipo_doc"], d["hora"]) == ("PERSONA FICTICIA UNO", "Memorando", "08:13")
+    assert pr.leer_smartgob(_smartgob(tab))["nuevos"] == 0
+    pr.clasificar()
+    esperados = len(pr.por_bajar("SmartGob"))
+    abiertos = []
+    con = {"Quipux": lambda: abiertos.append("Quipux"), "SmartGob": lambda: None}
+    from unittest import mock
+    with mock.patch.object(nucleo, "smartgob_de", lambda t, c: _smartgob(tab)):
+        b = nucleo.trabajo_descargar_todo(None, pr, con)
+    assert b["bajados"] == esperados > 5 and not b["errores"] and not abiertos      # no pide entrar a Quipux
+    pr.armar()
+    j = nucleo.trabajo_juntar(None, ["Persona Ficticia"], [], "Jefa Ficticia")
+    filas = list(openpyxl.load_workbook(j["registro"]["ruta"])["COMPENSADO"].iter_rows(min_row=4, values_only=True))
+    assert any("REVISAR EN SMARTGOB" in f and any(str(c).endswith("-2026-SG") for c in f) for f in filas)
+
+
+def test_smartgob_no_mezcla_ni_inventa():
+    from piezas.quipux import QuipuxError
+    with pytest.raises(QuipuxError, match="todo el municipio"):
+        _smartgob(TabSmartGob(_filas_sg(unidades=("UG", "TES", "DDO", "UAVC")))).enviados("2026-01-01")
+    cerrada = TabSmartGob(_filas_sg())
+    cerrada.sesion = False
+    with pytest.raises(QuipuxError, match="Se cerró la sesión"):
+        _smartgob(cerrada).enviados("2026-01-01")
+    tab = TabSmartGob(_filas_sg(), viejo=True)                # SmartGob vuelve a dar el documento anterior
+    sg = _smartgob(tab)
+    uno, dos = [{"numero": tab.filas[i][0], "fecha": tab.filas[i][4][:10], "hora": "08:13"} for i in (0, 1)]
+    assert sg.descargar(uno)[1] == uno["numero"] + ".pdf" and "aviso" not in uno
+    with pytest.raises(QuipuxError, match="no entregó"):
+        sg.descargar(dos)
+    otro = _smartgob(tab)                                     # sin haber visto el anterior: lo guarda, pero avisa
+    otro.descargar(dos)
+    assert "no dice este número" in dos["aviso"]
+
+
+def test_numero_de_smartgob_en_carpetas():
+    from app.revisar import NUMERO_QUIPUX
+    from app.smartgob import para, unidad_de
+    assert NUMERO_QUIPUX.findall("01 M-IMI-D-C-P-0455-2026-SG e IMI-GOB-2026-01234-M") == [
+        "M-IMI-D-C-P-0455-2026-SG", "IMI-GOB-2026-01234-M"]
+    assert unidad_de("M-IMI-D-C-P-0455-2026-SG") == "D-C-P"
+    assert para("(PARA) UNO DOS (PARA) TRES (CC) X") == "UNO DOS; TRES"
+
+
+def test_ventana_apartado_de_smartgob(monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from app import ventana
+    v = ventana.Ventana()
+    v._ocupar(True)
+    assert not v.b_leer_sg.isEnabled()
+    v._ocupar(False)
+    assert v.b_abrir_sg.isEnabled() and v.con_sg is None
+    v.close()
+    app.processEvents()

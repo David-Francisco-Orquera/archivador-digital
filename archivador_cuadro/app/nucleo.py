@@ -183,6 +183,26 @@ class Proyecto:
         self.guardar()
         return {"nuevos": nuevos, "total": len(self.docs), "incompletos": incompletos, "bandeja": info["nombre"]}
 
+    def leer_smartgob(self, sg, t=None) -> dict:
+        """Lee Comunicaciones > Enviados de SmartGob desde «desde» (o desde un mes antes de lo último leído)."""
+        desde = self.datos.get("desde") or "2019-01-01"
+        if self.datos.get("leido_sg") and self.datos.get("leido_sg_desde", "9999") <= desde:
+            ultimo = dt.date.fromisoformat(self.datos["leido_sg"]) - dt.timedelta(days=31)
+            inicio = max(desde, ultimo.isoformat())
+        else:
+            inicio = desde
+        docs = sg.enviados(inicio, (lambda i, n, x: t.avisar(i, n, x)) if t is not None else (lambda i, n, x: None))
+        otra = self._es_de_otra(docs)
+        if otra:
+            from piezas.quipux import QuipuxError
+            raise QuipuxError(f"En el navegador parece estar abierto el SmartGob de {otra}, no el de {self.persona}. "
+                              "Cierre la sesión en SmartGob y entre con el usuario correcto.")
+        nuevos = self.agregar(docs)
+        self.datos.update(leido_sg=dt.date.today().isoformat(), leido_sg_desde=desde)
+        self.guardar()
+        return {"nuevos": nuevos, "total": sum(1 for d in self.docs if d.get("sistema") == sg.sistema),
+                "incompletos": [], "bandeja": "Enviados de SmartGob"}
+
     def _es_de_otra(self, pantalla: list[dict]) -> str:
         """Si lo que se ve en Quipux ya se había leído como enviado de OTRA persona, su nombre."""
         ids = {d["id"] for d in pantalla}
@@ -227,15 +247,20 @@ class Proyecto:
         p = self.carpeta_bajados(d) / "_texto.txt"
         return p.read_text(encoding="utf-8", errors="ignore") if p.exists() else ""
 
+    def por_bajar(self, sistema: str, incluir_dudosos: bool = True) -> list[dict]:
+        self.comprobar_carpeta()
+        return [d for d in self.docs if d.get("sistema", "Quipux") == sistema and not d.get("ya_esta")
+                and (not d.get("bajado") or d.get("anexos_faltan"))
+                and (d.get("clase") not in (NO_CORRESPONDE, "", None) or
+                     (incluir_dudosos and d.get("clase") == NO_CORRESPONDE and d.get("confianza") == "baja"
+                      and not d.get("corregido")))]
+
     def descargar(self, q, t=None, incluir_dudosos: bool = True) -> dict:
         """Baja (documento + anexos) los que corresponden y, si se pide, los «No corresponde» dudosos para leer su
         texto. Lo ya bajado no se vuelve a pedir."""
         clf = self.clasificador()
-        self.comprobar_carpeta()
-        pend = [d for d in self.docs if not d.get("ya_esta") and (not d.get("bajado") or d.get("anexos_faltan")) and
-                (d.get("clase") not in (NO_CORRESPONDE, "", None) or
-                 (incluir_dudosos and d.get("clase") == NO_CORRESPONDE and d.get("confianza") == "baja"
-                  and not d.get("corregido")))]
+        sistema = getattr(q, "sistema", "Quipux")
+        pend = self.por_bajar(sistema, incluir_dudosos)
         hechos, errores = 0, []
         for i, d in enumerate(pend):
             if t is not None:
@@ -278,8 +303,8 @@ class Proyecto:
                 if not q.sesion_viva():
                     from piezas.quipux import QuipuxError
                     self.guardar()
-                    raise QuipuxError("Se cerró la sesión de Quipux. Vuelva a entrar en la ventana del navegador y "
-                                      "pulse «Descargar documentos» (sigue desde donde quedó).") from e
+                    raise QuipuxError(f"Se cerró la sesión de {sistema}. Vuelva a entrar en la ventana del navegador y "
+                                      "pulse otra vez «Descargar» (sigue desde donde quedó).") from e
                 d["error"] = str(e)
                 errores.append({"numero": d.get("numero"), "error": str(e)})
             self.guardar()
@@ -521,7 +546,7 @@ def armar_archivo(docs: list[dict], destino: Path, cuadro: Cuadro, origen, con_p
 
 
 CAMPOS_ARCHIVO = ("id", "numero", "fecha", "hora", "asunto", "para", "tipo_doc", "referencia", "clase", "confianza",
-                  "motivo", "corregido", "ubicacion", "archivos_en", "enviado_por", "destinatario")
+                  "motivo", "corregido", "ubicacion", "archivos_en", "enviado_por", "destinatario", "sistema")
 
 
 def guardar_datos_archivo(destino: Path, persona: str, unidad: str, docs: list[dict]) -> Path:
@@ -759,6 +784,8 @@ def hacer_excel(cuadro: Cuadro, unidad: str, docs: list[dict], ruta: Path, perso
     for d in docs:
         if d.get("error") and not d.get("bajado"):
             pen.filas.append([f"No se bajó {d.get('numero') or d['id']}", d["error"]])
+        if d.get("aviso"):
+            pen.filas.append([f"Comprobar {d.get('numero')}", d["aviso"]])
         if d.get("anexos_faltan"):
             pen.filas.append([f"Faltan anexos de {d.get('numero') or d['id']}", ", ".join(d["anexos_faltan"])])
     for num, sitio, otros in repetidos or []:
@@ -839,13 +866,33 @@ def trabajo_leer(t, proyecto: Proyecto, con) -> dict:
     return r
 
 
+def smartgob_de(t, con):
+    from .smartgob import SmartGob
+    con = conectar(t, con)
+    return SmartGob(con.sesion.tab, parado=lambda: bool(t is not None and getattr(t, "parar", False)),
+                    diagnostico=rutas.carpeta_trabajo() / "diagnostico")
+
+
+def trabajo_leer_smartgob(t, proyecto: Proyecto, con) -> dict:
+    r = proyecto.leer_smartgob(smartgob_de(t, con), t)
+    proyecto.aplicar_carpeta()
+    r["clases"] = proyecto.clasificar()
+    return r
+
+
+def trabajo_descargar_todo(t, proyecto: Proyecto, cons: dict, incluir_dudosos: bool = True) -> dict:
+    """Baja lo de Quipux y lo de SmartGob, uno después de otro. Solo se abre el sistema que tenga algo por bajar."""
+    r = {"bajados": 0, "errores": [], "pendientes": 0}
+    for sistema, abrir in (("Quipux", quipux_de), ("SmartGob", smartgob_de)):
+        if not proyecto.por_bajar(sistema, incluir_dudosos):
+            continue
+        x = proyecto.descargar(abrir(t, cons[sistema]), t, incluir_dudosos)
+        r = {k: r[k] + x[k] for k in r}
+    return r
+
+
 def trabajo_carpeta(t, proyecto: Proyecto, raiz: str) -> dict:
     return proyecto.usar_carpeta(raiz, t)
-
-
-def trabajo_descargar(t, proyecto: Proyecto, con, incluir_dudosos: bool = True) -> dict:
-    q = quipux_de(t, con)
-    return proyecto.descargar(q, t, incluir_dudosos)
 
 
 def trabajo_armar(t, proyecto: Proyecto) -> dict:
