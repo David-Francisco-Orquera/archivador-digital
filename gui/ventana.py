@@ -185,10 +185,25 @@ class VentanaPrincipal(QMainWindow):
         self.b_siguiente.setObjectName("siguiente_barra")
         self.b_siguiente.clicked.connect(self._irSiguiente)
         hb.addWidget(self.b_siguiente)
+        # aviso: la pantalla tiene carpetas de OTRO convenio (David 2026-12-30)
+        self.marco_ajeno = QFrame()
+        self.marco_ajeno.setObjectName("aviso_ajeno")
+        self.marco_ajeno.setStyleSheet("#aviso_ajeno { background:#FFF3E0; border:1px solid #FFB74D;"
+                                       " border-radius:4px; }")
+        ha = QHBoxLayout(self.marco_ajeno)
+        ha.setContentsMargins(8, 4, 8, 4)
+        self.lbl_ajeno = QLabel("")
+        self.lbl_ajeno.setWordWrap(True)
+        ha.addWidget(self.lbl_ajeno, 1)
+        self.b_ajeno = QPushButton("")
+        self.b_ajeno.clicked.connect(self._corregirAjenas)
+        ha.addWidget(self.b_ajeno)
+        self.marco_ajeno.hide()
         derecha = QWidget()
         vd = QVBoxLayout(derecha)
         vd.setContentsMargins(0, 0, 0, 0)
         vd.addWidget(barra)
+        vd.addWidget(self.marco_ajeno)
         vd.addWidget(self.paginas, 1)
 
         central = QWidget()
@@ -246,6 +261,42 @@ class VentanaPrincipal(QMainWindow):
             self.inicio.refrescar()   # puede haber cambiado algo en otra pantalla
         self.paginas.setCurrentIndex(self._indice[clave])
         self._mostrarConvenio()
+        self._revisarAjenas(clave)
+
+    def _revisarAjenas(self, clave: str | None = None) -> None:
+        """Si la pantalla que se ve tiene carpetas de OTRO convenio (usted las eligió a mano, o
+        estaba trabajando cuando cambió el convenio), lo dice arriba con un botón para corregirlo."""
+        clave = clave or self.pantallaActual()
+        pantalla = self._pantallasConvenio().get(clave)
+        e = self.inicio.estado
+        ajenas = self._ajenas(pantalla) if pantalla is not None else []
+        if not ajenas or e is None:
+            self.marco_ajeno.hide()
+            return
+        from salida.estado_convenio import numeroConvenio
+        otros = sorted({numeroConvenio(r) for r in ajenas} - {""})
+        self.lbl_ajeno.setText(
+            f"⚠ <b>Ojo:</b> esta pantalla tiene carpetas o archivos del convenio <b>{', '.join(otros)}</b>, "
+            f"no del que eligió en Inicio (<b>{e.numero or e.carpeta.name}</b>). Si sigue así, lo que haga "
+            "se guarda en el otro convenio.")
+        self.lbl_ajeno.setToolTip("\n".join(ajenas[:10]))
+        self.b_ajeno.setText(f"Usar las de {e.numero or e.carpeta.name}")
+        self.marco_ajeno.show()
+
+    def _corregirAjenas(self) -> None:
+        pantalla = self._pantallasConvenio().get(self.pantallaActual())
+        e = self.inicio.estado
+        if pantalla is None or e is None:
+            return
+        ocupado = getattr(pantalla, "ocupado", None)
+        if callable(ocupado) and ocupado():
+            QMessageBox.information(self, "Trabajando", "Espere a que esta pantalla termine lo que está "
+                                    "haciendo y vuelva a pulsar el botón.")
+            return
+        self._usarConvenio(str(e.carpeta), True, solo=[pantalla])
+        self._revisarAjenas()
+        self.statusBar().showMessage(f"Listo: esta pantalla ya usa las carpetas del convenio "
+                                     f"{e.numero or e.carpeta.name}.")
 
     def pantallaActual(self) -> str:
         i = self.paginas.currentIndex()
@@ -274,19 +325,36 @@ class VentanaPrincipal(QMainWindow):
                 self.b_siguiente.setToolTip(f"{s.para_que}\nNecesita: {s.necesita}")
                 self.b_siguiente.show()
 
-    def _usarConvenio(self, carpeta: str, forzar: bool) -> None:
+    def _pantallasConvenio(self) -> dict:
+        return {"carpetas": self.carpetas, "paquete": self.paquete, "entrega": self.entrega,
+                "escaneado": self.escaneado, "quipux": self.quipux, "buscador": self.buscador,
+                "repetidos": self.repetidos, "sercop": self.sercop}
+
+    def _ajenas(self, pantalla) -> list[str]:
+        """Rutas de OTRO convenio que tiene una pantalla (lo que recordaba de la última vez)."""
+        e = self.inicio.estado
+        if e is None:
+            return []
+        from gui.herramientas_comun import rutasAjenas
+        try:
+            return rutasAjenas(pantalla, str(e.carpeta), e.numero)
+        except Exception:
+            return []
+
+    def _usarConvenio(self, carpeta: str, forzar: bool, solo=None) -> None:
         """Lleva el convenio elegido a cada pantalla. forzar=True cuando usted lo cambia en
-        Inicio (se reemplazan las carpetas del convenio anterior); al abrir el programa solo se
-        llenan los campos vacíos."""
+        Inicio (se reemplazan las carpetas del convenio anterior). Al abrir el programa se llenan
+        los campos vacíos y, además, se reemplaza lo que la pantalla recordaba de OTRO convenio
+        (David 2026-12-30: antes quedaban las carpetas del convenio anterior y se podía guardar
+        algo en el convenio equivocado)."""
         estado = self.inicio.estado
-        for pantalla in (self.carpetas, self.paquete, self.entrega, self.escaneado, self.quipux,
-                         self.buscador, self.repetidos, self.sercop):
+        for pantalla in (solo or self._pantallasConvenio().values()):
             usar = getattr(pantalla, "usarConvenio", None)
             ocupado = getattr(pantalla, "ocupado", None)
             if usar is None or (callable(ocupado) and ocupado()):
                 continue
             try:
-                usar(carpeta, estado, forzar)
+                usar(carpeta, estado, forzar or bool(self._ajenas(pantalla)))
             except Exception as e:   # una pantalla nunca debe impedir abrir el programa
                 from gui.herramientas_comun import log_error
                 log_error(f"usarConvenio {type(pantalla).__name__}: {type(e).__name__}: {e}")

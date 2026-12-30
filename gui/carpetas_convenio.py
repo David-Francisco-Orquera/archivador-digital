@@ -386,6 +386,11 @@ class PantallaCarpetas(QWidget):
                  f"documentos, {rep} archivos repetidos. Elija un convenio para ver la propuesta de orden. "
                  "El detalle (qué hay, dónde y qué falta) está en el inventario Excel de cada convenio")
         texto += f" y el resumen de todos en «{self.general.name}»." if self.general else "."
+        crep = [f"{i.convenio}: {c} (ya está en {d})" for i in self.inventarios
+                for c, d, _n in getattr(i, "carpetas_repetidas", [])]
+        if crep:
+            texto += (f" CARPETAS REPETIDAS (todo lo que tienen ya está en otra): {'; '.join(crep[:5])}"
+                      + (" …" if len(crep) > 5 else "") + ". Sus archivos salen para apartar en la lista.")
         omit = [f"{i.convenio}: {x}" for i in self.inventarios for x in i.omitidos]
         if omit:
             texto += f" OMITIDOS (los saltó usted, no se revisaron): {'; '.join(omit)}."

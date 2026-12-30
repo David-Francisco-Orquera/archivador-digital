@@ -98,3 +98,25 @@ def test_boton_siguiente_paso_arriba(ventana, tmp_path):
     assert not b.isHidden() and "Siguiente" in b.text()
     b.click()
     assert ventana.pantallaActual() == ventana.inicio.estado.siguiente.pantalla
+
+
+def test_convenio_elegido_llega_a_todas_las_pantallas(ventana, tmp_path):
+    """David 2026-12-30: al abrir, las pantallas recordaban carpetas del convenio anterior."""
+    a = tmp_path / "33-PSM-2020_AMBUQUI"
+    b = tmp_path / "179-GPI-PS-2020_SALINAS"
+    a.mkdir()
+    b.mkdir()
+    ventana.inicio.elegir(str(a), avisar=False)
+    # lo que recordaba de la última vez: el otro convenio
+    ventana.paquete.lista.clear()
+    ventana.paquete.lista.addItem(str(b))
+    ventana.entrega.e_destino.setText(str(b))
+    ventana._usarConvenio(str(a), forzar=False)        # como al abrir el programa
+    assert [ventana.paquete.lista.item(i).text() for i in range(ventana.paquete.lista.count())] == [str(a)]
+    assert ventana.entrega.e_destino.text() == str(a)
+    # usted pone a mano una carpeta del otro convenio: se avisa arriba y se corrige con un botón
+    ventana.entrega.e_destino.setText(str(b / "ENTREGA_179-GPI-PS-2020"))
+    ventana.irA("entrega")
+    assert not ventana.marco_ajeno.isHidden() and "179-GPI-PS-2020" in ventana.lbl_ajeno.text()
+    ventana.b_ajeno.click()
+    assert ventana.entrega.e_destino.text() == str(a) and ventana.marco_ajeno.isHidden()

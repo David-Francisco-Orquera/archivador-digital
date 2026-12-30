@@ -209,3 +209,52 @@ def rutaPaso(estado, clave: str) -> str:
         return ""
     from salida.estado_convenio import buscarArchivo
     return buscarArchivo(estado, clave)
+
+
+# ------------------------------------------------------------ ¿esta ruta es de OTRO convenio?
+# Pedido de David (2026-12-30): al elegir el convenio en Inicio, todas las pantallas deben usar
+# SUS carpetas, para no guardar por error algo en otro convenio. Las pantallas recuerdan lo de la
+# última vez; si eso es de otro convenio, se reemplaza (al abrir) o se avisa (al entrar).
+def _claveConvenio(numero: str) -> str:
+    """'033-PSM-2020' y '33-psm-2020' son el mismo convenio."""
+    return numero.upper().lstrip("0")
+
+
+def pareceRuta(texto: str) -> bool:
+    t = (texto or "").strip()
+    return bool(t) and ("\\" in t or "/" in t)
+
+
+def rutaAjena(ruta: str, carpeta: str, numero: str) -> bool:
+    """True si `ruta` es de OTRO convenio: no está dentro de la carpeta del convenio elegido y su
+    camino lleva el número de otro convenio. Sin número a la vista no se afirma nada."""
+    from pathlib import Path
+
+    from salida.estado_convenio import numeroConvenio
+    if not carpeta or not pareceRuta(ruta):
+        return False
+    p, c = Path(ruta.strip()), Path(carpeta)
+    try:
+        if p == c or c in p.parents:
+            return False
+    except (TypeError, ValueError):
+        return False
+    otro = numeroConvenio(p)
+    propio = numero or numeroConvenio(c)
+    return bool(otro and propio and _claveConvenio(otro) != _claveConvenio(propio))
+
+
+def rutasDePantalla(pantalla) -> list[str]:
+    """Todas las rutas escritas en los campos y listas de una pantalla."""
+    from PySide6.QtWidgets import QLineEdit
+    rutas = [e.text() for e in pantalla.findChildren(QLineEdit) if pareceRuta(e.text())]
+    for lista in pantalla.findChildren(QListWidget):
+        for i in range(lista.count()):
+            t = lista.item(i).text()
+            if pareceRuta(t):
+                rutas.append(t)
+    return rutas
+
+
+def rutasAjenas(pantalla, carpeta: str, numero: str) -> list[str]:
+    return [r for r in rutasDePantalla(pantalla) if rutaAjena(r, carpeta, numero)]

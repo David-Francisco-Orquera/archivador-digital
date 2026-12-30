@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from salida.generados import carpetaGenerada, esGenerado
 from salida.paquete_cierre import (COPIA, SUFIJO_CARPETA, DocPaquete, analizarPdfs, armarChecklist,
                                    cargarReglas, fechaCorta, rangos)
 
@@ -125,6 +126,8 @@ class Inventario:
     omitidos: list = field(default_factory=list)       # PDF que el usuario salto (no se leyeron)
     errores: dict = field(default_factory=dict)        # PDF que no se pudieron leer -> motivo (no van en omitidos)
     vacias: list = field(default_factory=list)         # carpetas vacías (relativas) que se pueden quitar
+    # carpetas cuyo contenido entero ya está en otro lado: (carpeta, dónde está, n.º archivos)
+    carpetas_repetidas: list = field(default_factory=list)
 
     def donde(self, d: DocPaquete) -> str:
         return f"{d.pdf} pág. {d.pags}"
@@ -167,6 +170,28 @@ def _otrosIdenticos(inv: "Inventario", cancelado=None) -> None:
                 inv.repetidos.append(Repetido(n, iguales[0], "archivo idéntico", tam))
 
 
+def _carpetasRepetidas(inv: "Inventario") -> None:
+    """Carpetas que solo tienen archivos repetidos (todo ya está en otra parte): «DOCUMENTOS
+    ESCANEADOS (2)», una copia vieja de 01_HABILITANTES… Se informa la de más arriba."""
+    sobra = {x.quitar: x.conservar for x in inv.repetidos}
+    archivos = [r for r in inv.rutas if not r.startswith(NUEVO)] + [n for n, _, _ in inv.otros]
+    por_carpeta: dict[Path, list[str]] = {}
+    for a in archivos:
+        for padre in list(Path(a).parents)[:-1]:   # todas las carpetas que lo contienen (sin la raíz)
+            por_carpeta.setdefault(padre, []).append(a)
+    halladas: list[Path] = []
+    for c in sorted(por_carpeta, key=lambda x: len(x.parts)):
+        if any(h in c.parents for h in halladas):
+            continue
+        lista = por_carpeta[c]
+        if len(lista) >= 2 and all(a in sobra for a in lista):   # con 1 archivo basta su fila
+            donde = sorted({str(Path(sobra[a].split("; ")[0]).parent) for a in lista})
+            if all(Path(d) != c and c not in Path(d).parents for d in donde):
+                halladas.append(c)
+                inv.carpetas_repetidas.append((str(c), "; ".join(donde[:3]) + (" …" if len(donde) > 3 else ""),
+                                               len(lista)))
+
+
 def inventariar(carpeta: str | Path, config: dict, cache_ruta: str | Path | None = None,
                 avance: Callable[[str], None] | None = None, cancelado: Callable[[], bool] | None = None,
                 reglas: dict | None = None, nuevos: list[str | Path] | None = None,
@@ -183,7 +208,10 @@ def inventariar(carpeta: str | Path, config: dict, cache_ruta: str | Path | None
 
     pdfs: list[Path] = []
     for raiz, dirs, archivos in os.walk(carpeta):
-        dirs[:] = sorted(d for d in dirs if d.lower() not in SALTAR_CARPETAS and not d.endswith(SUFIJO_CARPETA))
+        # lo que armó el programa (ENTREGA_…, …_QUIPUX, cuarentenas, reemplazados) no es
+        # expediente: no se lee ni cuenta como repetido (David 2026-12-30)
+        dirs[:] = sorted(d for d in dirs if d.lower() not in SALTAR_CARPETAS and not d.endswith(SUFIJO_CARPETA)
+                         and not carpetaGenerada(d))
         r = Path(raiz)
         if r != carpeta and not dirs and not archivos and not _esEstandar(r.relative_to(carpeta)):
             inv.vacias.append(str(r.relative_to(carpeta)))
@@ -191,7 +219,8 @@ def inventariar(carpeta: str | Path, config: dict, cache_ruta: str | Path | None
             if nom.lower() in SALTAR_ARCHIVOS or nom.startswith("~$") or nom.startswith(REGISTRO_ORDEN[:7]):
                 continue
             ruta = Path(raiz) / nom
-            if ruta.suffix.lower() == ".pdf":
+            # el informe, los índices y el maestro (en PDF) solo se listan: no son documentos
+            if ruta.suffix.lower() == ".pdf" and not esGenerado(ruta, carpeta):
                 pdfs.append(ruta)
             else:
                 try:
@@ -233,6 +262,7 @@ def inventariar(carpeta: str | Path, config: dict, cache_ruta: str | Path | None
     _otrosIdenticos(inv, cancelado)
     if not unicos:
         inv.checklist = armarChecklist([], reglas)
+        _carpetasRepetidas(inv)
         return inv
 
     # 2) leer, separar documentos y buscar copias entre archivos
@@ -259,6 +289,7 @@ def inventariar(carpeta: str | Path, config: dict, cache_ruta: str | Path | None
             ruta = carpeta / nombre
             inv.repetidos.append(Repetido(nombre, "; ".join(sorted(otros)), "su contenido ya está en otro archivo",
                                           ruta.stat().st_size if ruta.exists() else 0))
+    _carpetasRepetidas(inv)
     return inv
 
 
@@ -309,6 +340,8 @@ def escribirInventario(inv: Inventario, ruta: Path | None = None, hoy: _dt.datet
     r["A1"].font = Font(bold=True, size=13)
     r.append([f"{inv.carpeta}  ·  revisado el {hoy:%d/%m/%Y %H:%M}  ·  {len(inv.pdfs)} PDF leídos, "
               f"{inv.paginas} páginas, {len(inv.docs)} documentos, {len(inv.repetidos)} archivos repetidos, "
+              + (f"{len(inv.carpetas_repetidas)} carpeta(s) repetida(s) (ver hoja Repetidos), "
+                 if inv.carpetas_repetidas else "") +
               f"{len(inv.otros)} archivos de otro tipo (no se tocan)."
               + (f" OMITIDOS (los saltó el usuario, no se revisaron): {'; '.join(inv.omitidos)}." if inv.omitidos else "")
               + (f" NO SE PUDIERON LEER: {'; '.join(f'{k} ({m})' for k, m in inv.errores.items())}."
@@ -364,6 +397,12 @@ def escribirInventario(inv: Inventario, ruta: Path | None = None, hoy: _dt.datet
         rp.append([x.quitar, x.conservar, x.motivo, round(x.tam / 1024)])
     if not inv.repetidos:
         rp.append(["(no hay archivos repetidos)"])
+    if inv.carpetas_repetidas:
+        rp.append([])
+        rp.append(["CARPETAS REPETIDAS (todo lo que tienen ya está en otra carpeta)"])
+        rp.cell(row=rp.max_row, column=1).font = Font(bold=True)
+        for c, donde, n in inv.carpetas_repetidas:
+            rp.append([c + "\\", donde, f"carpeta repetida: sus {n} archivo(s) ya están", None])
     rp.freeze_panes = "A2"
 
     o = hoja(wb, "Otros archivos", [("Archivo", 70), ("Tamaño KB", 11), ("Modificado", 17)])

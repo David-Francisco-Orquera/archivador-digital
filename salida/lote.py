@@ -99,13 +99,17 @@ def _publicar(carpeta: Path, nuevas: list[dict], quitadas: list[dict], estado: d
         escribirLote(carpeta, datos)
 
 
-def listarPdfs(entradas: list[str | Path]) -> list[Path]:
+def listarPdfs(entradas: list[str | Path], sin_generados: bool = True) -> list[Path]:
     """Expande carpetas (incluye subcarpetas) y devuelve los PDF sin repetir,
-    en orden alfabetico por carpeta."""
+    en orden alfabetico por carpeta. Dentro de una carpeta se saltan las que armó el programa
+    (ENTREGA_…, …_QUIPUX, cuarentenas…) y el informe/índices: no son expediente (David
+    2026-12-30). Un PDF elegido uno por uno siempre entra."""
+    from salida.generados import esGenerado
     vistos, salida = set(), []
     for e in entradas:
         p = Path(e)
-        candidatos = sorted(x for x in p.rglob("*") if x.suffix.lower() == ".pdf") \
+        candidatos = sorted(x for x in p.rglob("*") if x.suffix.lower() == ".pdf"
+                            and not (sin_generados and esGenerado(x, p))) \
             if p.is_dir() else [p]
         for c in candidatos:
             clave = str(c.resolve()).lower()

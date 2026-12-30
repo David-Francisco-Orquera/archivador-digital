@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
+from pathlib import Path
 
 import docx
 import pymupdf as fitz
@@ -148,9 +149,60 @@ def test_crear_indice_y_ubicar(tmp_path):
     e = next(x for x in entradas if x.documento.startswith("Memorando PCIS-2020-01161-M"))
     assert e.pedidos[0].nombre == "1401_EXPEDIENTE.pdf" and "pp. 3" in e.pedidos[0].nota
     assert e.fecha == date(2020, 8, 19)
-    # no pisa el que ya existe
+    # David 2026-12-30: se ACTUALIZA el que ya existe (no _2); el anterior queda guardado aparte
     r2 = crearIndice(inf, [conv])
-    assert r2["docx"].name == "77-PSM-2020_INDICE_DOCUMENTOS_RESPALDO_2.docx"
+    assert r2["docx"] == r["docx"] and r2["actualizado"]
+    assert not (tmp_path / "77-PSM-2020_INDICE_DOCUMENTOS_RESPALDO_2.docx").exists()
+    assert r2["retirado"] and any(Path(r2["retirado"]).iterdir()) or r2["retirado"] == "Papelera"
+    # pidiendo uno nuevo a propósito, sí sale aparte
+    r3 = crearIndice(inf, [conv], nuevo=True)
+    assert r3["docx"].name == "77-PSM-2020_INDICE_DOCUMENTOS_RESPALDO_2.docx"
+
+
+def test_actualizar_indice_conserva_lo_hecho_a_mano(tmp_path):
+    inf = _informe(tmp_path / "inf_v07.docx")
+    conv = tmp_path / "CONVENIO"
+    _pdf(conv / "05_FINANCIERO" / "1401_EXPEDIENTE.pdf", [
+        "MEMORANDO Nro. PCIS-2020-01161-M\nIbarra, 19 de agosto de 2020\nPARA: Directora Financiera", "fin"])
+    r = crearIndice(inf, [conv])
+    d = docx.Document(str(r["docx"]))
+    filas_tabla = [(t, f) for t in d.tables for f in t.rows[1:]]
+    modif = next(f for _, f in filas_tabla if f.cells[1].text.startswith("Convenio Modificatorio 1"))
+    modif.cells[4].text = "MODIFICATORIO_FIRMADO.pdf"          # usted puso el archivo
+    quitada = next(f for _, f in filas_tabla if f is not modif)
+    texto_quitada = quitada.cells[1].text
+    quitada._tr.getparent().remove(quitada._tr)                # usted quitó una fila
+    t0 = filas_tabla[0][0]
+    nueva = t0.add_row()                                       # usted agregó una fila
+    for i, v in enumerate(["99", "Certificado bancario de la cuenta del GAD", "05/05/2021", "—",
+                           "CERTIFICADO_BANCO.pdf", "Digital"]):
+        nueva.cells[i].text = v
+    d.save(str(r["docx"]))
+
+    r2 = crearIndice(inf, [conv], actualizar=r["docx"])
+    assert r2["docx"] == r["docx"] and r2["a_mano"] == {"cambiados": 1, "agregados": 1, "quitados": 1}
+    por_doc = {f["documento"]: f for f in r2["filas"]}
+    assert next(f for k, f in por_doc.items() if k.startswith("Convenio Modificatorio 1"))["archivo"] == \
+        "MODIFICATORIO_FIRMADO.pdf"
+    assert por_doc["Certificado bancario de la cuenta del GAD"]["archivo"] == "CERTIFICADO_BANCO.pdf"
+    assert texto_quitada not in por_doc
+    # la Carpeta de entrega lee lo suyo
+    entradas, _ = leerIndice(r2["docx"])
+    assert any(e.pedidos[0].nombre == "CERTIFICADO_BANCO.pdf" for e in entradas)
+    # y al actualizar otra vez (sin tocar nada) se mantiene
+    r3 = crearIndice(inf, [conv])
+    assert {f["documento"] for f in r3["filas"]} == set(por_doc)
+    por_doc3 = {f["documento"]: f for f in r3["filas"]}
+    assert por_doc3["Certificado bancario de la cuenta del GAD"]["archivo"] == "CERTIFICADO_BANCO.pdf"
+    # un cambio nuevo sobre la fila que usted agregó también se conserva
+    d = docx.Document(str(r3["docx"]))
+    fila = next(f for t in d.tables for f in t.rows[1:] if f.cells[1].text.startswith("Certificado bancario"))
+    fila.cells[4].text = "CERTIFICADO_BANCO_v2.pdf"
+    d.save(str(r3["docx"]))
+    r4 = crearIndice(inf, [conv])
+    por_doc4 = {f["documento"]: f for f in r4["filas"]}
+    assert por_doc4["Certificado bancario de la cuenta del GAD"]["archivo"] == "CERTIFICADO_BANCO_v2.pdf"
+    assert texto_quitada not in por_doc4
 
 
 def test_texto_paginas():

@@ -355,6 +355,9 @@ class DocCitado:
     # «no consta una tercera adenda», «…ni el acta de recepción definitiva»: lo que NO existe
     negadas: list[bool] = field(default_factory=list)
     nombre_elegido: str = ""    # el nombre con la clase que David eligió en la revisión
+    # lo que usted cambió a mano en el Word del índice anterior (documento, fecha, archivo,
+    # origen): se conserva al volver a crear el índice (David 2026-12-30)
+    usuario: dict = field(default_factory=dict)
 
     @property
     def normativa(self) -> bool:
@@ -1667,6 +1670,9 @@ class Indice:
     normativa: list[DocCitado] = field(default_factory=list)   # normas citadas: fuera de la tabla
     # frases que parecen un documento y no quedaron en ninguna fila: (numeral, frase)
     dudas: list[tuple[str, str]] = field(default_factory=list)
+    # lo que usted cambió, agregó o quitó a mano en el Word del índice (se lleva de una
+    # actualización a la siguiente en una hoja oculta del Excel de revisión)
+    a_mano: dict = field(default_factory=dict)
 
     @property
     def documentos(self) -> list[DocCitado]:
@@ -1781,16 +1787,24 @@ def filas(indice: Indice) -> list[dict]:
     for letra, titulo, ds in indice.secciones:
         for d in ds:
             n += 1
-            archivo = celdaArchivo(d) or NO_UBICADO
+            u = d.usuario
+            archivo = u.get("archivo") or celdaArchivo(d) or NO_UBICADO
             revisar = list(d.revisar)
-            if not d.fechas and d.origen_sugerido != "propio":
+            if u.get("agregado"):
+                revisar = ["fila agregada a mano en el índice anterior (se conservó)"]
+            elif u:
+                revisar.append("cambiado a mano en el índice anterior: se conservó lo suyo ("
+                               + ", ".join(k for k in ("documento", "fecha", "archivo", "origen") if k in u) + ")")
+            if u.get("agregado") or u.get("fecha"):
+                pass
+            elif not d.fechas and d.origen_sugerido != "propio":
                 revisar.append("sin fecha en el informe")
             elif d.fecha_del_documento:
                 revisar.append("fecha leída del documento (el informe no la da)")
             salida.append({
-                "n": n, "seccion": f"{letra}. {titulo}", "documento": d.descripcion(),
-                "fecha": _fechasCelda(d), "numerales": "; ".join(d.numerales), "archivo": archivo,
-                "origen": d.origen, "revisar": "; ".join(revisar),
+                "n": n, "seccion": f"{letra}. {titulo}", "documento": u.get("documento") or d.descripcion(),
+                "fecha": u.get("fecha") or _fechasCelda(d), "numerales": "; ".join(d.numerales) or u.get("numerales", ""),
+                "archivo": archivo, "origen": u.get("origen") or d.origen, "revisar": "; ".join(revisar),
                 "ubicado": "; ".join(f"{u['archivo']}: {u['nota']}" for u in d.ubicaciones)
                 + ("; OTRAS COPIAS (no se usan): " + "; ".join(
                     f"{u['archivo']}" + (f", {textoPaginas(u['paginas'])}" if u["paginas"] else "")
@@ -1798,8 +1812,10 @@ def filas(indice: Indice) -> list[dict]:
                    if d.otras_copias else ""),
                 "texto": next((m.frase for m in d.menciones if m.frase), "")[:600],
                 "rutas": "; ".join(str(u["ruta"]) for u in d.ubicaciones),
-                "dudoso_archivo": archivo == NO_UBICADO or any("dudosa" in r or "no se" in r for r in d.revisar),
-                "dudosa_fecha": (not d.fechas and d.origen_sugerido != "propio") or d.fecha_del_documento,
+                "dudoso_archivo": not u.get("archivo") and (
+                    archivo == NO_UBICADO or any("dudosa" in r or "no se" in r for r in d.revisar)),
+                "dudosa_fecha": not (u.get("fecha") or u.get("agregado")) and (
+                    (not d.fechas and d.origen_sugerido != "propio") or d.fecha_del_documento),
                 "doc": d,
             })
     return salida
@@ -2081,26 +2097,312 @@ def escribirExcel(indice: Indice, ruta: str | Path) -> Path:
             for c in wr[wr.max_row]:
                 c.alignment = Alignment(vertical="top", wrap_text=True)
                 c.fill = amarillo
+    if any(indice.a_mano.get(k) for k in ("cambiados", "agregados", "quitados")):
+        oculta = wb.create_sheet(HOJA_A_MANO)
+        oculta.sheet_state = "hidden"
+        texto = json.dumps(indice.a_mano, ensure_ascii=False)
+        for i in range(0, len(texto), 30000):
+            oculta.append([texto[i:i + 30000]])
     tmp = ruta.with_name(ruta.stem + ".~tmp.xlsx")
     wb.save(str(tmp))
     tmp.replace(ruta)
     return ruta
 
 
+# ====================================================================== 7. actualizar el que ya hay
+# David (2026-12-30): «para crear el índice desde informe generalmente crea un nuevo archivo, no
+# actualiza el que se tenía; eso no quisiera que pase». Ahora se ACTUALIZA el índice del convenio
+# (el elegido en la pantalla, o el más nuevo junto al informe); el anterior va a la Papelera (o a
+# _REEMPLAZADOS_…) y lo que usted cambió a mano en su Word se conserva.
+def _norm(t: str) -> str:
+    t = "".join(c for c in unicodedata.normalize("NFD", t or "") if unicodedata.category(c) != "Mn")
+    return " ".join(t.lower().split())
+
+
+def _esIndiceDe(ruta: Path, nro: str) -> bool:
+    if ruta.suffix.lower() != ".docx" or not ruta.is_file():
+        return False
+    nombre = _norm(ruta.stem).replace(" ", "_")
+    if not re.search(r"indice", nombre):
+        return False
+    if not nro:
+        return True
+    from salida.estado_convenio import numeroConvenio
+    otro = numeroConvenio(ruta)
+    return not otro or otro.upper().lstrip("0") == nro.upper().lstrip("0")
+
+
+def indiceExistente(informe: str | Path, elegido: str | Path | None = None, nro: str | None = None) -> Path | None:
+    """El índice que ya tiene este convenio: el elegido en la pantalla (si es un índice .docx del
+    mismo convenio) o el más nuevo de «<NRO>_INDICE_DOCUMENTOS_RESPALDO(_n).docx» junto al informe."""
+    informe = Path(informe)
+    if nro is None:
+        _, datos = leerInforme(informe)
+        nro = datos.get("convenio") or ""
+    if elegido:
+        e = Path(elegido)
+        if _esIndiceDe(e, nro) and not e.name.endswith("_revision.xlsx"):
+            return e
+    base = nro or informe.stem
+    rx = re.compile(re.escape(f"{base}{SUFIJO}") + r"(?:_\d+)?\.docx$", re.IGNORECASE)
+    try:
+        hay = [p for p in informe.parent.iterdir() if rx.match(p.name) and p.is_file()]
+    except OSError:
+        hay = []
+    return max(hay, key=lambda p: p.stat().st_mtime) if hay else None
+
+
+def _filasDocxIndice(ruta: Path) -> list[dict]:
+    """Filas del Word del índice: {n, seccion, documento, fecha, numerales, archivo, origen}."""
+    from salida.entrega import _filasDocx
+    salida, seccion, cols = [], "", None
+    for tipo, dato in _filasDocx(ruta):
+        if tipo == "p":
+            if cols is None and re.match(r"^[A-Z]\.\s", dato):
+                seccion = dato
+            continue
+        if tipo == "fin_tabla":
+            cols = None
+            continue
+        cab = [_norm(x) for x in dato]
+        if cols is None:
+            if "archivo" in cab and "documento" in cab:
+                cols = {k: cab.index(k) for k in ("documento", "fecha", "archivo", "origen") if k in cab}
+                cols["n"] = 0
+                cols["numerales"] = next((i for i, x in enumerate(cab) if x.startswith("numeral")), None)
+            continue
+
+        def c(k):
+            i = cols.get(k)
+            v = dato[i].strip() if i is not None and i < len(dato) else ""
+            return "" if v in ("—", "-") else v
+        if not (c("documento") or c("archivo")):
+            continue
+        salida.append({"n": c("n"), "seccion": seccion, "documento": c("documento"), "fecha": c("fecha"),
+                       "numerales": c("numerales"), "archivo": c("archivo"), "origen": c("origen")})
+    return salida
+
+
+def _filasXlsxRevision(ruta: Path) -> list[dict]:
+    """Lo que el programa escribió la vez pasada (el Excel de revisión)."""
+    from openpyxl import load_workbook
+    wb = load_workbook(ruta, read_only=True, data_only=True)
+    try:
+        ws = wb["INDICE"] if "INDICE" in wb.sheetnames else wb.worksheets[0]
+        filas_ = list(ws.iter_rows(values_only=True))
+    finally:
+        wb.close()
+    if not filas_:
+        return []
+    cab = [_norm(str(x or "")) for x in filas_[0]]
+    i = {k: (cab.index(k) if k in cab else None) for k in ("documento", "fecha", "archivo", "origen", "seccion")}
+    i["n"] = 0
+    salida = []
+    for f in filas_[1:]:
+        def c(k):
+            j = i.get(k)
+            v = f[j] if j is not None and j < len(f) else ""
+            return " ".join(str(v or "").split())
+        if c("n") in ("—", "") or c("seccion").startswith("Normativa"):
+            continue
+        salida.append({"n": c("n"), "seccion": c("seccion"), "documento": c("documento"), "fecha": c("fecha"),
+                       "archivo": c("archivo"), "origen": c("origen")})
+    return salida
+
+
+def cambiosDelUsuario(docx: str | Path, xlsx: str | Path | None = None) -> dict:
+    """Compara el Word del índice anterior con lo que escribió el programa (su Excel de revisión):
+    {"cambiados": {documento original: {campo: valor suyo}}, "agregados": [fila], "quitados": [documento]}.
+    Sin el Excel no se puede saber qué cambió usted: no se toca nada."""
+    docx = Path(docx)
+    xlsx = Path(xlsx) if xlsx else docx.with_name(docx.stem + "_revision.xlsx")
+    vacio = {"cambiados": {}, "agregados": [], "quitados": []}
+    if not (docx.is_file() and xlsx.is_file()):
+        return vacio
+    try:
+        suyas, nuestras = _filasDocxIndice(docx), _filasXlsxRevision(xlsx)
+    except Exception:
+        return vacio
+    if not suyas:
+        return vacio
+    libres = list(nuestras)
+    pares = []
+    for f in suyas:   # 1.º el mismo documento; 2.º el mismo N.º
+        k = next((g for g in libres if _norm(g["documento"]) == _norm(f["documento"])), None)
+        if k is not None:
+            libres.remove(k)
+        pares.append([f, k])
+    for par in pares:
+        if par[1] is None:
+            k = next((g for g in libres if g["n"] and g["n"] == par[0]["n"]), None)
+            if k is not None:
+                libres.remove(k)
+                par[1] = k
+    nuevos = {"cambiados": {}, "agregados": [], "quitados": [_norm(g["documento"]) for g in libres if g["documento"]]}
+    for f, g in pares:
+        if g is None:
+            nuevos["agregados"].append(f)
+            continue
+        cambio = {}
+        for campo in ("documento", "fecha", "archivo", "origen"):
+            if _norm(f[campo]) != _norm(g[campo]) and f[campo]:
+                cambio[campo] = f[campo]
+        if cambio:
+            nuevos["cambiados"][_norm(g["documento"])] = cambio
+    return _sumarCambios(_leerAMano(xlsx), nuevos)
+
+
+HOJA_A_MANO = "_a_mano"
+
+
+def _leerAMano(xlsx: Path) -> dict:
+    """Lo hecho a mano en las veces anteriores (hoja oculta del Excel de revisión)."""
+    vacio = {"cambiados": {}, "agregados": [], "quitados": []}
+    try:
+        from openpyxl import load_workbook
+        wb = load_workbook(xlsx, read_only=True)
+        try:
+            if HOJA_A_MANO not in wb.sheetnames:
+                return vacio
+            texto = "".join(str(v) for (v,) in wb[HOJA_A_MANO].iter_rows(min_col=1, max_col=1, values_only=True)
+                            if v)
+        finally:
+            wb.close()
+        d = json.loads(texto)
+        return {k: d.get(k) or type(vacio[k])() for k in vacio}
+    except Exception:
+        return vacio
+
+
+def _sumarCambios(base: dict, nuevos: dict) -> dict:
+    """Junta lo de antes con lo nuevo. Lo nuevo se compara con el Excel de la vez pasada, que ya
+    tenía lo suyo: por eso un cambio sobre una fila que usted agregó se anota en esa fila, y un
+    documento que usted renombró se sigue reconociendo por su nombre original."""
+    out = {"cambiados": {k: dict(v) for k, v in base["cambiados"].items()},
+           "agregados": [dict(f) for f in base["agregados"]], "quitados": list(base["quitados"])}
+    original = {_norm(v["documento"]): k for k, v in out["cambiados"].items() if v.get("documento")}
+    agregado = {_norm(f["documento"]): f for f in out["agregados"]}
+    for k, cambio in nuevos["cambiados"].items():
+        if k in agregado:
+            agregado[k].update(cambio)
+        else:
+            out["cambiados"].setdefault(original.get(k, k), {}).update(cambio)
+    for q in nuevos["quitados"]:
+        if q in agregado:
+            out["agregados"].remove(agregado.pop(q))
+        elif original.get(q, q) not in out["quitados"]:
+            out["quitados"].append(original.get(q, q))
+            out["cambiados"].pop(original.get(q, q), None)
+    for f in nuevos["agregados"]:
+        if _norm(f["documento"]) not in agregado:
+            out["agregados"].append(f)
+            agregado[_norm(f["documento"])] = f
+    return out
+
+
+def aplicarCambiosDelUsuario(indice: Indice, cambios: dict) -> dict:
+    """Pone en el índice nuevo lo que usted cambió, agregó o quitó a mano en el anterior."""
+    usados = {"cambiados": 0, "agregados": 0, "quitados": 0}
+    quitados = set(cambios.get("quitados") or [])
+    cambiados = cambios.get("cambiados") or {}
+    nuevas = []
+    for letra, titulo, ds in indice.secciones:
+        quedan = []
+        for d in ds:
+            k = _norm(d.descripcion())
+            if k in quitados:
+                usados["quitados"] += 1
+                continue
+            if k in cambiados:
+                d.usuario = dict(cambiados[k])
+                usados["cambiados"] += 1
+            quedan.append(d)
+        nuevas.append((letra, titulo, quedan))
+    indice.secciones = nuevas
+    ya = {_norm(d.descripcion()) for d in indice.documentos}
+    for f in cambios.get("agregados") or []:
+        if _norm(f["documento"]) in ya:
+            continue   # el programa ahora también lo encontró
+        letra = (f.get("seccion") or "")[:1].upper()
+        destino = next((ds for l, _, ds in indice.secciones if l == letra), None)
+        if destino is None:
+            if not indice.secciones:
+                continue
+            destino = indice.secciones[-1][2]
+        d = DocCitado(tipo="", codigo="", nombre=f["documento"] or f["archivo"], clave="mano:" + _norm(f["documento"]))
+        d.usuario = {"agregado": True, **{k: f[k] for k in ("documento", "fecha", "archivo", "origen", "numerales")
+                                          if f.get(k)}}
+        destino.append(d)
+        usados["agregados"] += 1
+    return usados
+
+
+def _retirarAnterior(rutas: list[Path]) -> str:
+    """El índice anterior (y su Excel) a la Papelera o a _REEMPLAZADOS_<nombre>\\<fecha>."""
+    from salida.actualizar_carpeta import _retirar
+    momento = _dt.datetime.now().strftime("%Y-%m-%d_%H%M%S")
+    donde = ""
+    for p in rutas:
+        if p.exists():
+            donde = _retirar(p, p.with_suffix(""), momento)
+    return donde
+
+
 def crearIndice(informe: str | Path, carpetas: list | None = None, destino: str | Path | None = None,
-                config: dict | None = None, cache_ruta=None, avance=None, memoria=None) -> dict:
+                config: dict | None = None, cache_ruta=None, avance=None, memoria=None,
+                actualizar: str | Path | None = None, nuevo: bool = False) -> dict:
     """Lo que usa la pantalla: arma el índice y guarda el .docx (y el Excel de revisión) junto
-    al informe, o en `destino`. Nunca pisa un índice que ya existe (agrega _2, _3…)."""
+    al informe, o en `destino`. Si el convenio ya tiene índice (`actualizar`, o el más nuevo junto
+    al informe) se ACTUALIZA ese mismo archivo, conservando lo cambiado a mano; nuevo=True arma
+    uno aparte (_2, _3…) como antes."""
     avance = avance or (lambda t: None)
     indice = armarIndice(informe, carpetas, config, cache_ruta, avance, memoria)
     if not indice.documentos:
         raise ValueError("No se encontraron documentos citados en el informe. ¿Es el informe final (.docx)?")
-    ruta = Path(destino) if destino else rutaSalida(informe)
+    anterior = None
+    if destino:
+        ruta = Path(destino)
+        anterior = ruta if ruta.exists() else None
+    elif not nuevo:
+        anterior = indiceExistente(informe, actualizar, indice.convenio or None)
+        ruta = anterior or rutaSalida(informe)
+    else:
+        ruta = rutaSalida(informe)
+    usados, aviso, retirado = {"cambiados": 0, "agregados": 0, "quitados": 0}, "", ""
+    xlsx_final = ruta.with_name(ruta.stem + "_revision.xlsx")
+    if anterior is not None:
+        avance("Revisando lo que usted cambió a mano en el índice anterior…")
+        indice.a_mano = cambiosDelUsuario(anterior, xlsx_final)
+        usados = aplicarCambiosDelUsuario(indice, indice.a_mano)
     avance("Escribiendo el índice…")
-    escribirDocx(indice, ruta)
-    xlsx = escribirExcel(indice, ruta.with_name(ruta.stem + "_revision.xlsx"))
+    if anterior is None:
+        escribirDocx(indice, ruta)
+        xlsx = escribirExcel(indice, xlsx_final)
+    else:
+        # se escribe aparte y recién al final se cambia por el anterior: si algo falla, el
+        # anterior queda como estaba
+        tmp = ruta.with_name(".~nuevo_" + ruta.name)
+        tmp_x = ruta.with_name(".~nuevo_" + xlsx_final.name)
+        escribirDocx(indice, tmp)
+        escribirExcel(indice, tmp_x)
+        try:
+            retirado = _retirarAnterior([ruta, xlsx_final])
+            tmp.replace(ruta)
+            tmp_x.replace(xlsx_final)
+            xlsx = xlsx_final
+        except OSError:
+            # abierto en Word o Excel: no se puede cambiar; queda uno nuevo al lado
+            otra = rutaSalida(informe) if ruta.exists() else ruta
+            tmp.replace(otra)
+            xlsx = otra.with_name(otra.stem + "_revision.xlsx")
+            tmp_x.replace(xlsx)
+            aviso = (f"El índice anterior «{ruta.name}» está abierto (en Word o Excel) y no se pudo "
+                     f"actualizar: el nuevo quedó como «{otra.name}». Cierre el anterior y vuelva a crear "
+                     "el índice para que quede en un solo archivo.")
+            ruta, retirado = otra, ""
     fs = filas(indice)
     return {"docx": ruta, "xlsx": xlsx, "documentos": len(fs),
             "ubicados": sum(1 for f in fs if f["doc"].ubicaciones),
             "revisar": sum(1 for f in fs if f["revisar"]), "convenio": indice.convenio, "filas": fs,
-            "sin_fila": list(indice.dudas)}
+            "sin_fila": list(indice.dudas), "actualizado": anterior is not None and not aviso,
+            "retirado": retirado, "aviso": aviso, "a_mano": usados}

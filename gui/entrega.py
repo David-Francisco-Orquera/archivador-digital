@@ -114,15 +114,16 @@ class _TrabajoIndice(QObject):
     terminado = Signal(object)
     fallo = Signal(str)
 
-    def __init__(self, informe, carpetas):
+    def __init__(self, informe, carpetas, actualizar=None):
         super().__init__()
-        self.informe, self.carpetas = informe, carpetas
+        self.informe, self.carpetas, self.actualizar = informe, carpetas, actualizar
 
     def ejecutar(self):
         try:
             from salida.indice_informe import crearIndice
             r = crearIndice(self.informe, self.carpetas, config=cargarConfig(),
-                            cache_ruta=str(rutaCache()), avance=self.avance.emit, memoria=_memoria())
+                            cache_ruta=str(rutaCache()), avance=self.avance.emit, memoria=_memoria(),
+                            actualizar=self.actualizar)
             self.terminado.emit(r)
         except Exception as e:  # se muestra al usuario
             self.fallo.emit(str(e))
@@ -167,7 +168,9 @@ class PantallaEntrega(QWidget):
         self.b_crear_indice.setToolTip(
             "Lee el informe final, busca cada documento que cita en las carpetas de abajo "
             "(archivo y hojas) y arma el ÍNDICE DE DOCUMENTOS DE RESPALDO (.docx) y un Excel de "
-            "revisión, junto al informe. Lo dudoso queda en amarillo.")
+            "revisión, junto al informe. Lo dudoso queda en amarillo. Si el convenio ya tiene "
+            "índice (el de arriba), se ACTUALIZA ese mismo archivo y se conserva lo que usted "
+            "cambió a mano; la versión anterior va a la Papelera.")
         self.b_crear_indice.clicked.connect(self._crearIndice)
         fila_inf.addWidget(self.e_informe, 1)
         fila_inf.addWidget(b_inf)
@@ -361,7 +364,8 @@ class PantallaEntrega(QWidget):
         self.b_crear_indice.setEnabled(False)
         self.b_crear.setEnabled(False)
         self.hilo = QThread(self)
-        self.trabajo = _TrabajoIndice(informe, self._carpetas())
+        # el índice que ya tiene (el de arriba) se ACTUALIZA, no se crea otro (David 2026-12-30)
+        self.trabajo = _TrabajoIndice(informe, self._carpetas(), self.e_indice.text().strip() or None)
         self.trabajo.moveToThread(self.hilo)
         self.hilo.started.connect(self.trabajo.ejecutar)
         self.trabajo.avance.connect(self.lbl.setText)
@@ -388,10 +392,23 @@ class PantallaEntrega(QWidget):
                 self.e_nombre.setText(nombreSugerido(convenio, self.e_destino.text().strip() or None))
         except Exception:
             pass
-        texto = (f"Índice creado: «{Path(r['docx']).name}» con {r['documentos']} documentos; "
+        hecho = "Índice ACTUALIZADO (el mismo archivo)" if r.get("actualizado") else "Índice creado"
+        texto = (f"{hecho}: «{Path(r['docx']).name}» con {r['documentos']} documentos; "
                  f"{r['ubicados']} ubicados en las carpetas"
                  + (f", {r['revisar']} para revisar (en amarillo)" if r["revisar"] else "") + ". "
                  "Ya quedó elegido arriba: revíselo y pulse «Crear carpeta de entrega».")
+        if r.get("actualizado"):
+            donde = r.get("retirado") or ""
+            texto += (" La versión anterior se guardó en " + ("la Papelera" if donde == "Papelera" else
+                                                               f"«{donde}»") + "." if donde else "")
+            m = r.get("a_mano") or {}
+            partes = [f"{m[k]} {t}" for k, t in (("cambiados", "fila(s) que usted cambió"),
+                                                 ("agregados", "fila(s) que usted agregó"),
+                                                 ("quitados", "fila(s) que usted quitó")) if m.get(k)]
+            if partes:
+                texto += " Se respetó lo que hizo a mano en el índice anterior: " + ", ".join(partes) + "."
+        if r.get("aviso"):
+            texto += "\n\nOJO: " + r["aviso"]
         sin_fila = r.get("sin_fila") or []
         if sin_fila:   # frases que parecen documentos y no tienen fila (revisión 2026-12-22)
             texto += (f"\n\nOJO: {len(sin_fila)} frase(s) del informe parecen citar un documento "
@@ -399,7 +416,7 @@ class PantallaEntrega(QWidget):
                       "revisión; si son documentos, agréguelos al índice a mano.")
         self.lbl.setText(texto)
         caja = QMessageBox(self)
-        caja.setWindowTitle("Índice creado")
+        caja.setWindowTitle(hecho.split(" (")[0])
         caja.setText(texto)
         b_word = caja.addButton("Abrir el índice (Word)", QMessageBox.AcceptRole)
         b_xlsx = caja.addButton("Abrir el Excel de revisión", QMessageBox.ActionRole)
