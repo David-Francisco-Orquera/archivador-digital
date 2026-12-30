@@ -348,7 +348,10 @@ def listarArchivos(carpetas: list[str | Path], excluir: list[Path] = ()) -> list
                        if str((r / d).resolve()).lower() not in excl and not _esEntregaPrevia(r / d)
                        and d not in ("System Volume Information", "$RECYCLE.BIN")
                        and not d.startswith(("_REEMPLAZADOS_", ".~"))
-                       and not d.upper().startswith("_REPETIDOS")]   # cuarentena: copias sobrantes
+                       and not d.upper().startswith("_REPETIDOS")   # cuarentena: copias sobrantes
+                       # partes para Quipux, paquete para Claude y sus lecturas: armados por el
+                       # programa, no son expediente (David 2026-12-30)
+                       and not d.upper().endswith(("_QUIPUX", "_PAQUETE_CIERRE")) and d != "_lecturas"]
             for a in archivos:
                 if a.startswith("~$") or not _RE_EXT.search(a):
                     continue
