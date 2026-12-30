@@ -153,7 +153,7 @@ def test_crear_indice_y_ubicar(tmp_path):
     r2 = crearIndice(inf, [conv])
     assert r2["docx"] == r["docx"] and r2["actualizado"]
     assert not (tmp_path / "77-PSM-2020_INDICE_DOCUMENTOS_RESPALDO_2.docx").exists()
-    assert r2["retirado"] and any(Path(r2["retirado"]).iterdir()) or r2["retirado"] == "Papelera"
+    assert r2["retirado"] == "Papelera" or any(Path(r2["retirado"]).iterdir())
     # pidiendo uno nuevo a propósito, sí sale aparte
     r3 = crearIndice(inf, [conv], nuevo=True)
     assert r3["docx"].name == "77-PSM-2020_INDICE_DOCUMENTOS_RESPALDO_2.docx"
