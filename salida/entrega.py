@@ -1879,6 +1879,32 @@ def nombreLegible(prefijo: str, archivo: Path, fecha: date | None, sin_fecha: bo
     return " - ".join(partes) + archivo.suffix.lower()
 
 
+# el nombre de la copia en dos: «01 - 23 dic 2020 - » (lo pone el programa) y el documento
+_RE_PARTES_NOMBRE = re.compile(r"^(\d+(?:-\d+)? - (?:(?:\d{1,2} (?:" + "|".join(_MESES)
+                               + r") \d{4}|sin fecha) - )?)(.+)$", re.IGNORECASE)
+
+
+def partesDelNombre(nombre: str) -> tuple[str, str]:
+    """('01 - 23 dic 2020 - ', 'Acta sin número') del nombre sin su extensión."""
+    m = _RE_PARTES_NOMBRE.match(nombre)
+    return (m.group(1), m.group(2)) if m else ("", nombre)
+
+
+def limpiarNombrePdf(texto: str, largo: int = 110) -> str:
+    """Lo que David escribe como nombre del PDF (2026-12-30), tal cual, pero que Windows lo acepte:
+    sin \\ / : * ? " < > |, sin «.pdf» y sin el «01 - 23 dic 2020 - » si pegó el nombre completo."""
+    t = " ".join(re.sub(r'[<>:"/\\|?*\x00-\x1f]', "-", texto or "").split())
+    t = re.sub(r"(\s*\.pdf)+$", "", t, flags=re.IGNORECASE)
+    if tieneFormato(t + ".pdf"):
+        t = partesDelNombre(t)[1]
+    return t[:largo].strip(" .")
+
+
+def claveArchivo(origen: Path, hojas=None) -> str:
+    """Cuál de los PDF de una fila es (cuando la fila entrega varios): archivo y hojas."""
+    return f"{Path(origen).name}|{','.join(map(str, hojas or ()))}"
+
+
 def nombreSugerido(convenio: str, padre: str | Path | None = None) -> str:
     """ENTREGA_<convenio>. Si en `padre` ya hay una carpeta de entrega de ese convenio (también
     las viejas con fecha, ENTREGA_<conv>_2026-11-08), se sugiere esa: así se actualiza."""
@@ -2544,6 +2570,10 @@ def crearEntrega(indice: str | Path, carpetas: list[str | Path], destino: str | 
                 nombre = nombreLegible(pre, base, f_n, sin_fecha=True)
             if obs.startswith(FECHA_POR_REVISAR) and estado in ("Copiado", EXTRAIDO):
                 estado = EXTRAIDO_REVISAR if paginas is not None else "Copiado - revisar"
+            suyo = memoria.nombrePdf(convenio, ent.documento, claveArchivo(origen, paginas)) \
+                if memoria is not None else ""
+            if suyo:    # el nombre que David le puso en la revisión: el número y la fecha se quedan
+                nombre = partesDelNombre(Path(nombre).stem)[0] + limpiarNombrePdf(suyo) + Path(nombre).suffix
             extra = 2
             while nombre.lower() in usados:
                 base = Path(nombre)
