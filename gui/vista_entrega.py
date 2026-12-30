@@ -271,6 +271,28 @@ class VistaEntrega(QDialog):
         fila_que.addStretch()
         dv.addLayout(fila_que)
 
+        # cambiar el nombre del PDF en la entrega (David 2026-12-30); el número y la fecha los pone el programa
+        fila_nom = QHBoxLayout()
+        fila_nom.addWidget(QLabel("Nombre del PDF:"))
+        self.lbl_antes_nombre = QLabel("")
+        self.lbl_antes_nombre.setStyleSheet("color:#666")
+        fila_nom.addWidget(self.lbl_antes_nombre)
+        self.e_nombre = QLineEdit()
+        self.e_nombre.setToolTip("Escriba cómo quiere que se llame en la carpeta de entrega y pulse «Cambiar "
+                                 "nombre» o Enter. Su archivo original no cambia de nombre.")
+        self.e_nombre.textEdited.connect(self._escribeNombre)
+        self.e_nombre.returnPressed.connect(self._guardarNombre)
+        fila_nom.addWidget(self.e_nombre, 1)
+        self.b_nombre = QPushButton("Cambiar nombre")
+        self.b_nombre.clicked.connect(self._guardarNombre)
+        fila_nom.addWidget(self.b_nombre)
+        self.b_nombre_auto = QPushButton("Nombre automático")
+        self.b_nombre_auto.setToolTip("Quita el nombre que usted puso y vuelve al que da el programa.")
+        self.b_nombre_auto.clicked.connect(lambda: self._ponerNombre(self._actual(), ""))
+        fila_nom.addWidget(self.b_nombre_auto)
+        dv.addLayout(fila_nom)
+        self._nombre_sin_guardar = None     # el documento cuyo nombre se está escribiendo
+
         # lo que el programa aprende: es este / no es este / usar otro (David 2026-12-15)
         fila_dec = QHBoxLayout()
         self.b_si = QPushButton("✓ E&s este")
@@ -367,7 +389,12 @@ class VistaEntrega(QDialog):
         if resultado in self.visibles:
             self.lista.setCurrentCell(self.visibles.index(resultado), 1)
 
+    def done(self, r):
+        self._guardarNombre()       # lo escrito no se pierde aunque no haya pulsado «Cambiar nombre»
+        super().done(r)
+
     def _aplicar(self):
+        self._guardarNombre()
         self.aplicar = True
         self.documento_actual = self._actual()
         self.accept()
@@ -420,6 +447,7 @@ class VistaEntrega(QDialog):
                 w.deleteLater()
 
     def _mostrar(self, fila: int):
+        self._guardarNombre()       # escribió un nombre y pasó a otro documento
         self._limpiarHojas()
         self._piezas = []
         self.fila_hojas.setVisible(False)
@@ -430,6 +458,7 @@ class VistaEntrega(QDialog):
         self.b_ant.setEnabled(fila > 0)
         self.b_sig.setEnabled(0 <= fila < len(self.visibles) - 1)
         self._mostrarDecision(x)
+        self._mostrarNombre(x)
         if x is None:
             self.lbl_doc.setText("")
             self.lbl_obs.setText("")
@@ -668,6 +697,87 @@ class VistaEntrega(QDialog):
              "la entrega. "
              if ahora else "") + (f"Lo que recuerdo de esta fila: {antes}" if antes else ""))
 
+    # ------------------------------------------------------- nombre del PDF
+    @staticmethod
+    def _pdfPropio(x):
+        """El PDF de la fila en la entrega; el de una cita es de OTRA fila (el documento que lo cita)."""
+        from salida.entrega import CITA_INDIRECTA
+        return Path(x.destino) if x.destino and x.estado != CITA_INDIRECTA else None
+
+    def _filaDelNombre(self, x):
+        """(resultado, clave) donde se guarda el nombre del PDF de `x`: si es el mismo documento de otra
+        fila, el PDF es el de esa fila; la clave solo hace falta si la fila entrega varios PDF."""
+        from salida.entrega import claveArchivo
+        if self._pdfPropio(x):
+            x = next((y for y in self.todos if y.destino == x.destino and self._pdfPropio(y)
+                      and not y.observacion.startswith("Es el mismo documento de la fila")), x)
+        varios = {y.destino for y in self.todos if y.entrada is x.entrada and self._pdfPropio(y)}
+        return x, claveArchivo(x.origen, x.hojas) if x.origen and x.destino in varios and len(varios) > 1 else ""
+
+    def _mostrarNombre(self, x) -> None:
+        from salida.entrega import CITA_INDIRECTA, NO_APLICA, partesDelNombre
+        self._nombre_sin_guardar = None
+        antes, ahora, suyo = "", "", ""
+        pdf = self._pdfPropio(x) if x is not None else None
+        # sin PDF todavía se puede dejar escrito; en una cita o «No aplica», solo si ya decidió otra cosa
+        puede = x is not None and self.memoria is not None and (pdf is not None or (
+            self.memoria.clase(self.convenio, x.entrada.documento) != "cita"
+            and not self.memoria.noAplica(self.convenio, x.entrada.documento)
+            and (x.estado not in (CITA_INDIRECTA, NO_APLICA) or id(x) in self._decididos)))
+        if puede:
+            d, clave = self._filaDelNombre(x)
+            suyo = self.memoria.nombrePdf(self.convenio, d.entrada.documento, clave)
+            if pdf is not None:
+                antes, ahora = partesDelNombre(pdf.stem)
+        automatico = suyo == "" and self._decididos.get(id(x), "").endswith("nombre: el automático")
+        self.lbl_antes_nombre.setText(antes)
+        self.e_nombre.setText("" if automatico else suyo or ahora)
+        self.e_nombre.setCursorPosition(0)
+        self.e_nombre.setPlaceholderText(
+            "el que da el programa (al aplicar)" if automatico else
+            "todavía no hay PDF: puede dejar escrito el nombre para cuando lo haya" if puede else "")
+        self.e_nombre.setEnabled(puede)
+        self.b_nombre.setEnabled(False)
+        self.b_nombre_auto.setEnabled(bool(suyo))
+
+    def _escribeNombre(self, _texto: str) -> None:
+        self._nombre_sin_guardar = self._actual()
+        self.b_nombre.setEnabled(True)
+        self.b_aplicar.setEnabled(True)
+
+    def _guardarNombre(self) -> None:
+        x, self._nombre_sin_guardar = self._nombre_sin_guardar, None
+        if x is not None:
+            self._ponerNombre(x, self.e_nombre.text())
+
+    def _ponerNombre(self, x, texto: str) -> None:
+        """Recuerda el nombre del PDF ('' = el automático); se ve al «Aplicar mis decisiones»."""
+        from salida.entrega import limpiarNombrePdf, partesDelNombre
+        if x is None or self.memoria is None:
+            return
+        self._nombre_sin_guardar = None
+        nombre = limpiarNombrePdf(texto)
+        d, clave = self._filaDelNombre(x)
+        doc = d.entrada.documento
+        suyo = self.memoria.nombrePdf(self.convenio, doc, clave)
+        if nombre != suyo and (nombre or suyo) and not (
+                not suyo and self._pdfPropio(x) and nombre == partesDelNombre(self._pdfPropio(x).stem)[1]):
+            self.memoria.ponerNombrePdf(self.convenio, doc, nombre, clave)
+            if not self.memoria.guardar():
+                self.lbl_decidido.setText("No se pudo guardar el nombre (¿carpeta datos protegida?).")
+                return
+            # se suma a lo ya decidido en la fila (p. ej. «usar X»), sin repetir un nombre anterior
+            previo = self._decididos.get(id(x), "").split("nombre: ")[0].rstrip(" ·")
+            self._decididos[id(x)] = " · ".join(t for t in (
+                previo, f"nombre: «{nombre}»" if nombre else "nombre: el automático") if t)
+            it = self.lista.item(self.visibles.index(x), 2) if x in self.visibles else None
+            if it is not None:
+                it.setText(f"{x.estadoTexto} · {self._decididos[id(x)]}")
+        self.b_aplicar.setEnabled(bool(self._decididos))
+        if self._actual() is x:
+            self._mostrarDecision(x)
+            self._mostrarNombre(x)
+
     def _candidato(self):
         return self.c_cand.currentData() if self.c_cand.count() else None
 
@@ -704,6 +814,7 @@ class VistaEntrega(QDialog):
 
     def _anotar(self, x, texto: str) -> None:
         """Deja a la vista lo decidido en SU fila (la lista pudo avanzar mientras se elegía el archivo)."""
+        self._guardarNombre()
         self._decididos[id(x)] = texto
         it = self.lista.item(self.visibles.index(x), 2) if x in self.visibles else None
         if it is not None:
@@ -711,6 +822,7 @@ class VistaEntrega(QDialog):
         if x in self.visibles and self._actual() is not x:
             self.lista.setCurrentCell(self.visibles.index(x), 1)
         self._mostrarDecision(x)
+        self._mostrarNombre(x)
         self.b_aplicar.setEnabled(True)
 
     def _seguir(self, x) -> None:

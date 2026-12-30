@@ -27,6 +27,7 @@ PARTE = "parte"           # otro archivo del MISMO documento (está partido; Dav
 PARTES = "partes"
 HOJAS = "hojas"           # del archivo elegido, solo esas hojas (0-based; David 2026-12-28)
 NO_APLICA = "no_aplica"   # el convenio no prevé ese documento (David 2026-12-22, acta del 013-PSM-2023)
+NOMBRE_PDF = "nombre_pdf" # cómo se llama el PDF en la entrega (David 2026-12-30)
 CLASE = "clase"           # qué es la fila: CITA o una clase de documento (David 2026-12-28)
 CITA = "cita"
 NOMBRES = "otros_nombres"   # cómo quedó llamada la fila con cada clase elegida
@@ -309,6 +310,30 @@ class MemoriaEntrega:
             if set(f) <= {"documento"}:
                 self.olvidar(convenio, documento)
 
+    # ---------------------------------------------- nombre del PDF en la entrega (David 2026-12-30)
+    def nombrePdf(self, convenio: str, documento: str, archivo: str = "") -> str:
+        """El nombre que David le puso al PDF de la fila ('' = el automático), sin número, fecha ni .pdf.
+        `archivo` = cuál de los PDF de la fila (claveArchivo), si la fila entrega varios."""
+        n = (self.fila(convenio, documento) or {}).get(NOMBRE_PDF) or {}
+        return (archivo and n.get(archivo)) or n.get("") or ""
+
+    def ponerNombrePdf(self, convenio: str, documento: str, nombre: str, archivo: str = "") -> None:
+        """Con `nombre` vacío vuelve al automático."""
+        filas = self.datos["filas"].setdefault(claveConvenio(convenio), {})
+        f = filas.setdefault(self._clave(convenio, documento), {"documento": documento})
+        n = f.setdefault(NOMBRE_PDF, {})
+        if not archivo:         # la fila entrega un solo PDF: vale lo último que escribió
+            n.clear()
+        if nombre:
+            n[archivo] = nombre
+        else:
+            n.pop(archivo, None)
+            n.pop("", None)
+        if not n:
+            f.pop(NOMBRE_PDF)
+        if set(f) <= {"documento"}:
+            self.olvidar(convenio, documento)
+
     # ------------------------------------------------------- qué es la fila (David 2026-12-28)
     @staticmethod
     def _yaNoEsCita(f: dict) -> None:
@@ -398,6 +423,9 @@ class MemoriaEntrega:
             partes.append(f"Confirmaste «{f[SI]['nombre']}» ({f[SI]['fecha']}).")
         if f.get(NO):
             partes.append("No es: " + ", ".join(f"«{r['nombre']}»" for r in f[NO]) + ".")
+        if f.get(NOMBRE_PDF):
+            partes.append("Nombre del PDF: " + ", ".join(
+                f"«{n}»" for n in dict.fromkeys(f[NOMBRE_PDF].values())) + ".")
         if f.get(CLASE):
             c = f[CLASE]
             partes.append(("Dijiste que es una cita" if c["valor"] == CITA else
