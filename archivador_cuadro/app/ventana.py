@@ -234,12 +234,13 @@ class Ventana(vq.VentanaBase):
         v.addLayout(fila)
         txt = QLabel("También en SmartGob (Comunicaciones › Enviados): pulse «Abrir SmartGob», la persona entra con SU "
                      "usuario y el programa abre solo la lista. Después pulse «Leer enviados de SmartGob». Se suman a los de "
-                     "Quipux y se ordenan igual. Si la persona no usa SmartGob, deje esto sin tocar.")
+                     "Quipux y se ordenan igual. «Leer Mis trámites» trae los de Ventanilla › Trámites Ingresados. Si la persona no usa SmartGob, deje esto sin tocar.")
         txt.setWordWrap(True)
         v.addWidget(txt)
         fila = QHBoxLayout()
         self.b_abrir_sg = self.boton("Abrir SmartGob", self.abrir_smartgob, fila)
         self.b_leer_sg = self.boton("Leer enviados de SmartGob", self.leer_smartgob, fila)
+        self.b_leer_sgt = self.boton("Leer «Mis trámites» de SmartGob", self.leer_mis_tramites, fila)
         fila.addStretch(1)
         v.addLayout(fila)
         self.l_quipux = QLabel("")
@@ -297,17 +298,20 @@ class Ventana(vq.VentanaBase):
         self.l_quipux.setText(f"Ya se ve Comunicaciones de SmartGob. Revise que sea el usuario de {self.proyecto.persona} "
                               "y pulse «Leer enviados de SmartGob».")
 
-    def leer_smartgob(self):
+    def leer_mis_tramites(self):
+        self.leer_smartgob("SmartGob trámites")
+
+    def leer_smartgob(self, cual="SmartGob"):
         if self.ocupado() or not self._hay_persona():
             return
         self._ocupar(True)
         self.l_quipux.setText("Leyendo SmartGob… (si la ventana del navegador pide entrar, entre con el usuario de la "
                               "persona)")
         self.en_segundo_plano(nucleo.trabajo_leer_smartgob, self.proyecto, self._conexion_sg(),
-                              al_terminar=self._leidos, al_fallar=self._fallo)
+                              cual if isinstance(cual, str) else "SmartGob", al_terminar=self._leidos, al_fallar=self._fallo)
 
     def _ocupar(self, si: bool):
-        for b in (self.b_abrir, self.b_leer, self.b_abrir_sg, self.b_leer_sg, self.b_bajar, self.b_armar, self.b_revisar, self.b_juntar,
+        for b in (self.b_abrir, self.b_leer, self.b_abrir_sg, self.b_leer_sg, self.b_leer_sgt, self.b_bajar, self.b_armar, self.b_revisar, self.b_juntar,
                   self.b_previa):
             b.setEnabled(not si)
         self.b_parar.setEnabled(si)
@@ -337,7 +341,7 @@ class Ventana(vq.VentanaBase):
         self._ocupar(False)
         c = r["clases"]
         si = sum(v for k, v in c.items() if k and k != NO_CORRESPONDE)
-        msg = (f"Bandeja «{r['bandeja']}»: {r['total']} enviados ({r['nuevos']} nuevos).\n"
+        msg = (f"Bandeja «{r['bandeja']}»: {r['total']} documentos ({r['nuevos']} nuevos).\n"
                f"Corresponden a la unidad: {si}.  No corresponden: {c.get(NO_CORRESPONDE, 0)}.")
         if r["incompletos"]:
             msg += (f"\n\nOjo: {len(r['incompletos'])} día(s) tenían demasiados documentos para leerlos todos (salen "
@@ -481,7 +485,9 @@ class Ventana(vq.VentanaBase):
         w = QWidget()
         v = QVBoxLayout(w)
         txt = QLabel("«Descargar» baja de Quipux el documento y sus anexos de los que corresponden a la unidad (lo ya "
-                     "bajado no se vuelve a pedir). De SmartGob baja el PDF; sus anexos no, porque no salen en esa lista. Con el texto del documento se vuelve a revisar dónde va.\n"
+                     "bajado no se vuelve a pedir). De los enviados de SmartGob "
+                     "baja el PDF, sin anexos (no salen en esa lista); de «Mis trámites», todo lo que trae su ZIP. Con el texto del "
+                     "documento se vuelve a revisar dónde va.\n"
                      "«Armar carpetas» copia todo a: Unidad \\ Serie \\ Subserie \\ Año \\ <fecha - número - asunto>, y "
                      "hace el Excel índice (RESUMEN, INDICE, NO_CORRESPONDE, PENDIENTES).")
         txt.setWordWrap(True)

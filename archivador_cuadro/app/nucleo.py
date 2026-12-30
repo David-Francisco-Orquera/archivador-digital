@@ -184,10 +184,11 @@ class Proyecto:
         return {"nuevos": nuevos, "total": len(self.docs), "incompletos": incompletos, "bandeja": info["nombre"]}
 
     def leer_smartgob(self, sg, t=None) -> dict:
-        """Lee Comunicaciones > Enviados de SmartGob desde «desde» (o desde un mes antes de lo último leído)."""
+        """Lee la lista de SmartGob (Comunicaciones > Enviados o Mis trámites) desde «desde» (o desde un mes antes de lo último leído)."""
         desde = self.datos.get("desde") or "2019-01-01"
-        if self.datos.get("leido_sg") and self.datos.get("leido_sg_desde", "9999") <= desde:
-            ultimo = dt.date.fromisoformat(self.datos["leido_sg"]) - dt.timedelta(days=31)
+        clave = "leido_sg" if sg.sistema == "SmartGob" else "leido_sgt"
+        if self.datos.get(clave) and self.datos.get(clave + "_desde", "9999") <= desde:
+            ultimo = dt.date.fromisoformat(self.datos[clave]) - dt.timedelta(days=31)
             inicio = max(desde, ultimo.isoformat())
         else:
             inicio = desde
@@ -198,10 +199,10 @@ class Proyecto:
             raise QuipuxError(f"En el navegador parece estar abierto el SmartGob de {otra}, no el de {self.persona}. "
                               "Cierre la sesión en SmartGob y entre con el usuario correcto.")
         nuevos = self.agregar(docs)
-        self.datos.update(leido_sg=dt.date.today().isoformat(), leido_sg_desde=desde)
+        self.datos.update({clave: dt.date.today().isoformat(), clave + "_desde": desde})
         self.guardar()
         return {"nuevos": nuevos, "total": sum(1 for d in self.docs if d.get("sistema") == sg.sistema),
-                "incompletos": [], "bandeja": "Enviados de SmartGob"}
+                "incompletos": [], "bandeja": sg.bandeja}
 
     def _es_de_otra(self, pantalla: list[dict]) -> str:
         """Si lo que se ve en Quipux ya se había leído como enviado de OTRA persona, su nombre."""
@@ -252,8 +253,9 @@ class Proyecto:
         return [d for d in self.docs if d.get("sistema", "Quipux") == sistema and not d.get("ya_esta")
                 and (not d.get("bajado") or d.get("anexos_faltan"))
                 and (d.get("clase") not in (NO_CORRESPONDE, "", None) or
-                     (incluir_dudosos and d.get("clase") == NO_CORRESPONDE and d.get("confianza") == "baja"
-                      and not d.get("corregido")))]
+                     (incluir_dudosos and d.get("clase") == NO_CORRESPONDE and
+                      # de un trámite solo se ve el nombre del servicio: hay que leer sus documentos para saber
+                      (d.get("confianza") == "baja" or sistema == "SmartGob trámites") and not d.get("corregido")))]
 
     def descargar(self, q, t=None, incluir_dudosos: bool = True) -> dict:
         """Baja (documento + anexos) los que corresponden y, si se pide, los «No corresponde» dudosos para leer su
@@ -268,8 +270,9 @@ class Proyecto:
             carpeta = self.carpeta_bajados(d)
             try:
                 carpeta.mkdir(parents=True, exist_ok=True)
-                datos, _ = q.descargar(d)
-                principal = rutas.nombre_archivo_seguro(d.get("numero") or str(d["id"]), 80) + ".pdf"
+                datos, dado = q.descargar(d)
+                principal = (rutas.nombre_archivo_seguro(d.get("numero") or str(d["id"]), 80)
+                             + (".pdf" if datos[:1024].find(b"%PDF") >= 0 else Path(dado).suffix or ".pdf"))
                 (carpeta / principal).write_bytes(datos)
                 archivos, sin = [principal], []
                 for a in q.anexos(d):
@@ -288,7 +291,10 @@ class Proyecto:
                         nom = f"{a['codigo']}_{nom}"
                     (carpeta / nom).write_bytes(b)
                     archivos.append(nom)
-                (carpeta / "_texto.txt").write_text(texto_pdf(carpeta / principal), encoding="utf-8")
+                # en un trámite el tema puede estar en cualquiera de sus archivos
+                leer = archivos[:6] if sistema == "SmartGob trámites" else [principal]
+                texto = "\n".join(texto_pdf(carpeta / a) for a in leer)
+                (carpeta / "_texto.txt").write_text(texto, encoding="utf-8")
                 d["bajado"], d["anexos_faltan"] = archivos, sin
                 d.pop("error", None)
                 hechos += 1
@@ -866,15 +872,19 @@ def trabajo_leer(t, proyecto: Proyecto, con) -> dict:
     return r
 
 
-def smartgob_de(t, con):
-    from .smartgob import SmartGob
+def smartgob_de(t, con, cual: str = "SmartGob"):
+    from .smartgob import MisTramites, SmartGob
+    clase = SmartGob if cual == "SmartGob" else MisTramites
+    con = con() if callable(con) else con
+    if con is not None:
+        con.lista = clase.cfg
     con = conectar(t, con)
-    return SmartGob(con.sesion.tab, parado=lambda: bool(t is not None and getattr(t, "parar", False)),
+    return clase(con.sesion.tab, parado=lambda: bool(t is not None and getattr(t, "parar", False)),
                     diagnostico=rutas.carpeta_trabajo() / "diagnostico")
 
 
-def trabajo_leer_smartgob(t, proyecto: Proyecto, con) -> dict:
-    r = proyecto.leer_smartgob(smartgob_de(t, con), t)
+def trabajo_leer_smartgob(t, proyecto: Proyecto, con, cual: str = "SmartGob") -> dict:
+    r = proyecto.leer_smartgob(smartgob_de(t, con, cual), t)
     proyecto.aplicar_carpeta()
     r["clases"] = proyecto.clasificar()
     return r
@@ -883,10 +893,11 @@ def trabajo_leer_smartgob(t, proyecto: Proyecto, con) -> dict:
 def trabajo_descargar_todo(t, proyecto: Proyecto, cons: dict, incluir_dudosos: bool = True) -> dict:
     """Baja lo de Quipux y lo de SmartGob, uno después de otro. Solo se abre el sistema que tenga algo por bajar."""
     r = {"bajados": 0, "errores": [], "pendientes": 0}
-    for sistema, abrir in (("Quipux", quipux_de), ("SmartGob", smartgob_de)):
+    for sistema in ("Quipux", "SmartGob", "SmartGob trámites"):
         if not proyecto.por_bajar(sistema, incluir_dudosos):
             continue
-        x = proyecto.descargar(abrir(t, cons[sistema]), t, incluir_dudosos)
+        q = quipux_de(t, cons["Quipux"]) if sistema == "Quipux" else smartgob_de(t, cons["SmartGob"], sistema)
+        x = proyecto.descargar(q, t, incluir_dudosos)
         r = {k: r[k] + x[k] for k in r}
     return r
 

@@ -109,8 +109,8 @@ def _fecha(texto: str, nombre: str, numero: str) -> str:
     m = re.search(r"\b(\d{1,2}) DE ([A-Z]+) DEL? (\d{4})\b", norm(texto[:3000]))
     if m and m.group(2) in MESES and 1 <= int(m.group(1)) <= 31:
         return f"{m.group(3)}-{MESES[m.group(2)]:02d}-{int(m.group(1)):02d}"
-    m = re.search(r"-(\d{4})-(?:SG$|\d{3,6}-(?!SG$))", numero)
-    return m.group(1) if m else ""
+    m = re.search(r"-(\d{4})-(?:SG$|\d{3,6}-(?!SG$))|-(20\d{2})$", numero)
+    return (m.group(1) or m.group(2)) if m else ""
 
 
 def _campo(texto: str, nombre: str) -> str:

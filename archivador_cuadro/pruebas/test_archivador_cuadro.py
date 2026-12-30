@@ -1043,7 +1043,7 @@ class TabSmartGob:
             asunto = next(f[3] for f in self.filas if f[0] == self.ultimo)
             pdf = _pdf(f"GAD FICTICIO\nDocumento Nro. {self.ultimo}\nASUNTO: {asunto}\nTexto del documento ficticio.")
             return {"ok": True, "data": base64.b64encode(pdf).decode()}
-        que, a, b = json.loads("[" + js[js.rindex("})(") + 3:].rstrip().rstrip(";")[:-1] + "]")
+        _cfg, que, a, b = json.loads("[" + js[js.rindex("})(") + 3:].rstrip().rstrip(";")[:-1] + "]")
         if que == "estado":
             return {"lista": self.sesion}
         if not self.sesion:
@@ -1087,13 +1087,102 @@ def test_smartgob_leer_bajar_y_compensado(tmp_path):
     abiertos = []
     con = {"Quipux": lambda: abiertos.append("Quipux"), "SmartGob": lambda: None}
     from unittest import mock
-    with mock.patch.object(nucleo, "smartgob_de", lambda t, c: _smartgob(tab)):
+    with mock.patch.object(nucleo, "smartgob_de", lambda t, c, cual: _smartgob(tab)):
         b = nucleo.trabajo_descargar_todo(None, pr, con)
     assert b["bajados"] == esperados > 5 and not b["errores"] and not abiertos      # no pide entrar a Quipux
     pr.armar()
     j = nucleo.trabajo_juntar(None, ["Persona Ficticia"], [], "Jefa Ficticia")
     filas = list(openpyxl.load_workbook(j["registro"]["ruta"])["COMPENSADO"].iter_rows(min_row=4, values_only=True))
     assert any("REVISAR EN SMARTGOB" in f and any(str(c).endswith("-2026-SG") for c in f) for f in filas)
+
+
+def _zip(numero, archivos):
+    import io
+    import zipfile
+    s = io.BytesIO()
+    with zipfile.ZipFile(s, "w") as z:
+        for nombre, datos in archivos:
+            z.writestr(f"{numero}/{nombre}", datos)
+    return s.getvalue()
+
+
+class TabTramites:
+    """«Mis trámites» ficticio: el ZIP sale a la tercera consulta; `viejo` = sigue dando el del trámite anterior."""
+    CAB = ["false", "Fecha de atención", "N° Trámite", "Servicio", "Identificación", "Nombres", "Estado", "Acciones"]
+
+    def __init__(self, n=12):
+        self.filas = [["", f"2026-09-{i + 1:02d} 14:36", f"PCA-{700 + i:05d}-2026", "Mediación De Conflictos Entre Moradores" if i % 2 else
+                       "Pago De Compromisos Adquiridos", "0000000000", "PERSONA FICTICIA", "FINALIZADO", ""] for i in range(n)]
+        self.viejo, self.pedido, self.vueltas, self.ordenes, self.zips = False, None, 0, [], {}
+
+    def evaluar(self, js, espera=0, promesa=False):
+        import base64
+        if "fetch(" in js:
+            n = self.pedido
+            if n not in self.zips:
+                self.zips[n] = _zip(n, [("cedula.jpg", b"foto"), ("factura.pdf", _pdf(f"Factura ficticia del {n}, valor a pagar.")),
+                                        ("solicitud.pdf", _pdf(f"Tramite {n}. Informe de mediacion del conflicto social "
+                                                               "entre moradores del barrio ficticio.")),
+                                        ("copia de solicitud.pdf", b"")])
+            return {"ok": True, "data": base64.b64encode(self.zips[n]).decode()}
+        cfg, que, a, b = json.loads("[" + js[js.rindex("})(") + 3:].rstrip().rstrip(";")[:-1] + "]")
+        assert cfg["tabla"] == "dtTramitesHistoricos"
+        self.ordenes.append(que)
+        if que == "pagina":
+            return {"cab": self.CAB, "filas": self.filas[a * b:(a + 1) * b], "pagina": a, "paginas": -(-len(self.filas) // b)}
+        if que == "zip":
+            self.vueltas = 0
+            if not self.viejo:
+                self.pedido = a
+            return {"como": "seleccionado"}
+        if que == "zipestado":
+            self.vueltas += 1
+            listo = self.vueltas > 2
+            return {"hay": listo, "cambio": True, "texto": "Generando", "url": "https://smartgob.ibarra.gob.ec/ventanilla/x",
+                    "urls": ["/ventanilla/archivoWS"] if a and listo else []}
+        return {"lista": True, "ok": True}
+
+
+def test_smartgob_mis_tramites(tmp_path):
+    import openpyxl
+    from app import nucleo
+    from app.smartgob import MisTramites
+    from piezas.quipux import QuipuxError
+    pr = nucleo.Proyecto("Persona Ficticia", GOB, desde="2026-09-03")
+    tab = TabTramites()
+    mt = MisTramites(tab, dormir=lambda s: None)
+    assert pr.leer_smartgob(mt)["nuevos"] == 10 and pr.leer_smartgob(mt)["nuevos"] == 0
+    assert "leido_sg" not in pr.datos                     # no se mezcla con lo leído de Comunicaciones
+    pr.clasificar()
+    r = pr.descargar(mt)                                  # se bajan todos, para leer sus documentos
+    assert r["bajados"] == 10 and not r["errores"], r
+    d = pr.docs[0]
+    assert d["bajado"][0] == d["numero"] + ".pdf" and set(d["bajado"][1:]) == {"cedula.jpg", "factura.pdf"}
+    assert "sociales" in next(x for x in pr.docs if "Mediación" in x["asunto"])["clase"]
+    d = next(x for x in pr.docs if "Mediación" in x["asunto"])
+    assert all(x["clase"] == "No corresponde" for x in pr.docs if "Pago" in x["asunto"])     # eso es de Presupuesto
+    pr.armar()
+    j = nucleo.trabajo_juntar(None, ["Persona Ficticia"], [], "Jefa Ficticia")
+    filas = list(openpyxl.load_workbook(j["registro"]["ruta"])["COMPENSADO"].iter_rows(min_row=4, values_only=True))
+    assert sum(d["numero"] in f for f in filas) == 1 and any("DIGITAL: " in str(c) for c in filas[0])
+    tab.viejo = True
+    with pytest.raises(QuipuxError, match="no entregó el ZIP"):
+        mt.descargar({"id": "x", "numero": "PCA-00999-2026"})
+
+
+def test_zip_de_varios_tramites_solo_deja_el_suyo():
+    from app.revisar import NUMERO_QUIPUX
+    from app.smartgob import archivos_del_zip, es_de
+    import io
+    import zipfile
+    s = io.BytesIO()
+    with zipfile.ZipFile(s, "w") as z:
+        z.writestr("PCA-00001-2026/a.pdf", b"%PDF 1")
+        z.writestr("PCA-00001-2026/anexos/a.pdf", b"%PDF 2")
+        z.writestr("PCA-00002-2026/b.pdf", b"%PDF 3")
+    assert [n for n, _ in archivos_del_zip(s.getvalue(), "PCA-00001-2026")] == ["a.pdf", "a (2).pdf"]
+    assert es_de(s.getvalue(), "PCA-00002-2026") and not es_de(s.getvalue(), "PCA-00003-2026")
+    assert NUMERO_QUIPUX.findall("PCA-00767-2026.pdf y IMI-OC-2021-00098-O") == ["PCA-00767-2026", "IMI-OC-2021-00098-O"]
 
 
 def test_smartgob_no_mezcla_ni_inventa():
